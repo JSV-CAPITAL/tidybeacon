@@ -1,0 +1,210 @@
+import Darwin
+import Foundation
+
+public enum Kind: String, CaseIterable, Sendable {
+    case caches = "App caches"
+    case logs = "Old logs"
+    case installers = "Installers"
+    case copies = "Duplicates"
+
+    var path: String {
+        switch self {
+        case .caches: "Library/Caches"
+        case .logs: "Library/Logs"
+        case .installers: "Downloads"
+        case .copies: ""
+        }
+    }
+
+    func accepts(_ file: FileItem, at date: Date) -> Bool {
+        let ext = file.url.pathExtension.lowercased()
+        let age = date.timeIntervalSince(file.modified) / 86_400
+        switch self {
+        case .caches:
+            let name = file.url.lastPathComponent.lowercased()
+            return age >= 30 && !["db", "sqlite", "sqlite3", "plist", "lock", "ldb", "sst", "mdb"].contains(ext)
+                && !["lock", "lockfile", "current"].contains(name) && !name.hasPrefix("manifest-")
+                && !name.hasSuffix("-wal") && !name.hasSuffix("-shm") && !name.hasSuffix("-journal")
+        case .logs:
+            return age >= 30 && (["log", "ips", "crash"].contains(ext)
+                || file.url.lastPathComponent.lowercased().hasSuffix(".log.gz"))
+        case .installers: return age >= 7 && ["pkg", "dmg"].contains(ext)
+        case .copies: return true
+        }
+    }
+}
+
+public enum Scope: Hashable, Sendable {
+    case cleanup
+    case space(URL)
+    case duplicates(URL)
+}
+
+public struct Group: Identifiable, Sendable {
+    public let kind: Kind
+    public let title: String
+    public let files: [FileItem]
+    public let bytes: Int64
+    public var id: URL { files[0].url }
+    init(kind: Kind, title: String, files: [FileItem]) {
+        self.kind = kind
+        self.title = title
+        self.files = files
+        bytes = files.reduce(0) { $0 + $1.allocated }
+    }
+}
+
+public struct Report: Sendable {
+    public let scope: Scope
+    let home: URL
+    public var groups: [Group] = []
+    public var files: [FileItem] = []
+    public var examined = 0
+    public var skipped = 0
+    public var issues: [String] = []
+    public var date = Date()
+
+    mutating func skip(_ reason: String) {
+        skipped += 1
+        if issues.count < 12 { issues.append(reason) }
+    }
+}
+
+public struct Scanner: Sendable {
+    let home: URL
+    public init() { home = FileManager.default.homeDirectoryForCurrentUser }
+    init(home: URL) { self.home = home }
+
+    public func scan(_ scope: Scope, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {
+        var report = Report(scope: scope, home: home)
+        switch scope {
+        case .cleanup:
+            for kind in [Kind.caches, .logs, .installers] {
+                let root = home.appending(path: kind.path, directoryHint: .isDirectory)
+                let files = try walk(root, kind: kind, report: &report, progress: progress)
+                let buckets = Dictionary(grouping: files) { file in
+                    file.url.pathComponents[root.pathComponents.count]
+                }
+                report.groups += buckets.map { name, items in
+                    Group(kind: kind, title: name, files: items.sorted { $0.allocated > $1.allocated })
+                }.sorted { $0.bytes > $1.bytes }
+            }
+        case .duplicates(let root), .space(let root):
+            guard allowed(root) else { throw ScanError.unsupportedFolder }
+            let files = try walk(root, kind: nil, report: &report, progress: progress)
+            if case .duplicates = scope {
+                progress("Comparing file contents", 0)
+                let result = try Duplicates.find(in: files) { progress("Comparing file contents", $0) }
+                report.groups = result.groups.map { Group(kind: .copies, title: $0[0].url.lastPathComponent, files: $0) }
+                report.skipped += result.skipped
+                if result.skipped > 0 { report.issues.append("\(result.skipped) unreadable or changed files during comparison.") }
+            } else {
+                report.files = files.sorted { $0.allocated > $1.allocated }
+            }
+        }
+        try Task.checkCancellation()
+        report.date = Date()
+        return report
+    }
+
+    func allowed(_ root: URL) -> Bool {
+        guard root.isFileURL, root.pathComponents.starts(with: home.pathComponents),
+              root.pathComponents.count > home.pathComponents.count else { return false }
+        var dir = home
+        for part in root.pathComponents.dropFirst(home.pathComponents.count) {
+            dir.append(path: part, directoryHint: .isDirectory)
+            guard !part.hasPrefix("."), readableDirectory(dir) != nil, !excluded(dir) else { return false }
+        }
+        return true
+    }
+
+    private func readableDirectory(_ url: URL) -> stat? {
+        guard let info = metadata(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return directoryInfo(url)
+    }
+
+    private static let storeMarkers: Set<String> = ["CURRENT", "LOCK", "LOCKFILE", "INDEX-DIR", "DATA_0", "DATA.MDB"]
+
+    func permitsMove(from dir: URL, scope: Scope) -> Bool {
+        switch scope {
+        case .space: return false
+        case .duplicates(let root):
+            return dir.pathComponents.starts(with: root.pathComponents) && allowed(dir)
+        case .cleanup:
+            for kind in [Kind.caches, .logs, .installers] {
+                let root = home.appending(path: kind.path, directoryHint: .isDirectory)
+                guard dir.pathComponents.starts(with: root.pathComponents) else { continue }
+                var current = dir
+                while true {
+                    guard readableDirectory(current) != nil, !excluded(current) else { return false }
+                    if current.pathComponents == root.pathComponents { return true }
+                    if kind == .installers { return false }
+                    if kind == .caches && Self.storeMarkers.contains(where: { metadata(current.appending(path: $0)) != nil }) {
+                        return false
+                    }
+                    current.deleteLastPathComponent()
+                }
+            }
+            return false
+        }
+    }
+
+    private func excluded(_ dir: URL) -> Bool {
+        let name = dir.lastPathComponent.lowercased()
+        if ["library", "applications", "node_modules", "deriveddata", "vendor"].contains(name) { return true }
+        if metadata(dir.appending(path: ".git")) != nil { return true }
+        if !dir.pathExtension.isEmpty {
+            return (try? dir.resourceValues(forKeys: [.isPackageKey]).isPackage) != false
+        }
+        return false
+    }
+
+    private func walk(_ root: URL, kind: Kind?, report: inout Report,
+                      progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
+        let phase = kind?.rawValue ?? "Reading folder"
+        progress(phase, report.examined)
+        guard let base = readableDirectory(root), !excluded(root) else {
+            report.skip("Couldn’t open \(root.path). Check access in System Settings.")
+            return []
+        }
+        var stack = [root]
+        var found: [FileItem] = []
+        while let dir = stack.popLast() {
+            try Task.checkCancellation()
+            guard let parent = readableDirectory(dir), parent.st_dev == base.st_dev,
+                  let entries = try? FileManager.default.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
+                report.skip("Couldn’t read \(dir.path).")
+                continue
+            }
+            // Avoid taking individual files out of a database or indexed cache.
+            if kind == .caches && dir != root && entries.contains(where: {
+                Self.storeMarkers.contains($0.lastPathComponent.uppercased())
+            }) { continue }
+            for url in entries {
+                try Task.checkCancellation()
+                report.examined += 1
+                if report.examined.isMultiple(of: 512) { progress(phase, report.examined) }
+                guard let info = metadata(url) else {
+                    report.skip("Couldn’t inspect \(url.path).")
+                    continue
+                }
+                guard info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { continue }
+                if (info.st_mode & S_IFMT) == S_IFDIR {
+                    if kind != .installers && !excluded(url) { stack.append(url) }
+                } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false {
+                    found.append(file)
+                }
+            }
+        }
+        return found
+    }
+}
+
+public enum ScanError: LocalizedError {
+    case unsupportedFolder
+    public var errorDescription: String? {
+        "Choose a regular folder inside your home, such as Downloads. Hidden folders, links, packages, code repositories, Library and Applications are excluded."
+    }
+}

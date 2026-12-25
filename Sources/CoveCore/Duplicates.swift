@@ -1,0 +1,140 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+public enum Duplicates {
+    private static let chunkSize = 256 * 1024
+    private struct Unreadable: Error { let item: FileItem }
+    private struct Identity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    public static func find(
+        in files: [FileItem], progress: @Sendable (Int) -> Void = { _ in }
+    ) throws -> (groups: [[FileItem]], skipped: Int) {
+        try Task.checkCancellation()
+        var sizes: [Int64: [FileItem]] = [:]
+        var seen = Set<URL>()
+        for file in files where file.size > 0 && seen.insert(file.url).inserted {
+            try Task.checkCancellation()
+            sizes[file.size, default: []].append(file)
+        }
+
+        var groups: [[FileItem]] = []
+        var skipped = 0
+        var examined = 0
+        for candidates in sizes.values {
+            try Task.checkCancellation()
+            var buckets: [SHA256.Digest: [FileItem]] = [:]
+            var identities = Set<Identity>()
+            for file in candidates {
+                examined += 1
+                if examined.isMultiple(of: 64) { progress(examined) }
+                guard candidates.count > 1 else { continue }
+                do {
+                    let digest: SHA256.Digest? = try withFile(file) { handle, info in
+                        // Different URL spellings can name the same inode on case-insensitive disks.
+                        let identity = Identity(device: info.st_dev, inode: info.st_ino)
+                        guard identities.insert(identity).inserted else { return nil }
+                        var hash = SHA256()
+                        for offset in stride(from: 0, to: file.size, by: chunkSize) {
+                            try autoreleasepool { hash.update(data: try chunk(file, handle, offset)) }
+                        }
+                        return hash.finalize()
+                    }
+                    if let digest { buckets[digest, default: []].append(file) }
+                } catch is Unreadable {
+                    skipped += 1
+                }
+            }
+
+            // A digest only narrows the search. Confirm every match against a distinct file.
+            for bucket in buckets.values where bucket.count > 1 {
+                var matches: [[FileItem]] = []
+                candidate: for file in bucket {
+                    for index in matches.indices {
+                        while let peer = matches[index].last {
+                            do {
+                                guard try sameBytes(peer, file) else { break }
+                                matches[index].append(file)
+                                continue candidate
+                            } catch let failure as Unreadable {
+                                skipped += 1
+                                if failure.item.url == file.url { continue candidate }
+                                matches[index].removeLast()
+                            }
+                        }
+                    }
+                    matches.append([file])
+                }
+                for match in matches where match.count > 1 {
+                    let current = match.filter { $0.isCurrent() }
+                    skipped += match.count - current.count
+                    if current.count > 1 {
+                        groups.append(current.sorted {
+                            ($0.modified, $0.url.path) < ($1.modified, $1.url.path)
+                        })
+                    }
+                }
+            }
+        }
+        progress(examined)
+        try Task.checkCancellation()
+        func savings(_ group: [FileItem]) -> (UInt64, UInt64) {
+            UInt64(group[0].size).multipliedFullWidth(by: UInt64(group.count - 1))
+        }
+        return (groups.sorted {
+            let a = savings($0), b = savings($1)
+            return a == b ? $0[0].url.path < $1[0].url.path : a > b
+        }, skipped)
+    }
+
+    public static func identical(_ a: FileItem, _ b: FileItem) throws -> Bool {
+        do { return try sameBytes(a, b) }
+        catch is Unreadable { return false }
+    }
+
+    private static func sameBytes(_ a: FileItem, _ b: FileItem) throws -> Bool {
+        try Task.checkCancellation()
+        guard a.url != b.url, a.size > 0, a.size == b.size else { return false }
+        return try withFile(a) { first, left in
+            try withFile(b) { second, right in
+                guard left.st_dev != right.st_dev || left.st_ino != right.st_ino else { return false }
+                for offset in stride(from: 0, to: a.size, by: chunkSize) {
+                    let equal = try autoreleasepool {
+                        try chunk(a, first, offset) == chunk(b, second, offset)
+                    }
+                    if !equal { return false }
+                }
+                return true
+            }
+        }
+    }
+
+    private static func chunk(_ file: FileItem, _ handle: FileHandle, _ offset: Int64) throws -> Data {
+        try Task.checkCancellation()
+        let count = min(chunkSize, Int(file.size - offset))
+        guard let data = try? handle.read(upToCount: count), data.count == count else {
+            throw Unreadable(item: file)
+        }
+        return data
+    }
+
+    private static func withFile<T>(_ file: FileItem, _ read: (FileHandle, stat) throws -> T) throws -> T {
+        try Task.checkCancellation()
+        let failure = Unreadable(item: file)
+        guard file.isCurrent() else { throw failure }
+        let fd = file.url.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC) } ?? -1
+        }
+        guard fd >= 0 else { throw failure }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, file.matches(info) else { throw failure }
+        let result = try read(handle, info)
+        guard fstat(fd, &info) == 0, file.matches(info), file.isCurrent() else { throw failure }
+        return result
+    }
+}

@@ -1,0 +1,139 @@
+import Foundation
+import XCTest
+@testable import CoveCore
+
+final class ReviewTests: XCTestCase {
+    private let fm = FileManager.default
+
+
+    @discardableResult
+    private func write(_ home: URL, _ path: String, daysOld: Int = 40) throws -> URL {
+        let url = home.appending(path: path, directoryHint: .notDirectory)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("sample".utf8).write(to: url)
+        let date = Date.now.addingTimeInterval(-Double(daysOld) * 86_400)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        return url
+    }
+
+    func testCleanupHonorsAgeFileTypesAndTopLevelDownloadsOnly() throws {
+        let home = try fixture()
+        let cache = try write(home, "Library/Caches/Example/nested/image", daysOld: 31)
+        try write(home, "Library/Caches/Example/new", daysOld: 29)
+        for name in ["store.DB", "store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "data-journal", "config.plist", "a.lock"] {
+            try write(home, "Library/Caches/Example/" + name)
+        }
+        let log = try write(home, "Library/Logs/Example/archive.LOG.GZ")
+        try write(home, "Library/Logs/Example/debug.log", daysOld: 29)
+        try write(home, "Library/Logs/Example/notes.txt")
+        let installer = try write(home, "Downloads/Setup.DMG", daysOld: 8)
+        try write(home, "Downloads/Fresh.pkg", daysOld: 6)
+        try write(home, "Downloads/nested/Setup.pkg")
+        try write(home, "Downloads/other.zip")
+
+        let report = try CoveCore.Scanner(home: home).scan(.cleanup)
+        XCTAssertTrue(report.issues.isEmpty)
+        XCTAssertEqual(report.groups.map(\.kind), [.caches, .logs, .installers])
+        XCTAssertEqual(report.groups.flatMap(\.files).map(\.url), [cache, log, installer])
+    }
+
+    func testFolderScanRejectsProtectedRootsAndPrunesNestedEntries() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Photos", directoryHint: .isDirectory)
+        let safe = try write(root, "album/photo.jpg")
+        try write(root, ".hidden")
+        let hard = try write(root, "original")
+        try fm.linkItem(at: hard, to: root.appending(path: "hard-link"))
+        try fm.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: safe)
+        try fm.createSymbolicLink(at: root.appending(path: "loop"), withDestinationURL: root)
+        try write(root, "project/.git")
+        let excluded = [".private", "Library", "Applications", "vendor", "node_modules", "DerivedData", "Example.app", "project"]
+        for name in excluded { try write(root, name + "/nested/file") }
+
+        let scanner = CoveCore.Scanner(home: home)
+        let report = try scanner.scan(.space(root))
+        XCTAssertEqual(report.files.map(\.url), [safe])
+        XCTAssertNil(TrashPlan(report: report, selection: [safe]))
+        XCTAssertThrowsError(try scanner.scan(.space(home)))
+        XCTAssertThrowsError(try scanner.scan(.duplicates(root.appending(path: "loop"))))
+        for name in excluded {
+            XCTAssertThrowsError(try scanner.scan(.space(root.appending(path: name + "/nested"))), name)
+        }
+    }
+
+    func testDuplicatePlanRequiresOneUnchangedKeeper() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Photos", directoryHint: .isDirectory)
+        let keeper = try write(root, "keeper")
+        let first = try write(root, "first")
+        let second = try write(root, "nested/second")
+        let report = try CoveCore.Scanner(home: home).scan(.duplicates(root))
+        XCTAssertNil(TrashPlan(report: report, selection: []))
+        XCTAssertNil(TrashPlan(report: report, selection: [first, second, keeper]))
+        XCTAssertNil(TrashPlan(report: report, selection: [first, root.appending(path: "unknown")]))
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [first, second]))
+        XCTAssertEqual(plan.keepers[first]?.url, keeper)
+        XCTAssertEqual(plan.keepers[second]?.url, keeper)
+
+        try Data("edited".utf8).write(to: keeper, options: .atomic)
+        let receipts = plan.execute { _ in XCTFail("Keeper was replaced") }
+        XCTAssertEqual(receipts.compactMap(\.failure).count, 2)
+    }
+
+    func testFileReplacementAndSymlinkedParentInvalidatePlan() throws {
+        let home = try fixture()
+        let file = try write(home, "Library/Logs/file.log")
+        let nested = try write(home, "Library/Logs/app/nested.log")
+        let report = try CoveCore.Scanner(home: home).scan(.cleanup)
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [file, nested]))
+
+        try Data("sample".utf8).write(to: file, options: .atomic)
+        let parent = nested.deletingLastPathComponent()
+        let relocated = home.appending(path: "relocated")
+        try fm.moveItem(at: parent, to: relocated)
+        try fm.createSymbolicLink(at: parent, withDestinationURL: relocated)
+        XCTAssertNil(FileItem.capture(nested))
+        let receipts = plan.execute { _ in XCTFail("Path changed after review") }
+        XCTAssertEqual(receipts.compactMap(\.failure).count, 2)
+    }
+
+    func testPartialFailureReportsEachOutcomeAndContinues() throws {
+        let home = try fixture()
+        let a = try write(home, "Downloads/a.pkg")
+        let b = try write(home, "Downloads/b.pkg")
+        let report = try CoveCore.Scanner(home: home).scan(.cleanup)
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [a, b]))
+        let blocked = try XCTUnwrap(plan.files.first?.url)
+        let destination = home.appending(path: "moved")
+        var completed = 0
+        let receipts = plan.execute(progress: { completed = $0 }) { url in
+            if url == blocked { throw CocoaError(.fileWriteNoPermission) }
+            try fm.moveItem(at: url, to: destination)
+        }
+        XCTAssertEqual(completed, 2)
+        XCTAssertEqual(receipts.map(\.file), plan.files)
+        XCTAssertEqual(receipts.map { $0.failure != nil }, [true, false])
+        XCTAssertTrue(fm.fileExists(atPath: blocked.path))
+        XCTAssertTrue(fm.fileExists(atPath: destination.path))
+    }
+}
+
+extension ReviewTests {
+    func testDatabaseTreesAndNewlyProtectedFoldersAreKept() throws {
+        let home = try fixture()
+        let cache = try write(home, "Library/Caches/App/preview")
+        let log = try write(home, "Library/Logs/App/error.log")
+        for name in ["CURRENT", "MANIFEST-123", "00001.log", "00002.sst", "children/preview"] {
+            try write(home, "Library/Caches/Database/" + name)
+        }
+        try write(home, "Downloads/.git")
+        try write(home, "Downloads/old.dmg")
+        let report = try CoveCore.Scanner(home: home).scan(.cleanup)
+        XCTAssertEqual(report.groups.flatMap(\.files).map(\.url), [cache, log])
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [cache, log]))
+        try write(home, "Library/Caches/App/CURRENT")
+        try write(home, "Library/Logs/App/.git")
+        let results = plan.execute { _ in XCTFail("Newly protected location") }
+        XCTAssertEqual(results.compactMap(\.failure).count, 2)
+    }
+}

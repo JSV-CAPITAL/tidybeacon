@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>DiskCove</string>
+  <key>CFBundleIdentifier</key><string>org.diskcove.app</string>
+  <key>CFBundleName</key><string>DiskCove</string>
+  <key>CFBundleDisplayName</key><string>DiskCove</string>
+  <key>CFBundleIconFile</key><string>DiskCove</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>© 2026 DiskCove contributors. MIT License.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Find older installers for your review, or inspect the folder you chose.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Inspect the folder you chose for file sizes or duplicates.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Inspect the folder you chose for file sizes or duplicates.</string>
+</dict>
+</plist>

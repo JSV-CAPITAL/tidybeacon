@@ -1,0 +1,72 @@
+import SwiftUI
+import CoveCore
+
+enum Page: String, Identifiable, CaseIterable {
+    case overview = "Overview"
+    case cleanup = "Quick Cleanup"
+    case space = "Space Explorer"
+    case duplicates = "Duplicates"
+    case monitor = "System Monitor"
+    case activity = "Activity"
+
+    var id: Self { self }
+    static var tools: [Page] { [.cleanup, .space, .duplicates] }
+    var icon: String {
+        switch self {
+        case .overview: "square.grid.2x2.fill"
+        case .cleanup: "sparkles"
+        case .space: "chart.pie.fill"
+        case .duplicates: "square.on.square.fill"
+        case .monitor: "waveform.path.ecg"
+        case .activity: "clock.arrow.circlepath"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .duplicates: .purple
+        case .space: .teal
+        default: .ocean
+        }
+    }
+    var summary: String {
+        switch self {
+        case .cleanup: "Review old caches, logs and installers."
+        case .space: "See which files and folders take up space."
+        case .duplicates: "Compare files and choose which copies to keep."
+        default: ""
+        }
+    }
+}
+
+extension Scope {
+    var page: Page {
+        switch self {
+        case .cleanup: .cleanup
+        case .space: .space
+        case .duplicates: .duplicates
+        }
+    }
+    var folder: URL? {
+        switch self {
+        case .cleanup: nil
+        case .space(let root), .duplicates(let root): root
+        }
+    }
+}
+
+extension Color {
+    static let ocean = Color(red: 0.09, green: 0.42, blue: 0.9)
+    static let ink = Color(red: 0.03, green: 0.16, blue: 0.29)
+}
+
+func bytes(_ count: Int64) -> String {
+    count.formatted(.byteCount(style: .file, allowedUnits: .all, spellsOutZero: false))
+}
+
+func shortPath(_ url: URL) -> String {
+    (url.path as NSString).abbreviatingWithTildeInPath
+}
+
+func reveal(_ url: URL) {
+    NSWorkspace.shared.activateFileViewerSelecting([url])
+}

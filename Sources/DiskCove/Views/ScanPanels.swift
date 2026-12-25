@@ -1,0 +1,82 @@
+import SwiftUI
+import CoveCore
+
+struct StartPanel: View {
+    let workspace: Workspace
+    private var page: Page { workspace.page }
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: page.icon).font(.system(size: 40, weight: .medium))
+                .foregroundStyle(page.color).frame(width: 88, height: 88)
+                .background(page.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+            Text(page == .cleanup ? "Find old files to review" : page == .space ? "Explore a folder" : "Find matching files")
+                .font(.title.bold())
+            Text(details).font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
+                .foregroundStyle(.secondary).frame(maxWidth: 430)
+            Button {
+                if let busy = workspace.busy { workspace.page = busy }
+                else if page == .cleanup { workspace.start(.cleanup) }
+                else { workspace.chooseFolder(page) }
+            } label: {
+                Text(workspace.scanning ? "View current scan" : page == .cleanup ? "Scan for clutter" : "Choose Folder…")
+                    .padding(.horizontal, 12)
+            }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 4)
+            Label("Scans run locally on this Mac", systemImage: "lock")
+                .foregroundStyle(.secondary).font(.callout)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    private var details: String {
+        switch page {
+        case .cleanup: "Look for app caches and logs at least 30 days old, and disk images or installers at least a week old in Downloads. You choose what goes to Trash."
+        case .space: "See a breakdown of local files and their sizes. Choose a folder inside your home directory. You can explore and reveal files in Finder without changing them."
+        default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
+        }
+    }
+}
+
+struct ProgressPanel: View {
+    let workspace: Workspace
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView().controlSize(.large)
+            Text(workspace.phase).font(.title2.bold())
+            Text(workspace.moving ? "\(workspace.count.formatted()) processed" : "\(workspace.count.formatted()) checked")
+                .foregroundStyle(.secondary).monospacedDigit()
+            if !workspace.moving {
+                Button("Cancel Scan") { workspace.cancel() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct ReportLine: View {
+    let report: Report
+    @State private var showDetails = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
+                .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+            Text("·  \(report.examined.formatted()) entries checked").foregroundStyle(.secondary)
+            Spacer()
+            Button { showDetails.toggle() } label: {
+                Label(report.skipped == 0 ? "Scan details" : "\(report.skipped.formatted()) skipped",
+                      systemImage: report.skipped == 0 ? "info.circle" : "exclamationmark.triangle")
+            }
+            .popover(isPresented: $showDetails) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Scan details").font(.headline)
+                    Text(report.date.formatted())
+                    Text("Sizes reflect allocated blocks. Shared storage can make actual savings smaller. Hidden files, links, packages, Git repositories and cloud placeholders are excluded.")
+                    if report.skipped > 0 {
+                        Text("Access or file changes · \(report.skipped)").fontWeight(.semibold)
+                        ScrollView {
+                            Text(report.issues.joined(separator: "\n")).textSelection(.enabled)
+                        }.frame(maxHeight: 170)
+                    }
+                }.padding(18).frame(width: 360)
+            }
+        }
+    }
+}
