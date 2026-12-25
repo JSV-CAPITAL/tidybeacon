@@ -2,16 +2,21 @@ import SwiftUI
 
 @main
 struct DiskCoveApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var workspace = Workspace()
+    @State private var metrics = Metrics()
+    @AppStorage("showMenuMonitor") private var showMenuMonitor = true
 
     var body: some Scene {
-        Window("DiskCove", id: "main") {
-            ContentView(workspace: workspace)
+        WindowGroup("DiskCove", id: "main", for: String.self) { _ in
+            ContentView(workspace: workspace, metrics: metrics)
                 .frame(minWidth: 930, minHeight: 650)
-        }
+                .onAppear { delegate.workspace = workspace }
+        } defaultValue: { "dashboard" }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1060, height: 734)
         .commands {
+            CommandGroup(replacing: .newItem) {}
             CommandMenu("Storage") {
                 Button("Scan for Clutter") { workspace.start(.cleanup) }
                     .keyboardShortcut("r").disabled(workspace.locked)
@@ -26,9 +31,33 @@ struct DiskCoveApp: App {
                 ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
                     Button(page.rawValue) { workspace.page = page }
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
-                        .disabled(workspace.moving || workspace.plan != nil)
+                        .disabled(workspace.moving || workspace.reviewing)
                 }
             }
         }
+
+        MenuBarExtra(isInserted: $showMenuMonitor) {
+            MenuMonitor(workspace: workspace, metrics: metrics)
+        } label: {
+            MenuReading(metrics: metrics)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var workspace: Workspace?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let workspace, workspace.moving else { return .terminateNow }
+        workspace.error = "Cleanup is still running. Quit again once Activity shows the result."
+        return .terminateCancel
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
     }
 }

@@ -41,8 +41,10 @@ struct ProgressPanel: View {
         VStack(spacing: 16) {
             ProgressView().controlSize(.large)
             Text(workspace.phase).font(.title2.bold())
-            Text(workspace.moving ? "\(workspace.count.formatted()) processed" : "\(workspace.count.formatted()) checked")
-                .foregroundStyle(.secondary).monospacedDigit()
+            if workspace.count >= 0 {
+                Text(workspace.moving ? "\(workspace.count.formatted()) processed" : "\(workspace.count.formatted()) checked")
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
             if !workspace.moving {
                 Button("Cancel Scan") { workspace.cancel() }.keyboardShortcut(.cancelAction)
             }

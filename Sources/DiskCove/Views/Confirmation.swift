@@ -44,21 +44,35 @@ struct Activity: View {
     var body: some View {
         if workspace.receipts.isEmpty {
             ContentUnavailableView("No activity this session", systemImage: "clock.arrow.circlepath",
-                description: Text("Files you move to Trash and any errors will appear here until you quit DiskCove."))
+                description: Text("Cleanup results and any errors will appear here until you quit DiskCove."))
         } else {
             let successes = workspace.receipts.filter { $0.failure == nil }
             VStack(alignment: .leading, spacing: 14) {
-                Text("\(successes.count.formatted()) moved to Trash this session").font(.title2.bold())
-                Text("To restore a file, open Trash and choose Put Back. This list clears when you quit.")
+                Text("\(successes.count.formatted()) of \(workspace.receipts.count.formatted()) completed this session").font(.title2.bold())
+                Text("Restore files with Put Back in Trash. Docker cache removal is permanent. Activity clears on quit.")
                     .foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(workspace.receipts.indices, id: \.self) { index in
                             let receipt = workspace.receipts[index]
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack { FileLine(file: receipt.file) }
+                                switch receipt {
+                                case .file(let result): HStack { FileLine(file: result.file) }
+                                case .tool(let result):
+                                    HStack {
+                                        Text(result.item.label).fontWeight(.medium)
+                                        Spacer()
+                                        if let size = result.item.bytes { Text(bytes(size)) }
+                                    }
+                                    Text(shortPath(result.item.url)).foregroundStyle(.secondary).textSelection(.enabled)
+                                case .docker:
+                                    Text("Docker build cache").fontWeight(.medium)
+                                }
                                 if let failure = receipt.failure {
                                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else if case .docker(let reclaimed?, _) = receipt {
+                                    Label("Docker reported \(bytes(reclaimed)) reclaimed", systemImage: "checkmark.circle")
+                                        .foregroundStyle(.secondary)
                                 } else {
                                     Label("Moved to Trash", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                                 }
@@ -69,5 +83,57 @@ struct Activity: View {
                 }.panel()
             }
         }
+    }
+}
+
+struct ToolConfirmation: View {
+    let request: ToolRequest
+    let confirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch request.action {
+            case .uninstall(let app, let extras):
+                Text("Uninstall \(app.name)?").font(.title.bold())
+                Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
+                paths([app.url] + app.extras.filter { extras.contains($0.url) }.map(\.url))
+                actions("Move to Trash")
+            case .xcode(let items):
+                Text("Move Xcode data to Trash?").font(.title.bold())
+                Text("Quit Xcode and finish builds first. Later builds may take longer. Restore any logs you need before emptying Trash.")
+                paths(items.map(\.url))
+                actions("Move to Trash")
+            case .docker(let report):
+                Label("Permanently prune build cache?", systemImage: "exclamationmark.triangle.fill")
+                    .font(.title2.bold()).foregroundStyle(.orange)
+                Text("Docker Desktop will remove unused build cache older than seven days on this Mac. This bypasses Trash and cannot be undone.")
+                Text("The scan found \(report.count.formatted()) eligible records (\(bytes(report.bytes)) estimated). Docker decides what is unused at execution. Finish builds before continuing.")
+                Text("Images, containers and volumes are excluded.").foregroundStyle(.secondary)
+                actions("Prune Build Cache")
+            }
+        }.fixedSize(horizontal: false, vertical: true).frame(width: 500, alignment: .leading).padding(24)
+    }
+
+    private func paths(_ urls: [URL]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(urls, id: \.self) { url in
+                    HStack {
+                        Text(shortPath(url)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        RevealButton(url: url)
+                    }
+                }
+            }.padding(12)
+        }.frame(height: min(240, CGFloat(urls.count) * 54 + 30)).panel(12)
+    }
+
+    private func actions(_ title: String) -> some View {
+        HStack {
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(title, role: .destructive, action: confirm).buttonStyle(.borderedProminent).tint(.red)
+        }.controlSize(.large)
     }
 }

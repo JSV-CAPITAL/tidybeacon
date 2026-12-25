@@ -1,0 +1,52 @@
+import AppKit
+import CoveCore
+
+struct ToolRequest: Identifiable, Sendable {
+    let id = UUID()
+    let action: Action
+
+    enum Action: Sendable {
+        case uninstall(InstalledApp, Set<URL>)
+        case xcode([ToolItem])
+        case docker(DockerReport)
+    }
+
+    var progress: String {
+        switch action {
+        case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
+        case .xcode: "Checking Xcode folders and moving to Trash"
+        case .docker: "Rechecking and pruning local build cache"
+        }
+    }
+}
+
+enum ActivityEntry: Sendable {
+    case file(Receipt)
+    case tool(ToolReceipt)
+    case docker(reclaimed: Int64?, error: String?)
+
+    var failure: String? {
+        switch self {
+        case .file(let receipt): receipt.failure
+        case .tool(let receipt): receipt.failure
+        case .docker(_, let error): error
+        }
+    }
+}
+
+func appIsRunning(_ id: String) -> Bool {
+    !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
+}
+
+func xcodeIsBusy() -> Bool {
+    if appIsRunning("com.apple.dt.Xcode") { return true }
+    let check = Process()
+    check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    check.arguments = ["-x", "Xcode|xcodebuild|swift-build|swift-test"]
+    check.standardOutput = FileHandle.nullDevice
+    do {
+        try check.run()
+        check.waitUntilExit()
+        return check.terminationReason != .exit || check.terminationStatus != 1
+    } catch { return true }
+}

@@ -5,10 +5,14 @@ private func memoryBytes(_ count: Int64) -> String {
     count.formatted(.byteCount(style: .memory, allowedUnits: .all, spellsOutZero: false))
 }
 
-private extension MacSample {
+extension MacSample {
     var cpuText: String { cpu?.formatted(.percent.precision(.fractionLength(0))) ?? "—" }
     var memory: Double? { memoryUsed.map { Double($0) / Double(max(1, memoryTotal)) } }
     var memoryText: String { memory?.formatted(.percent.precision(.fractionLength(0))) ?? "—" }
+    var batteryIcon: String {
+        let level = Int((min(1, max(0, battery ?? 0)) * 4).rounded()) * 25
+        return "battery.\(level)percent"
+    }
     var state: String {
         switch thermal {
         case .nominal: "Normal"
@@ -59,6 +63,7 @@ struct Snapshot: View {
 
 struct Monitor: View {
     let metrics: Metrics
+    @AppStorage("showMenuMonitor") private var showMenuMonitor = true
 
     var body: some View {
         if let s = metrics.latest {
@@ -81,9 +86,11 @@ struct Monitor: View {
                         if let battery = s.battery {
                             Divider()
                             let source = s.onAC.map { $0 ? "Power adapter" : "On battery" } ?? "Battery"
-                            stat(source, "battery.75percent", battery.formatted(.percent.precision(.fractionLength(0))))
+                            stat(source, s.batteryIcon, battery.formatted(.percent.precision(.fractionLength(0))))
                         }
                     }.padding(20).panel()
+                    Toggle("Show CPU load in the menu bar", isOn: $showMenuMonitor)
+                        .toggleStyle(.switch).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(1)
             }
         } else {

@@ -8,6 +8,8 @@ enum Page: String, Identifiable, CaseIterable {
     case duplicates = "Duplicates"
     case monitor = "System Monitor"
     case activity = "Activity"
+    case uninstaller = "Uninstaller"
+    case developer = "Developer"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -19,6 +21,8 @@ enum Page: String, Identifiable, CaseIterable {
         case .duplicates: "square.on.square.fill"
         case .monitor: "waveform.path.ecg"
         case .activity: "clock.arrow.circlepath"
+        case .uninstaller: "square.stack.3d.up.fill"
+        case .developer: "hammer.fill"
         }
     }
     var color: Color {

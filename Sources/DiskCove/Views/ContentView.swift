@@ -3,7 +3,7 @@ import CoveCore
 
 struct ContentView: View {
     @Bindable var workspace: Workspace
-    @State private var metrics = Metrics()
+    let metrics: Metrics
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -21,6 +21,8 @@ struct ContentView: View {
                     switch workspace.page {
                     case .overview: Overview(workspace: workspace, metrics: metrics)
                     case .monitor: Monitor(metrics: metrics)
+                    case .uninstaller: Uninstaller(workspace: workspace)
+                    case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
                     default:
                         if let report = workspace.reports[workspace.page] {
@@ -41,11 +43,14 @@ struct ContentView: View {
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
         }
         .tint(.ocean)
-        .task { await metrics.run() }
+        .onAppear { metrics.start() }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .sheet(item: $workspace.plan) { plan in
             Confirmation(plan: plan) { workspace.confirm(plan) }
+        }
+        .sheet(item: $workspace.toolRequest) { request in
+            ToolConfirmation(request: request) { workspace.confirm(request) }
         }
         .alert("DiskCove", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
             Button("OK") { workspace.error = nil }
@@ -90,6 +95,10 @@ private struct Sidebar: View {
             Text("Storage").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 .padding(.leading, 12).padding(.top, 25).padding(.bottom, 5)
             ForEach(Page.tools) { row($0) }
+            Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.leading, 12).padding(.top, 20).padding(.bottom, 5)
+            row(.uninstaller)
+            row(.developer)
             Spacer()
             row(.activity)
             Divider().padding(.vertical, 8)

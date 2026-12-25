@@ -1,0 +1,104 @@
+import Darwin
+import Foundation
+
+public struct XcodeStorage: Sendable {
+    private let root: URL
+    private static let outputs = [
+        "Build/Products": "Build products",
+        "Build/Intermediates.noindex": "Build intermediates",
+        "Index.noindex": "Index",
+        "Logs": "Logs"
+    ]
+    private static let moduleCache = "ModuleCache.noindex"
+    private static let age: TimeInterval = 7 * 86_400
+
+    public init() { self.init(home: FileManager.default.homeDirectoryForCurrentUser) }
+    init(home: URL) {
+        root = home.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
+    }
+
+    public func scan() throws -> (items: [ToolItem], skipped: Int) {
+        try Task.checkCancellation()
+        if metadata(root) == nil && errno == ENOENT { return ([], 0) }
+        guard safeDirectory(root) else { return ([], 1) }
+        let directories = try FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [], options: .skipsHiddenFiles)
+        let cutoff = Date().addingTimeInterval(-Self.age)
+        var items = [ToolItem]()
+        var skipped = 0
+        for directory in directories {
+            try Task.checkCancellation()
+            let name = directory.lastPathComponent
+            let targets: [(URL, String)]
+            if name == Self.moduleCache {
+                targets = [(directory, "Module cache")]
+            } else {
+                guard isProject(directory) else { continue }
+                targets = Self.outputs.map { path, label in
+                    (directory.appending(path: path, directoryHint: .isDirectory), "\(label) · \(name)")
+                }
+            }
+            for (url, label) in targets {
+                guard let info = metadata(url) else {
+                    if errno != ENOENT { skipped += 1 }
+                    continue
+                }
+                guard TimeInterval(info.st_mtimespec.tv_sec) <= cutoff.timeIntervalSince1970 else { continue }
+                guard permitted(url), let item = try ToolItem.capture(url, label: label) else {
+                    skipped += 1
+                    continue
+                }
+                if item.modified <= cutoff && (item.bytes ?? 0) > 0 { items.append(item) }
+            }
+        }
+        return (items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }, skipped)
+    }
+
+    public func clean(_ items: [ToolItem], isBusy: @Sendable () -> Bool) -> [ToolReceipt] {
+        clean(items, isBusy: isBusy) { url in
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+    }
+
+    func clean(_ items: [ToolItem], isBusy: () -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+        items.map { item in
+            guard permitted(item.url), item.modified <= Date().addingTimeInterval(-Self.age),
+                  item.isCurrent() else {
+                return ToolReceipt(item: item, failure: "Folder changed or is no longer eligible. Scan again.")
+            }
+            guard !isBusy() else {
+                return ToolReceipt(item: item, failure: "Quit Xcode and finish active builds before cleanup.")
+            }
+            do {
+                try move(item.url)
+                return ToolReceipt(item: item, failure: nil)
+            } catch {
+                return ToolReceipt(item: item, failure: error.localizedDescription)
+            }
+        }
+    }
+
+    private func safeDirectory(_ dir: URL) -> Bool {
+        guard let info = directoryInfo(dir), info.st_uid == getuid(),
+              info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0 else { return false }
+        return metadata(dir.appending(path: ".git")) == nil && errno == ENOENT
+    }
+
+    private func isProject(_ dir: URL) -> Bool {
+        let name = dir.lastPathComponent
+        guard !name.hasPrefix("."), name.contains("-"), safeDirectory(dir),
+              let marker = metadata(dir.appending(path: "info.plist")) else { return false }
+        return (marker.st_mode & S_IFMT) == S_IFREG && marker.st_uid == getuid()
+    }
+
+    private func permitted(_ url: URL) -> Bool {
+        let parts = url.pathComponents
+        guard url.isFileURL, parts.starts(with: root.pathComponents), safeDirectory(root),
+              safeDirectory(url) else { return false }
+        let relative = parts.dropFirst(root.pathComponents.count)
+        if relative.count == 1 { return relative.first == Self.moduleCache }
+        guard let project = relative.first, Self.outputs[relative.dropFirst().joined(separator: "/")] != nil,
+              isProject(root.appending(component: project, directoryHint: .isDirectory)) else { return false }
+        return relative.count == 2 || safeDirectory(url.deletingLastPathComponent())
+    }
+}
