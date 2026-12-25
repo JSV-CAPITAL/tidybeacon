@@ -49,6 +49,7 @@ struct IntegrityReview: View {
                 Image(systemName: "checkmark.shield").font(.system(size: 40, weight: .medium))
                     .foregroundStyle(Color.ocean).frame(width: 88, height: 88)
                     .background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+                    .accessibilityHidden(true)
                 Text("Check installed app signatures").font(.title.bold())
                 Text("Use macOS to check third-party apps for damaged signatures or modified files. The check runs locally without opening the apps. Large apps can take a few minutes.")
                     .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
@@ -87,6 +88,7 @@ private struct SignatureLine: View {
                         Spacer()
                         Label(title, systemImage: row.status == .verified ? "checkmark.seal" :
                             row.status == .invalid ? "exclamationmark.triangle" : "info.circle")
+                            .accessibilityLabel(title)
                             .foregroundStyle(row.status == .verified ? Color.teal : row.status == .invalid ? .orange : .secondary)
                             .fixedSize()
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)

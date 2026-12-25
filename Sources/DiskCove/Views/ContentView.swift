@@ -161,6 +161,7 @@ private struct Sidebar: View {
             HStack(spacing: 11) {
                 Image(systemName: page.icon).font(.system(size: 15, weight: .medium))
                     .frame(width: 20).foregroundStyle(active ? .white : .secondary)
+                    .accessibilityHidden(true)
                 Text(page.rawValue).font(.system(size: 14, weight: active ? .semibold : .medium))
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small) }
