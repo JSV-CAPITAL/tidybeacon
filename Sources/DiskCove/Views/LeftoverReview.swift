@@ -18,14 +18,14 @@ struct LeftoverReview: View {
             }
             Text("Matching caches, logs or preferences in at least two locations, with no changes for 30 days. DiskCove checks for installed and running apps. Apps stored elsewhere may still use these files.")
                 .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Checking app ownership and file ages…", load: { [scanner = workspace.leftovers] in
-                try scanner.scan(isKnown: appIsKnown)
+            Inspection(title: "Checking app ownership and file ages…", load: { [scanner = workspace.leftovers, ignored = workspace.ignored] in
+                try scanner.scan(ignoring: ignored, isKnown: appIsKnown)
             }) { result in
                 if result.items.isEmpty {
                     ContentUnavailableView("No matching leftovers", systemImage: "checkmark.circle",
                         description: Text("No files met all the checks. Application Support and sandbox containers are excluded."))
                 } else {
-                    ToolList(items: result.items, selection: $selected)
+                    ToolList(workspace: workspace, items: result.items, selection: $selected)
                     let picked = result.items.filter { selected.contains($0.url) }
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

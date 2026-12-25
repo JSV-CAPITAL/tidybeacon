@@ -26,6 +26,22 @@ final class ApplicationsTests: XCTestCase {
         return url
     }
 
+    func testProtectedPathsBlockBundleOrOptionalExtra() throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        let url = try install(home)
+        let file = try write(home, "Library/Caches/\(id)/user-file")
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        XCTAssertEqual(try apps.prepare(app).extras.count, 1)
+        var rules = IgnoreList()
+        rules.insert(file)
+        let review = try apps.prepare(app, ignoring: rules)
+        XCTAssertNil(review.blocked)
+        XCTAssertTrue(review.extras.isEmpty)
+        rules.insert(url.appending(path: "Contents/MacOS/Sample"))
+        XCTAssertNotNil(try apps.prepare(app, ignoring: rules).blocked)
+    }
+
     func testVersionComparisonIsNumericAndRejectsAmbiguity() throws {
         XCTAssertEqual(AppVersion("1.2.0.0"), AppVersion("1.2"))
         XCTAssertLessThan(try XCTUnwrap(AppVersion("1.2")), try XCTUnwrap(AppVersion("1.10")))

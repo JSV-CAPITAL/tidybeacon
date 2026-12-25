@@ -126,7 +126,7 @@ public struct Leftovers: Sendable {
         return items
     }
 
-    public func scan(isKnown: @Sendable (String) -> Bool) throws -> (items: [ToolItem], skipped: Int) {
+    public func scan(ignoring ignored: IgnoreList = .init(), isKnown: @Sendable (String) -> Bool) throws -> (items: [ToolItem], skipped: Int) {
         let installed = try installedNamespaces()
         var ids = [String: [String]]()
         for folder in ["Caches", "Logs", "Preferences"] {
@@ -146,7 +146,7 @@ public struct Leftovers: Sendable {
             // On case-insensitive volumes a spelling mismatch could offer the same file twice.
             guard let names = ids[key], names.count >= 2, let id = names.first,
                   names.allSatisfy({ $0 == id }) else { skipped += 1; continue }
-            guard !isKnown(id) else { continue }
+            guard !isKnown(id), !apps.related(id).contains(where: { ignored.overlaps($0.0) }) else { continue }
             let found = try evidence(id)
             guard found.count >= 2 else { skipped += 1; continue }
             items.append(contentsOf: found)

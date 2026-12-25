@@ -74,13 +74,14 @@ public struct BrowserStorage: Sendable {
         return safe(checked) && FileManager.default.isDeletableFile(atPath: url.path)
     }
 
-    public func scan(isRunning: @Sendable (String) -> Bool) throws -> BrowserReport {
+    public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> BrowserReport {
         var items = [ToolItem]()
         var running = [String]()
         var skipped = 0
         for browser in Self.browsers {
             try Task.checkCancellation()
             let folder = root.appending(path: browser.folder, directoryHint: .isDirectory)
+            if ignored.contains(folder) { continue }
             if metadata(folder) == nil && errno == ENOENT { continue }
             if browser.bundleIDs.contains(where: isRunning) {
                 running.append(browser.name)
@@ -94,6 +95,7 @@ public struct BrowserStorage: Sendable {
                 guard safe(profile) else { skipped += 1; continue }
                 for (path, kind) in browser.targets {
                     let url = profile.appending(path: path, directoryHint: .isDirectory)
+                    if ignored.overlaps(url) { continue }
                     if metadata(url) == nil && errno == ENOENT { continue }
                     let label = "\(browser.name) · \(profile.lastPathComponent) · \(kind)"
                     guard permitted(url, browser: browser), let item = try ToolItem.capture(url, label: label)

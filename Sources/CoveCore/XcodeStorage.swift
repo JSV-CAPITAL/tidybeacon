@@ -17,8 +17,9 @@ public struct XcodeStorage: Sendable {
         root = home.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
     }
 
-    public func scan() throws -> (items: [ToolItem], skipped: Int) {
+    public func scan(ignoring ignored: IgnoreList = .init()) throws -> (items: [ToolItem], skipped: Int) {
         try Task.checkCancellation()
+        if ignored.contains(root) { return ([], 0) }
         if metadata(root) == nil && errno == ENOENT { return ([], 0) }
         guard safeDirectory(root) else { return ([], 1) }
         let directories = try FileManager.default.contentsOfDirectory(
@@ -39,6 +40,7 @@ public struct XcodeStorage: Sendable {
                 }
             }
             for (url, label) in targets {
+                if ignored.overlaps(url) { continue }
                 guard let info = metadata(url) else {
                     if errno != ENOENT { skipped += 1 }
                     continue

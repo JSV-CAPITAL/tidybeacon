@@ -126,7 +126,7 @@ struct Review: View {
                         Toggle("Select \(file.url.lastPathComponent)", isOn: Binding(get: { chosen }, set: { on in
                             workspace.picks[report.scope.page, default: [:]][file.url] = on ? file.allocated : nil
                         })).toggleStyle(.checkbox).labelsHidden().disabled(keep)
-                        FileLine(file: file)
+                        FileLine(file: file, workspace: workspace)
                         if keep { Label("Keep", systemImage: "lock").font(.callout).foregroundStyle(.secondary) }
                         RevealButton(url: file.url)
                     }.padding(.horizontal, 18).padding(.leading, 20).frame(height: 54)
@@ -139,6 +139,7 @@ struct Review: View {
 
 struct FileLine: View {
     let file: FileItem
+    var workspace: Workspace?
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(file.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
@@ -148,6 +149,7 @@ struct FileLine: View {
         Spacer()
         Text(file.modified.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(.secondary).font(.callout)
         Text(bytes(file.allocated)).monospacedDigit().frame(minWidth: 70, alignment: .trailing)
+        if let workspace { IgnoreButton(workspace: workspace, url: file.url) }
     }
 }
 

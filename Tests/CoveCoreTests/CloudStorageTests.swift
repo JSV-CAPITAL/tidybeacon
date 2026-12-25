@@ -31,6 +31,8 @@ final class CloudStorageTests: XCTestCase {
         let report = try monitor.scan(root)
         XCTAssertEqual(report.folder, root)
         XCTAssertEqual(report.files.count, 5)
+        let rules = IgnoreList(paths: [local.deletingLastPathComponent().path, keep.path])
+        XCTAssertEqual(Set(try monitor.scan(root, ignoring: rules).files.map(\.url)), [remote, busy, unknown])
         XCTAssertEqual(Set(report.files.filter(\.canRelease).map(\.url)), [local, keep, busy])
         let cloudOnly = try XCTUnwrap(report.files.first { $0.url == remote })
         XCTAssertEqual(cloudOnly.status, .cloudOnly)

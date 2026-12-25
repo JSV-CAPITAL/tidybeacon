@@ -123,7 +123,7 @@ public struct AIStorage: Sendable {
         return try ToolItem.capture(dir, label: label)
     }
 
-    public func scan(isRunning: @Sendable (String) -> Bool) throws -> AIReport {
+    public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> AIReport {
         try Task.checkCancellation()
         var items = [ToolItem]()
         var skipped = 0
@@ -133,18 +133,20 @@ public struct AIStorage: Sendable {
             roots += Self.publishers.map { studio.appending(component: $0, directoryHint: .isDirectory) }
         }
         for root in roots {
+            if ignored.contains(root) { continue }
             if metadata(root) == nil, errno == ENOENT { continue }
             guard let candidates = children(root) else { skipped += 1; continue }
             for dir in candidates {
                 try Task.checkCancellation()
                 if root == hub && !dir.lastPathComponent.hasPrefix("models--") { continue }
+                if ignored.overlaps(dir) { continue }
                 guard let item = try? inspect(dir), (item.bytes ?? 0) > 0 else { skipped += 1; continue }
                 items.append(item)
             }
         }
         let models = home.appending(path: ".ollama/models", directoryHint: .isDirectory)
         var ollama: ToolItem?
-        if metadata(models) != nil || errno != ENOENT {
+        if !ignored.overlaps(models), metadata(models) != nil || errno != ENOENT {
             if safe(models) { ollama = try ToolItem.capture(models, label: "Ollama · Shared model store") }
             if ollama == nil { skipped += 1 }
         }

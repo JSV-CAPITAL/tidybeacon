@@ -62,6 +62,7 @@ struct SimilarReview: View {
                             })).toggleStyle(.checkbox).disabled(keep).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
                             if keep { Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("Keep") }
+                            IgnoreButton(workspace: workspace, url: file.url)
                             RevealButton(url: file.url)
                         }
                     }

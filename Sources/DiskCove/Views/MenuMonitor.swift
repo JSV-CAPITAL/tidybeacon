@@ -1,4 +1,5 @@
 import SwiftUI
+import CoveCore
 
 struct MenuReading: View {
     let metrics: Metrics
@@ -40,28 +41,43 @@ struct MenuMonitor: View {
                           1 - Double(disk.available) / Double(disk.total), .teal)
                 } else { Text("Storage unavailable").foregroundStyle(.secondary) }
                 reading("Thermal state", s.state)
+                Button { open(.network) } label: {
+                    HStack {
+                        if s.network.state == .active {
+                            Label(NetworkUsage.rate(s.network.download), systemImage: "arrow.down.circle.fill")
+                                .foregroundStyle(Color.ocean)
+                            Spacer()
+                            Label(NetworkUsage.rate(s.network.upload), systemImage: "arrow.up.circle.fill")
+                                .foregroundStyle(Color.teal)
+                        } else {
+                            Label(s.network.status, systemImage: "network")
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }.lineLimit(1).minimumScaleFactor(0.85).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(workspace.locked).help("Open network activity")
+                    .accessibilityLabel(s.network.state == .active
+                        ? "Network. Download \(NetworkUsage.rate(s.network.download)), upload \(NetworkUsage.rate(s.network.upload))"
+                        : "Network. \(s.network.status)")
             } else { ProgressView("Sampling…") }
-            Button {
-                if !workspace.locked { workspace.monitorTab = .health; workspace.page = .monitor }
-                dismiss()
-                openWindow(id: "main", value: "dashboard")
-                NSApp.activate()
-            } label: { HealthBadge(health: metrics.health) }
+            Button { open(.health) } label: { HealthBadge(health: metrics.health) }
                 .buttonStyle(.plain).help("View health monitoring")
             Divider()
             HStack {
-                Button("Open Monitor") {
-                    if !workspace.locked { workspace.monitorTab = .system; workspace.page = .monitor }
-                    dismiss()
-                    openWindow(id: "main", value: "dashboard")
-                    NSApp.activate()
-                }.buttonStyle(.borderedProminent)
+                Button("Open Monitor") { open(.system) }.buttonStyle(.borderedProminent)
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.disabled(workspace.moving)
             }
         }
         .padding(18).frame(width: 292).monospacedDigit()
         .onAppear { metrics.start(); metrics.refresh() }
+    }
+
+    private func open(_ tab: MonitorTab) {
+        if !workspace.locked { workspace.monitorTab = tab; workspace.page = .monitor }
+        dismiss()
+        openWindow(id: "main", value: "dashboard")
+        NSApp.activate()
     }
 
     private func reading(_ title: String, _ text: String) -> some View {

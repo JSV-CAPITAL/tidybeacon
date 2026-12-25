@@ -35,11 +35,12 @@ struct ContentView: View {
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
+                    case .ignored: IgnoreReview(workspace: workspace)
                     default:
                         if let report = workspace.reports[workspace.page] {
                             if case .space(let root) = report.scope {
                                 Explorer(report: report, root: root).id(report.date)
-                            } else if case .files = report.scope {
+                            } else if [.files, .downloads].contains(report.scope.page) {
                                 FileReview(workspace: workspace, report: report).id(report.date)
                             } else if case .similar = report.scope {
                                 SimilarReview(workspace: workspace, report: report).id(report.date)
@@ -52,6 +53,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .id([.files, .downloads].contains(workspace.page) ? nil : workspace.ignored)
             .padding(.horizontal, 30)
             .padding(.bottom, 26)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -88,7 +90,7 @@ struct ContentView: View {
             } else if workspace.page == .monitor {
                 Label("Live", systemImage: "circle.fill").font(.callout.weight(.medium)).foregroundStyle(.green)
             } else if let report = workspace.reports[workspace.page], !workspace.moving && !workspace.scanning {
-                if report.scope != .cleanup {
+                if report.scope != .cleanup && report.scope != .downloads {
                     Button("Change Folder…") { workspace.chooseFolder(workspace.page) }
                 }
                 Button { workspace.start(report.scope) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
@@ -115,6 +117,7 @@ private struct Sidebar: View {
                         row(.overview)
                         row(.monitor)
                         section("Storage")
+                        row(.downloads)
                         ForEach(Page.tools) { row($0) }
                         row(.files)
                         row(.similar)
@@ -134,6 +137,7 @@ private struct Sidebar: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .onChange(of: workspace.page) { proxy.scrollTo(workspace.page) }
             }
+            row(.ignored)
             row(.activity)
             Divider().padding(.vertical, 4)
             Button { workspace.openTrash() } label: {

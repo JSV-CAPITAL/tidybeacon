@@ -134,8 +134,10 @@ public struct CloudStorage: Sendable {
                          status: state, stamp: Stamp(info))
     }
 
-    public func scan(_ folder: URL, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
+    public func scan(_ folder: URL, ignoring ignored: IgnoreList = .init(),
+                     progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
         try Task.checkCancellation()
+        if ignored.contains(folder) { return CloudReport(folder: folder, files: [], skipped: 1) }
         guard let device = safeFolder(folder) else { throw CloudError.unavailable }
         var stack = [folder]
         var files = [CloudFile]()
@@ -152,6 +154,7 @@ public struct CloudStorage: Sendable {
             }
             for url in entries {
                 try Task.checkCancellation()
+                if ignored.contains(url) { continue }
                 examined += 1
                 if examined.isMultiple(of: 128) { progress("Checking iCloud Drive metadata", examined) }
                 guard let info = metadata(url), info.st_dev == device else { skipped += 1; continue }

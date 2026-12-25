@@ -14,8 +14,8 @@ struct AIReview: View {
             }
             Text("Review downloaded weights in the default Hugging Face and LM Studio folders. A model folder can include several revisions. Moving it to Trash takes it offline.")
                 .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Checking model folders…", load: { [models = workspace.models] in
-                try models.scan(isRunning: appIsRunning)
+            Inspection(title: "Checking model folders…", load: { [models = workspace.models, ignored = workspace.ignored] in
+                try models.scan(ignoring: ignored, isRunning: appIsRunning)
             }) { report in
                 if let ollama = report.ollama {
                     HStack(spacing: 14) {
@@ -55,7 +55,7 @@ private struct ModelSelection: View {
 
     var body: some View {
         let selected = items.filter { selection.contains($0.url) }
-        ToolList(items: items, selection: $selection)
+        ToolList(workspace: workspace, items: items, selection: $selection)
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(selected.count) selected · \(bytes(selected.reduce(0) { $0 + ($1.bytes ?? 0) }))").font(.headline)

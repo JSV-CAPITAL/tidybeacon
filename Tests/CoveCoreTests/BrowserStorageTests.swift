@@ -31,6 +31,8 @@ final class BrowserStorageTests: XCTestCase {
         try cache(home, "Firefox/Profiles/unrelated/cache2/entries")
         let result = try storage.scan { _ in false }
         XCTAssertEqual(Set(result.items.map(\.url)), [web, code, firefoxCache])
+        let rules = IgnoreList(paths: [firefoxEntries.appending(path: "artifact").path, code.path])
+        XCTAssertEqual(try storage.scan(ignoring: rules) { _ in false }.items.map(\.url), [web])
         XCTAssertTrue(result.running.isEmpty)
         XCTAssertEqual(result.skipped, 0)
         let selected = try XCTUnwrap(result.items.first { $0.url == firefoxCache })

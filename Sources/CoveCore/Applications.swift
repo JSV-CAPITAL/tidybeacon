@@ -131,10 +131,14 @@ public struct Applications: Sendable {
         ]
     }
 
-    public func prepare(_ app: InstalledApp) throws -> InstalledApp {
+    public func prepare(_ app: InstalledApp, ignoring ignored: IgnoreList = .init()) throws -> InstalledApp {
         try Task.checkCancellation()
         var review = app
         guard app.blocked == nil else { return app }
+        if ignored.overlaps(app.url) {
+            review.blocked = "The app or one of its files is on the Ignore List."
+            return review
+        }
         guard stillInstalled(app), let bundle = try ToolItem.capture(app.url, label: app.name) else {
             review.blocked = "This app changed or couldn’t be inspected. Scan again."
             return review
@@ -144,6 +148,7 @@ public struct Applications: Sendable {
         if try shared(app) { return review }
         for (url, label) in related(app.bundleID) {
             try Task.checkCancellation()
+            if ignored.overlaps(url) { continue }
             guard directoryInfo(url.deletingLastPathComponent()) != nil,
                   let info = metadata(url), info.st_uid == getuid(),
                   info.st_mode & S_IFMT == (url.hasDirectoryPath ? S_IFDIR : S_IFREG),

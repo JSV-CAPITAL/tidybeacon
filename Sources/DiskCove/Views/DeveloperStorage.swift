@@ -27,9 +27,9 @@ struct DeveloperStorage: View {
             } else {
                 description("hammer.fill", "Xcode DerivedData",
                     "Build products, intermediates, indexes, logs and module caches with no writes for seven days. Archives, source packages and simulators stay in place.")
-                Inspection(title: "Checking generated Xcode folders…", load: { [xcode = workspace.xcode, smart = workspace.smart, revision] in
+                Inspection(title: "Checking generated Xcode folders…", load: { [xcode = workspace.xcode, smart = workspace.smart, ignored = workspace.ignored, revision] in
                     if revision == 0, let smart { return (items: smart.xcode, skipped: smart.xcodeSkipped) }
-                    return try xcode.scan()
+                    return try xcode.scan(ignoring: ignored)
                 }) { result in
                     if revision == 0, let scan = workspace.smart {
                         Text("Smart Scan · \(scan.date.formatted())").font(.callout).foregroundStyle(.secondary)
@@ -68,7 +68,7 @@ private struct XcodeReview: View {
 
     var body: some View {
         let picked = items.filter { selected.contains($0.url) }
-        ToolList(items: items, selection: $selected)
+        ToolList(workspace: workspace, items: items, selection: $selected)
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(picked.count) selected · \(bytes(picked.reduce(0) { $0 + ($1.bytes ?? 0) }))").font(.headline)

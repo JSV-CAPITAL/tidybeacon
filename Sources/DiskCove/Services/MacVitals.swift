@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
 import IOKit.ps
+import Network
+import CoveCore
 
 struct MacSample: Sendable {
     let cpu: Double?
@@ -12,11 +14,14 @@ struct MacSample: Sendable {
     let onAC: Bool?
     let chip: String
     let cores: Int
+    let network: NetworkUsage
 }
 
-struct MacVitals {
+final class MacVitals {
     private var previous: host_cpu_load_info?
     private let chip: String
+    private let path = NWPathMonitor()
+    private var network = NetworkUsage()
 
     init() {
         var bytes = [UInt8](repeating: 0, count: 256)
@@ -26,21 +31,25 @@ struct MacVitals {
         } else {
             chip = "Mac"
         }
+        path.start(queue: .main)
     }
 
-    mutating func sample() -> MacSample {
+    deinit { path.cancel() }
+
+    func sample() -> MacSample {
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
         let info = ProcessInfo.processInfo
         let power = powerSource()
+        network.sample(path.currentPath)
         return MacSample(
             cpu: cpuUsage(host), memoryUsed: memoryUsage(host), memoryTotal: Int64(info.physicalMemory),
             uptime: info.systemUptime, thermal: info.thermalState, battery: power.battery,
-            onAC: power.onAC, chip: chip, cores: info.processorCount
+            onAC: power.onAC, chip: chip, cores: info.processorCount, network: network
         )
     }
 
-    private mutating func cpuUsage(_ host: host_t) -> Double? {
+    private func cpuUsage(_ host: host_t) -> Double? {
         var stats = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: stats) / MemoryLayout<integer_t>.stride)
         let result = withUnsafeMutablePointer(to: &stats) {

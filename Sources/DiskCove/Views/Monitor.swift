@@ -64,6 +64,7 @@ struct Snapshot: View {
 enum MonitorTab: String, CaseIterable {
     case system = "System"
     case apps = "Running Apps"
+    case network = "Network"
     case health = "Health"
 }
 
@@ -76,10 +77,11 @@ struct Monitor: View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("System Monitor", selection: $tab) {
                 ForEach(MonitorTab.allCases, id: \.self) { Text($0.rawValue) }
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 330)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 420)
             switch tab {
             case .system: system
             case .apps: AppUsageView()
+            case .network: NetworkView(metrics: metrics)
             case .health: HealthView(metrics: metrics)
             }
         }

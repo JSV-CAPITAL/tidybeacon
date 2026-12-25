@@ -13,8 +13,8 @@ struct Uninstaller: View {
                 Button { self.selected = nil } label: {
                     Label("All Applications", systemImage: "chevron.left")
                 }.keyboardShortcut("[", modifiers: .command)
-                Inspection(title: "Inspecting \(selected.name)…", load: { [apps = workspace.applications] in
-                    try apps.prepare(selected)
+                Inspection(title: "Inspecting \(selected.name)…", load: { [apps = workspace.applications, ignored = workspace.ignored] in
+                    try apps.prepare(selected, ignoring: ignored)
                 }) { app in
                     AppReview(workspace: workspace, app: app)
                 }
@@ -46,7 +46,9 @@ struct Uninstaller: View {
                                         HStack(spacing: 14) {
                                             AppTitle(app: app)
                                             Spacer()
-                                            if app.blocked != nil {
+                                            if workspace.ignored.overlaps(app.url) {
+                                                Text("Ignored").foregroundStyle(.secondary)
+                                            } else if app.blocked != nil {
                                                 Image(systemName: "lock").accessibilityLabel("Restricted")
                                             } else if appIsRunning(app.bundleID) {
                                                 Text("Running").foregroundStyle(.secondary)
@@ -93,6 +95,7 @@ private struct AppReview: View {
                 AppTitle(app: app)
                 Spacer()
                 if let size = app.bytes { Text(bytes(size)).font(.title3.bold()) }
+                if !workspace.ignored.overlaps(app.url) { IgnoreButton(workspace: workspace, url: app.url) }
                 RevealButton(url: app.url)
             }.padding(16).panel()
             Text(shortPath(app.url)).textSelection(.enabled).foregroundStyle(.secondary)
@@ -109,7 +112,7 @@ private struct AppReview: View {
                 if app.extras.isEmpty {
                     Text("No separate cache, logs or preferences to offer.").foregroundStyle(.secondary)
                 } else {
-                    ToolList(items: app.extras, selection: $extras)
+                    ToolList(workspace: workspace, items: app.extras, selection: $extras)
                 }
             }
             Spacer(minLength: 0)

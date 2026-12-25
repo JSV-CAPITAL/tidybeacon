@@ -20,7 +20,10 @@ public struct TrashPlan: Identifiable, Sendable {
     public init?(report: Report, selection: Set<URL>) {
         guard !selection.isEmpty else { return nil }
         var files: [FileItem] = []
-        if case .files = report.scope { files = report.files.filter { selection.contains($0.url) } }
+        switch report.scope {
+        case .files, .downloads: files = report.files.filter { selection.contains($0.url) }
+        default: break
+        }
         var keepers: [URL: FileItem] = [:]
         for group in report.groups {
             let picked = group.files.filter { selection.contains($0.url) }
@@ -38,18 +41,23 @@ public struct TrashPlan: Identifiable, Sendable {
         self.keepers = keepers
     }
 
-    public func moveToTrash(progress: @Sendable (Int) -> Void) -> [Receipt] {
-        execute(progress: progress) { url in
+    public func moveToTrash(ignoring ignored: IgnoreList = .init(), progress: @Sendable (Int) -> Void) -> [Receipt] {
+        execute(ignoring: ignored, progress: progress) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
     }
 
-    func execute(progress: (Int) -> Void = { _ in }, move: (URL) throws -> Void) -> [Receipt] {
+    func execute(ignoring ignored: IgnoreList = .init(), progress: (Int) -> Void = { _ in }, move: (URL) throws -> Void) -> [Receipt] {
         var receipts = [Receipt]()
         for file in files {
             let error: String? = autoreleasepool {
                 do {
+                    guard !ignored.contains(file.url), keepers[file.url].map({ !ignored.contains($0.url) }) ?? true else {
+                        return "An item is now on the Ignore List. Scan again."
+                    }
                     if let keeper = keepers[file.url] {
+                        if keeper.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),
+                           !Downloads.isComplete(keeper) { return "The retained download may be incomplete. Scan again." }
                         let matches = comparesImages
                             ? SimilarImages.matches(file, keeper)
                             : try Duplicates.identical(file, keeper)
@@ -58,6 +66,8 @@ public struct TrashPlan: Identifiable, Sendable {
                     guard scanner.permitsMove(from: file.url.deletingLastPathComponent(), scope: scope) else {
                         return "The folder is now excluded or inaccessible. Scan again."
                     }
+                    if file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),
+                       !Downloads.isComplete(file) { return "This download may be incomplete. Try again after it finishes." }
                     guard file.isCurrent() else { return "File changed or is no longer accessible. Scan again." }
                     try move(file.url)
                     return nil

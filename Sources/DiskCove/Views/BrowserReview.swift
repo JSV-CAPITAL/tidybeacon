@@ -21,8 +21,8 @@ struct BrowserReview: View {
             }
             Text("Review web and code caches for Chrome, Chromium, Brave, Edge, Vivaldi and Firefox. Sign-ins, history and saved passwords stay in place.")
                 .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Checking browser cache folders…", load: { [storage = workspace.browsers] in
-                try storage.scan(isRunning: appIsRunning)
+            Inspection(title: "Checking browser cache folders…", load: { [storage = workspace.browsers, ignored = workspace.ignored] in
+                try storage.scan(ignoring: ignored, isRunning: appIsRunning)
             }) { report in
                 if !report.running.isEmpty {
                     Label("Quit \(report.running.formatted(.list(type: .and))) and rescan to include open browsers.",
@@ -37,7 +37,7 @@ struct BrowserReview: View {
                     ContentUnavailableView("No caches ready for review", systemImage: "globe",
                         description: Text("DiskCove checks standard browser profiles in your Library. Use Safari’s own privacy settings for Safari data."))
                 } else {
-                    ToolList(items: report.items, selection: $selected)
+                    ToolList(workspace: workspace, items: report.items, selection: $selected)
                     let picked = report.items.filter { selected.contains($0.url) }
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

@@ -37,6 +37,7 @@ public enum Kind: String, CaseIterable, Sendable {
 
 public enum Scope: Hashable, Sendable {
     case cleanup
+    case downloads
     case space(URL)
     case duplicates(URL)
     case files(URL)
@@ -58,11 +59,12 @@ public struct Group: Identifiable, Sendable {
 }
 
 public struct Report: Sendable {
-    public let scope: Scope
+    public internal(set) var scope: Scope
     let home: URL
     public internal(set) var groups: [Group] = []
     public internal(set) var files: [FileItem] = []
     public var examined = 0
+    public internal(set) var ignored = 0
     public var skipped = 0
     public var issues: [String] = []
     public var date = Date()
@@ -71,16 +73,38 @@ public struct Report: Sendable {
         skipped += 1
         if issues.count < 12 { issues.append(reason) }
     }
+
+    public func excluding(_ rules: IgnoreList) -> Report {
+        var result = self
+        func kept(_ file: FileItem) -> Bool {
+            if !rules.contains(file.url) { return true }
+            result.ignored += 1
+            return false
+        }
+        result.files = files.filter(kept)
+        result.groups = groups.compactMap { group in
+            let remaining = group.files.filter(kept)
+            let comparing = group.kind == .copies || group.kind == .similar
+            guard remaining.count >= (comparing ? 2 : 1) else { return nil }
+            return Group(kind: group.kind, title: comparing ? remaining[0].url.lastPathComponent : group.title, files: remaining)
+        }
+        return result
+    }
 }
 
 public struct Scanner: Sendable {
     let home: URL
+    public var ignored = IgnoreList()
+    var downloadsRoot: URL { home.appending(path: "Downloads", directoryHint: .isDirectory) }
     public init() { home = FileManager.default.homeDirectoryForCurrentUser }
     init(home: URL) { self.home = home }
 
     public func scan(_ scope: Scope, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {
         var report = Report(scope: scope, home: home)
         switch scope {
+        case .downloads:
+            report = try scan(.files(downloadsRoot), progress: progress)
+            report.scope = .downloads
         case .cleanup:
             for kind in [Kind.caches, .logs, .installers] {
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
@@ -145,6 +169,7 @@ public struct Scanner: Sendable {
     func permitsMove(from dir: URL, scope: Scope) -> Bool {
         switch scope {
         case .space: return false
+        case .downloads: return dir.pathComponents.starts(with: downloadsRoot.pathComponents) && allowed(dir)
         case .duplicates(let root), .files(let root), .similar(let root):
             return dir.pathComponents.starts(with: root.pathComponents) && allowed(dir)
         case .cleanup:
@@ -181,6 +206,8 @@ public struct Scanner: Sendable {
                       progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
         let phase = kind?.rawValue ?? "Reading folder"
         progress(phase, report.examined)
+        guard !ignored.contains(root) else { report.ignored += 1; return [] }
+        let downloads = root.pathComponents.starts(with: downloadsRoot.pathComponents)
         guard let base = readableDirectory(root), !excluded(root) else {
             report.skip("Couldn’t open \(root.path). Check access in System Settings.")
             return []
@@ -201,6 +228,7 @@ public struct Scanner: Sendable {
             }) { continue }
             for url in entries {
                 try Task.checkCancellation()
+                if ignored.contains(url) { report.ignored += 1; continue }
                 report.examined += 1
                 if report.examined.isMultiple(of: 512) { progress(phase, report.examined) }
                 guard let info = metadata(url) else {
@@ -211,7 +239,8 @@ public struct Scanner: Sendable {
                 if (info.st_mode & S_IFMT) == S_IFDIR {
                     if kind == .caches && BrowserStorage.containsCache(url, home: home) { continue }
                     if kind != .installers && !excluded(url) { stack.append(url) }
-                } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false {
+                } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
+                          !downloads || Downloads.isComplete(file) {
                     found.append(file)
                 }
             }

@@ -18,6 +18,17 @@ struct ToolRequest: Identifiable, Sendable {
         case docker(DockerReport)
     }
 
+    func conflicts(with ignored: IgnoreList) -> Bool {
+        switch action {
+        case .uninstall(let app, let extras):
+            ignored.overlaps(app.url) || extras.contains(where: ignored.overlaps)
+        case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items):
+            items.contains { ignored.overlaps($0.url) }
+        case .cloud(let files): files.contains { ignored.contains($0.url) }
+        case .startup, .privacy, .upgrade, .docker: false
+        }
+    }
+
     var progress: String {
         switch action {
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"

@@ -21,7 +21,9 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 | Tool | How it works |
 | --- | --- |
-| Smart Scan · ⇧⌘R | From Overview, check Quick Cleanup, large or old downloads, exact duplicates in Downloads and Xcode build folders together. Open each result to review. |
+| Smart Scan · ⇧⌘R | From Overview, check Quick Cleanup, Downloads by type, large or old downloads, exact duplicates in Downloads and Xcode build folders together. Open each result to review. |
+| Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
+| Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
 | Space Explorer · ⌘O | Pick a folder, drill into its largest subfolders or switch to **Largest files**. Use the magnifying glass to locate any item in Finder. This view is read-only. |
 | Duplicates · ⇧⌘D | Compare local files in a folder by length, streaming SHA-256 and a final byte comparison. Choose individual copies. One must stay in each group. |
@@ -40,11 +42,32 @@ The bundle is for local use. Public distribution requires a separate signing and
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
 | System Monitor | See a rolling minute of processor and memory estimates, thermal state, time awake, and battery information when available. |
 | System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
+| System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
-| Menu bar | Click the waveform and CPU percentage for memory, free space, thermal state and battery level. **Open Monitor** brings back the dashboard. |
+| Menu bar | Click the waveform and CPU percentage for memory, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review moves to Trash, iCloud download removals, permission resets, startup changes, Homebrew updates and Docker prunes. The list clears when you quit. |
 
 Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
+
+## Downloads
+
+Choose **Scan Downloads** to check `~/Downloads` and eligible subfolders. The category buttons show count and allocated space by filename extension. Search and size or age filters update those totals. Click the eye beside a file for Quick Look, or the magnifying glass to reveal it in Finder. Large & Old also supports previews.
+
+Nothing is selected automatically. The review sheet lists every selection, including files hidden by another category or search. Finish active downloads, eject mounted installers and keep any unique originals you need. DiskCove skips recognizable partial downloads, including common browser suffixes and aria2 markers, and checks again before moving a file. Some downloaders write directly to the final name.
+
+## Ignore List
+
+Choose **Add Files or Folders** to protect paths inside your home folder or app bundles in Applications. You can also ignore a result or its parent folder from a review. Ignored paths stay in local app preferences, match without regard to capitalization and cover descendants. A file moved or renamed elsewhere needs a new rule. A replacement at the same path stays protected.
+
+Rules apply to Smart Scan, file scans, browser caches, iCloud download removal, AI models, Xcode, Leftovers and Uninstaller. An ignored child protects its entire folder from a whole-folder move. Uninstaller still shows protected apps with a restriction. Ignoring an app bundle does not automatically protect separate files in your Library. Add rules for those paths too. App updates, integrity and privacy checks, startup changes and Docker operations run separately.
+
+Changing the list invalidates affected reviews and can clear selections, including groups that lose their retained copy. **Stop Ignoring** removes just that rule. Rescan to see eligible items again. A rule on a parent folder still applies until you remove it.
+
+## Network activity
+
+DiskCove samples the preferred available Wi-Fi or Ethernet adapter every two seconds using macOS interface counters. The charts show traffic in bytes per second, including local transfers. VPN traffic can appear on the physical adapter. DiskCove counts one adapter at a time to avoid double counting. It sends no speed-test traffic and collects no packet contents, destinations or browsing history.
+
+The network path status comes from macOS. A connected path does not guarantee internet access. Pauses, unsupported adapters, adapter switches and counter resets can leave gaps. Session totals include measured intervals only and reset when DiskCove quits.
 
 ## iCloud Drive
 
@@ -106,7 +129,7 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 ## Smart Scan and file review
 
-Smart Scan reads files locally. It never selects items, removes data, prunes Docker or checks for malware. Downloads are inventoried once for large files and duplicate comparison. Categories can overlap, especially installers, so there is no combined savings claim. Results show skips, and a denied location can leave a scan incomplete. Click Overview to revisit the summary. After cleanup, scan again for current results.
+Smart Scan reads files locally. It never selects items, removes data, prunes Docker or checks for malware. The same Downloads inventory feeds file type review, large or old file review and duplicate comparison. Categories can overlap, especially installers, so there is no combined savings claim. Results show skips, and a denied location can leave a scan incomplete. Click Overview to revisit the summary. After cleanup, scan again for current results.
 
 Large & Old starts with files occupying at least 100 MB on disk **or** last modified at least 90 days ago. Age is based on modification time. An old file can still be in daily use. Choose **All files** to see every eligible file in the folder. This view lets you select unique originals individually. Moving synced files can affect other devices.
 

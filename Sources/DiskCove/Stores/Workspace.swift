@@ -17,7 +17,8 @@ final class Workspace {
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
     var receipts: [ActivityEntry] = []
-    let scanner: CoveCore.Scanner
+    private(set) var scanner: CoveCore.Scanner
+    var ignored: IgnoreList { scanner.ignored }
     let applications: Applications
     let leftovers: Leftovers
     let brew: BrewUpdates
@@ -50,6 +51,7 @@ final class Workspace {
         self.models = models
         self.integrity = integrity
         self.privacy = privacy ?? AppPrivacy(applications: applications)
+        self.scanner.ignored = IgnoreList(defaults: .standard)
     }
 
     var error: String?
@@ -62,6 +64,47 @@ final class Workspace {
     var scanning: Bool { busy != nil }
     var reviewing: Bool { plan != nil || toolRequest != nil }
     var locked: Bool { moving || scanning || reviewing }
+
+    func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
+        guard !locked, rulesAreCurrent() else { return }
+        var next = ignored
+        for url in urls {
+            if remove { next.remove(url) } else { next.insert(url) }
+        }
+        guard next != ignored else { return }
+        next.save(to: .standard)
+        scanner.ignored = next
+        smart = nil
+        showingSummary = false
+        cloudReport = nil
+        if remove {
+            reports.removeAll()
+            picks.removeAll()
+        } else {
+            // Discard inactive inventories with no picks instead of refiltering large scans on the main thread.
+            reports = reports.filter { $0.key == page || picks[$0.key]?.isEmpty == false }
+                .mapValues { $0.excluding(next) }
+            for (page, report) in reports {
+                let kept = (picks[page] ?? [:]).filter { !next.contains($0.key) }
+                // Ignoring a keeper can invalidate an entire group.
+                picks[page] = TrashPlan(report: report, selection: Set(kept.keys)) == nil ? [:] : kept
+            }
+        }
+    }
+
+    // Another running copy may have protected a path since this review began.
+    private func rulesAreCurrent() -> Bool {
+        let saved = IgnoreList(defaults: .standard)
+        guard ignored != saved else { return true }
+        scanner.ignored = saved
+        reports.removeAll()
+        picks.removeAll()
+        smart = nil
+        showingSummary = false
+        cloudReport = nil
+        error = "The Ignore List changed in another session. No changes were made. Review the updated list and try again."
+        return false
+    }
 
     func chooseFolder(_ page: Page) {
         guard !locked else { return }
@@ -111,8 +154,8 @@ final class Workspace {
     }
 
     func scanCloud(_ folder: URL) {
-        runScan(.cloud) { [cloud] _, progress in
-            try cloud.scan(folder, progress: progress)
+        runScan(.cloud) { [cloud] scanner, progress in
+            try cloud.scan(folder, ignoring: scanner.ignored, progress: progress)
         } receive: { self.cloudReport = $0 }
     }
 
@@ -169,12 +212,13 @@ final class Workspace {
     func confirm(_ plan: TrashPlan) {
         guard self.plan?.id == plan.id, !moving, !scanning else { return }
         self.plan = nil
+        guard rulesAreCurrent() else { return }
         moving = true
         count = 0
         phase = "Moving \(plan.files.count.formatted()) files to Trash"
         Task {
-            let results = await Task.detached(priority: .userInitiated) { [self] in
-                plan.moveToTrash { number in
+            let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
+                plan.moveToTrash(ignoring: ignored) { number in
                     Task { @MainActor in if moving { count = number } }
                 }
             }.value
@@ -185,6 +229,11 @@ final class Workspace {
     func confirm(_ request: ToolRequest) {
         guard toolRequest?.id == request.id, !moving, !scanning else { return }
         toolRequest = nil
+        guard rulesAreCurrent() else { return }
+        if request.conflicts(with: ignored) {
+            error = "Your selection overlaps the Ignore List. No changes were made. Scan again."
+            return
+        }
         moving = true
         count = -1
         phase = request.progress

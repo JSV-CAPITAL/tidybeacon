@@ -47,6 +47,7 @@ final class LeftoversTests: XCTestCase {
         try write(home, "Apps/other")
         let result = try scan.scan { _ in false }
         XCTAssertEqual(result.items.map(\.url), [expected[0], log, expected[1]])
+        XCTAssertTrue(try scan.scan(ignoring: IgnoreList(paths: [log.path])) { _ in false }.items.isEmpty)
         XCTAssertTrue(result.items.allSatisfy { $0.label.contains(id) })
         let selected = result.items.filter { $0.url != log }
         var moved = [URL]()

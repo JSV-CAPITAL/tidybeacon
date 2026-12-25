@@ -40,6 +40,10 @@ final class AIStorageTests: XCTestCase {
         try write(root, ".lmstudio/models/Local/Custom-GGUF/only-copy.gguf", "GGUFmodel")
         let report = try storage.scan { _ in false }
         XCTAssertEqual(Set(report.items.map(\.url)), [model, weight.deletingLastPathComponent()])
+        let rules = IgnoreList(paths: [weight.path, shared.path])
+        let kept = try storage.scan(ignoring: rules) { _ in false }
+        XCTAssertNil(kept.ollama)
+        XCTAssertEqual(kept.items.map(\.url), [model])
         let store = try XCTUnwrap(report.ollama)
         XCTAssertGreaterThan(store.bytes ?? 0, 0)
         let selected = try XCTUnwrap(report.items.first { $0.url == model })

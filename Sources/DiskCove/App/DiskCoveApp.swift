@@ -22,6 +22,8 @@ struct DiskCoveApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(workspace.locked)
                 Button("Scan for Clutter") { workspace.start(.cleanup) }
                     .keyboardShortcut("r").disabled(workspace.locked)
+                Button("Scan Downloads") { workspace.start(.downloads) }
+                    .keyboardShortcut("j").disabled(workspace.locked)
                 Button("Analyze Folder…") { workspace.chooseFolder(.space) }
                     .keyboardShortcut("o").disabled(workspace.locked)
                 Button("Find Duplicates…") { workspace.chooseFolder(.duplicates) }
@@ -29,6 +31,7 @@ struct DiskCoveApp: App {
                 Button("Review Large & Old Files…") { workspace.chooseFolder(.files) }.disabled(workspace.locked)
                 Button("Find Similar Images…") { workspace.chooseFolder(.similar) }.disabled(workspace.locked)
                 Divider()
+                Button("Ignore List") { workspace.page = .ignored }.disabled(workspace.moving || workspace.reviewing)
                 Button("Open Trash") { workspace.openTrash() }
             }
             CommandGroup(after: .windowArrangement) {

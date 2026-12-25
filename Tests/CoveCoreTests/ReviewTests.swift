@@ -129,6 +129,42 @@ final class ReviewTests: XCTestCase {
 }
 
 extension ReviewTests {
+    func testIgnoredDownloadCannotReturnViaSmartScanOrStalePlan() throws {
+        let home = try fixture()
+        let first = try write(home, "Downloads/Private/one.pkg", daysOld: 120)
+        let second = try write(home, "Downloads/two.pkg", daysOld: 120)
+        let log = try write(home, "Library/Logs/private.log")
+        let index = try write(home, "Library/Developer/Xcode/DerivedData/ModuleCache.noindex/entry")
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 20)], ofItemAtPath: index.deletingLastPathComponent().path)
+        var scanner = CoveCore.Scanner(home: home)
+        let initial = try scanner.smartScan()
+        let files = try XCTUnwrap(initial.allDownloads)
+        let copies = try XCTUnwrap(initial.duplicates)
+        XCTAssertEqual(files.scope, .downloads)
+        XCTAssertEqual(initial.xcode.count, 1)
+        let stale = try XCTUnwrap(TrashPlan(report: files, selection: [first]))
+        let staleKeeper = try XCTUnwrap(TrashPlan(report: copies, selection: [second]))
+        scanner.ignored.insert(first.deletingLastPathComponent())
+        scanner.ignored.insert(log)
+        scanner.ignored.insert(index)
+        for plan in [stale, staleKeeper] {
+            XCTAssertNotNil(plan.execute(ignoring: scanner.ignored) { _ in XCTFail("Excluded path") }.first?.failure)
+        }
+        XCTAssertTrue(copies.excluding(scanner.ignored).groups.isEmpty)
+        XCTAssertEqual(files.excluding(scanner.ignored).files.map(\.url), [second])
+        let filtered = try scanner.smartScan()
+        XCTAssertEqual(filtered.allDownloads?.files.map(\.url), [second])
+        XCTAssertEqual(filtered.downloads?.ignored, 1)
+        XCTAssertEqual(filtered.largeOrOld.count, 1)
+        XCTAssertEqual(filtered.cleanup.groups.flatMap(\.files).map(\.url), [second])
+        XCTAssertTrue(try XCTUnwrap(filtered.duplicates).groups.isEmpty)
+        XCTAssertTrue(filtered.xcode.isEmpty)
+        scanner.ignored.insert(second.deletingLastPathComponent())
+        XCTAssertNil(try scanner.smartScan().allDownloads)
+        XCTAssertTrue(try scanner.scan(.downloads).files.isEmpty)
+        XCTAssertTrue(try scanner.scan(.space(first.deletingLastPathComponent())).files.isEmpty)
+    }
+
     func testDatabaseTreesAndNewlyProtectedFoldersAreKept() throws {
         let home = try fixture()
         let cache = try write(home, "Library/Caches/App/preview")

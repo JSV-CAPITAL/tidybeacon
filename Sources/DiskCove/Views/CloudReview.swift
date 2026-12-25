@@ -128,6 +128,7 @@ private struct CloudFiles: View {
                 Text(file.canRelease ? "On disk" : remote ? "Cloud only" : "Check in Finder")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            IgnoreButton(workspace: workspace, url: file.url)
             RevealButton(url: file.url)
         }.padding(.horizontal, 16).frame(height: 60)
     }

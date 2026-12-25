@@ -21,9 +21,10 @@ struct StartPanel: View {
                 Button {
                     if let busy = workspace.busy { workspace.page = busy }
                     else if page == .cleanup { workspace.start(.cleanup) }
+                    else if page == .downloads { workspace.start(.downloads) }
                     else { workspace.chooseFolder(page) }
                 } label: {
-                    Text(workspace.scanning ? "View current scan" : page == .cleanup ? "Scan for clutter" : "Choose Folder…")
+                    Text(workspace.scanning ? "View current scan" : action)
                         .padding(.horizontal, 12)
                 }.buttonStyle(.borderedProminent).tint(page == .files ? .gray : .ocean)
             }.controlSize(.large).padding(.top, 4)
@@ -32,8 +33,16 @@ struct StartPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    private var action: String {
+        switch page {
+        case .cleanup: "Scan for clutter"
+        case .downloads: "Scan Downloads"
+        default: "Choose Folder…"
+        }
+    }
     private var title: String {
         switch page {
+        case .downloads: "Sort through your downloads"
         case .cleanup: "Find old files to review"
         case .space: "Explore a folder"
         case .files: "Find large or forgotten files"
@@ -43,6 +52,7 @@ struct StartPanel: View {
     }
     private var details: String {
         switch page {
+        case .downloads: "See what takes up space in Downloads. Filter by file type and age, preview files and choose what to move to Trash."
         case .files: "Start with Downloads or choose a folder. Review files of at least 100 MB or last modified 90 days ago or earlier. Adjust the filters to see everything else."
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
         case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Cleanup."
@@ -78,6 +88,10 @@ struct ReportLine: View {
             Text(report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
                 .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
             Text("·  \(report.examined.formatted()) entries checked").foregroundStyle(.secondary)
+            if report.ignored > 0 {
+                Label("\(report.ignored.formatted()) ignored", systemImage: "eye.slash")
+                    .foregroundStyle(.secondary).help("Files and folders excluded by your Ignore List")
+            }
             Spacer()
             Button { showDetails.toggle() } label: {
                 Label(report.skipped == 0 ? "Scan details" : "\(report.skipped.formatted()) skipped",

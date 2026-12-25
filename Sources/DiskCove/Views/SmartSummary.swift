@@ -29,6 +29,12 @@ struct SmartSummary: View {
                         workspace.review(report.cleanup)
                     }
                     if let files = report.downloads, let copies = report.duplicates {
+                        row(.downloads, "All downloads",
+                            "\(files.files.count.formatted()) \(files.files.count == 1 ? "file" : "files") · Review by type",
+                            files.files.reduce(0) { $0 + $1.allocated },
+                            files.skipped) {
+                            if let review = report.allDownloads { workspace.review(review) }
+                        }
                         row(.files, "Large or old downloads",
                             "\(report.largeOrOld.count.formatted()) \(report.largeOrOld.count == 1 ? "file" : "files") · At least 100 MB or 90 days old",
                             report.largeOrOld.bytes, files.skipped) {

@@ -20,6 +20,8 @@ enum Page: String, Identifiable, CaseIterable {
     case ai = "AI Storage"
     case integrity = "App Integrity"
     case privacy = "App Privacy"
+    case downloads = "Downloads"
+    case ignored = "Ignore List"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -42,6 +44,8 @@ enum Page: String, Identifiable, CaseIterable {
         case .ai: "brain"
         case .integrity: "checkmark.shield"
         case .privacy: "hand.raised.fill"
+        case .downloads: "arrow.down.circle"
+        case .ignored: "eye.slash"
         case .developer: "hammer.fill"
         }
     }
@@ -69,6 +73,7 @@ extension Scope {
     var page: Page {
         switch self {
         case .cleanup: .cleanup
+        case .downloads: .downloads
         case .space: .space
         case .duplicates: .duplicates
         case .files: .files
@@ -78,6 +83,7 @@ extension Scope {
     var folder: URL? {
         switch self {
         case .cleanup: nil
+        case .downloads: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)
         case .space(let root), .duplicates(let root), .files(let root), .similar(let root): root
         }
     }
