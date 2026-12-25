@@ -9,25 +9,42 @@ struct StartPanel: View {
             Image(systemName: page.icon).font(.system(size: 40, weight: .medium))
                 .foregroundStyle(page.color).frame(width: 88, height: 88)
                 .background(page.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
-            Text(page == .cleanup ? "Find old files to review" : page == .space ? "Explore a folder" : "Find matching files")
-                .font(.title.bold())
+            Text(title).font(.title.bold())
             Text(details).font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                 .foregroundStyle(.secondary).frame(maxWidth: 430)
-            Button {
-                if let busy = workspace.busy { workspace.page = busy }
-                else if page == .cleanup { workspace.start(.cleanup) }
-                else { workspace.chooseFolder(page) }
-            } label: {
-                Text(workspace.scanning ? "View current scan" : page == .cleanup ? "Scan for clutter" : "Choose Folder…")
-                    .padding(.horizontal, 12)
-            }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 4)
+            HStack {
+                if page == .files && !workspace.scanning {
+                    Button("Scan Downloads") {
+                        workspace.start(.files(FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)))
+                    }.buttonStyle(.borderedProminent)
+                }
+                Button {
+                    if let busy = workspace.busy { workspace.page = busy }
+                    else if page == .cleanup { workspace.start(.cleanup) }
+                    else { workspace.chooseFolder(page) }
+                } label: {
+                    Text(workspace.scanning ? "View current scan" : page == .cleanup ? "Scan for clutter" : "Choose Folder…")
+                        .padding(.horizontal, 12)
+                }.buttonStyle(.borderedProminent).tint(page == .files ? .gray : .ocean)
+            }.controlSize(.large).padding(.top, 4)
             Label("Scans run locally on this Mac", systemImage: "lock")
                 .foregroundStyle(.secondary).font(.callout)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    private var title: String {
+        switch page {
+        case .cleanup: "Find old files to review"
+        case .space: "Explore a folder"
+        case .files: "Find large or forgotten files"
+        case .similar: "Compare similar images"
+        default: "Find matching files"
+        }
+    }
     private var details: String {
         switch page {
+        case .files: "Start with Downloads or choose a folder. Review files of at least 100 MB or last modified 90 days ago or earlier. Adjust the filters to see everything else."
+        case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
         case .cleanup: "Look for app caches and logs at least 30 days old, and disk images or installers at least a week old in Downloads. You choose what goes to Trash."
         case .space: "See a breakdown of local files and their sizes. Choose a folder inside your home directory. You can explore and reveal files in Finder without changing them."
         default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
@@ -72,7 +89,10 @@ struct ReportLine: View {
                     Text(report.date.formatted())
                     Text("Sizes reflect allocated blocks. Shared storage can make actual savings smaller. Hidden files, links, packages, Git repositories and cloud placeholders are excluded.")
                     if report.skipped > 0 {
-                        Text("Access or file changes · \(report.skipped)").fontWeight(.semibold)
+                        Text("Skipped entries · \(report.skipped)").fontWeight(.semibold)
+                        if case .similar = report.scope {
+                            Text("Low-detail, oversized, damaged and multi-frame images may be skipped.")
+                        }
                         ScrollView {
                             Text(report.issues.joined(separator: "\n")).textSelection(.enabled)
                         }.frame(maxHeight: 170)

@@ -27,9 +27,13 @@ struct DeveloperStorage: View {
             } else {
                 description("hammer.fill", "Xcode DerivedData",
                     "Build products, intermediates, indexes, logs and module caches with no writes for seven days. Archives, source packages and simulators stay in place.")
-                Inspection(title: "Checking generated Xcode folders…", load: { [xcode = workspace.xcode] in
-                    try xcode.scan()
+                Inspection(title: "Checking generated Xcode folders…", load: { [xcode = workspace.xcode, smart = workspace.smart, revision] in
+                    if revision == 0, let smart { return (items: smart.xcode, skipped: smart.xcodeSkipped) }
+                    return try xcode.scan()
                 }) { result in
+                    if revision == 0, let scan = workspace.smart {
+                        Text("Smart Scan · \(scan.date.formatted())").font(.callout).foregroundStyle(.secondary)
+                    }
                     if result.skipped > 0 {
                         Label("\(result.skipped) inaccessible or protected folders skipped.", systemImage: "info.circle")
                     }

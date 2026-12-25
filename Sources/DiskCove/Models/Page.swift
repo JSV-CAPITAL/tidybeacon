@@ -10,6 +10,8 @@ enum Page: String, Identifiable, CaseIterable {
     case activity = "Activity"
     case uninstaller = "Uninstaller"
     case developer = "Developer"
+    case files = "Large & Old"
+    case similar = "Similar Images"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -17,6 +19,8 @@ enum Page: String, Identifiable, CaseIterable {
         switch self {
         case .overview: "square.grid.2x2.fill"
         case .cleanup: "sparkles"
+        case .files: "doc.badge.clock.fill"
+        case .similar: "photo.stack.fill"
         case .space: "chart.pie.fill"
         case .duplicates: "square.on.square.fill"
         case .monitor: "waveform.path.ecg"
@@ -29,6 +33,9 @@ enum Page: String, Identifiable, CaseIterable {
         switch self {
         case .duplicates: .purple
         case .space: .teal
+        case .files: .orange
+        case .similar: .pink
+        case .developer: .indigo
         default: .ocean
         }
     }
@@ -48,12 +55,14 @@ extension Scope {
         case .cleanup: .cleanup
         case .space: .space
         case .duplicates: .duplicates
+        case .files: .files
+        case .similar: .similar
         }
     }
     var folder: URL? {
         switch self {
         case .cleanup: nil
-        case .space(let root), .duplicates(let root): root
+        case .space(let root), .duplicates(let root), .files(let root), .similar(let root): root
         }
     }
 }

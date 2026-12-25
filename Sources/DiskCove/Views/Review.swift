@@ -38,22 +38,8 @@ struct Review: View {
                     : "Caches and logs ≥ 30 days old · Installers ≥ 7 days old. Quit affected apps before cleanup.")
                     .font(.callout).foregroundStyle(.secondary)
                 results
-                HStack {
-                    let items = picked
-                    let size = items.values.reduce(0, +)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(items.count.formatted()) selected · \(bytes(size))").font(.headline)
-                        Text(search.isEmpty && category == nil ? "Review paths before moving anything to Trash." : "Includes selections hidden by filters.").font(.callout).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Clear") { workspace.picks[report.scope.page] = [:] }.disabled(items.isEmpty)
-                    Button("Review Selection…") {
-                        workspace.plan = TrashPlan(report: report, selection: Set(picked.keys))
-                        if workspace.plan == nil { workspace.error = "Leave one copy in each group and review your selection." }
-                    }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(items.isEmpty || workspace.locked)
-                }
+                ReviewFooter(workspace: workspace, report: report, detail: search.isEmpty && category == nil
+                    ? "Review paths before moving anything to Trash." : "Includes selections hidden by filters.")
             }
         }
     }
@@ -170,5 +156,31 @@ struct RevealButton: View {
     var body: some View {
         Button { reveal(url) } label: { Image(systemName: "magnifyingglass").frame(width: 20, height: 22) }
             .buttonStyle(.borderless).help("Reveal in Finder").accessibilityLabel("Reveal \(url.lastPathComponent) in Finder")
+    }
+}
+
+struct ReviewFooter: View {
+    let workspace: Workspace
+    let report: Report
+    let detail: String
+
+    var body: some View {
+        let page = report.scope.page
+        let items = workspace.picks[page] ?? [:]
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(items.count.formatted()) selected · \(bytes(items.values.reduce(0, +)))").font(.headline)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Clear") { workspace.picks[page] = [:] }.disabled(items.isEmpty)
+            Button("Review Selection…") {
+                workspace.plan = TrashPlan(report: report, selection: Set(items.keys))
+                if workspace.plan == nil { workspace.error = "Review your selection and leave one file in each matching group." }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(items.isEmpty || workspace.locked)
+        }
     }
 }

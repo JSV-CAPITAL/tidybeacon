@@ -64,8 +64,19 @@ struct Snapshot: View {
 struct Monitor: View {
     let metrics: Metrics
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
+    @State private var showApps = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("System Monitor", selection: $showApps) {
+                Text("System").tag(false)
+                Text("Running Apps").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 245)
+            if showApps { AppUsageView() } else { system }
+        }
+    }
+
+    @ViewBuilder private var system: some View {
         if let s = metrics.latest {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {

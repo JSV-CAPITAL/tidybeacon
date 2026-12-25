@@ -137,3 +137,94 @@ extension ReviewTests {
         XCTAssertEqual(results.compactMap(\.failure).count, 2)
     }
 }
+
+extension ReviewTests {
+    func testLargeFileThresholdsUseAllocatedBlocksWithoutCreatingLargeFiles() throws {
+        let url = try write(fixture(), "recent.bin", daysOld: 1)
+        var info = try XCTUnwrap(metadata(url))
+        info.st_size = 2_000_000_000
+        info.st_blocks = 195_312
+        let sparse = try XCTUnwrap(FileItem(url, info: info))
+        XCTAssertFalse(FileQuery.Filter.candidates.includes(sparse, on: .now))
+        info.st_blocks += 1
+        let large = try XCTUnwrap(FileItem(url, info: info))
+        XCTAssertTrue(FileQuery.Filter.candidates.includes(large, on: .now))
+        XCTAssertTrue(FileQuery.Filter.large.includes(large, on: .now))
+        XCTAssertFalse(FileQuery.Filter.huge.includes(large, on: .now))
+        info.st_blocks = 1_953_125
+        XCTAssertTrue(FileQuery.Filter.huge.includes(try XCTUnwrap(FileItem(url, info: info)), on: .now))
+    }
+
+    func testSmartScanReusesDownloadsAndKeepsFileReviewScoped() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Downloads", directoryHint: .isDirectory)
+        let cache = try write(home, "Library/Caches/Example/preview")
+        let log = try write(home, "Library/Logs/old.log")
+        let first = try write(root, "old.txt", daysOld: 100)
+        let second = try write(root, "recent.txt", daysOld: 5)
+        try write(root, ".hidden")
+        let derived = "Library/Developer/Xcode/DerivedData/Example-project"
+        try write(home, derived + "/info.plist")
+        let index = try write(home, derived + "/Index.noindex/data").deletingLastPathComponent()
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -10 * 86_400)], ofItemAtPath: index.path)
+        let result = try CoveCore.Scanner(home: home).smartScan()
+        XCTAssertEqual(result.cleanup.groups.flatMap(\.files).map(\.url), [cache, log])
+        XCTAssertEqual(result.xcode.map(\.url), [index])
+        let files = try XCTUnwrap(result.downloads)
+        let copies = try XCTUnwrap(result.duplicates)
+        XCTAssertEqual(files.examined, copies.examined)
+        XCTAssertEqual(files.files.count, 2)
+        XCTAssertEqual(result.largeOrOld.count, 1)
+        XCTAssertEqual(result.largeOrOld.bytes, FileItem.capture(first)?.allocated)
+        XCTAssertEqual(copies.groups.first?.files.map(\.url), [first, second])
+        XCTAssertNil(TrashPlan(report: files, selection: [cache]))
+        XCTAssertNil(TrashPlan(report: copies, selection: [first, second]))
+        let plan = try XCTUnwrap(TrashPlan(report: files, selection: [first]))
+        var moved: [URL] = []
+        XCTAssertNil(plan.execute { moved.append($0) }.first?.failure)
+        XCTAssertEqual(moved, [first])
+        try write(root, ".git")
+        XCTAssertNotNil(plan.execute { _ in XCTFail("Now a repository") }.first?.failure)
+        let partial = try CoveCore.Scanner(home: home).smartScan()
+        XCTAssertNil(partial.downloads)
+        XCTAssertNil(partial.duplicates)
+        XCTAssertFalse(partial.cleanup.groups.isEmpty)
+    }
+
+    func testFileFiltersUseModificationDatesAndAllowExplicitReviewOfSmallerFiles() async throws {
+        let home = try fixture()
+        let root = home.appending(path: "Files", directoryHint: .isDirectory)
+        let old = try write(root, "Very old.txt", daysOld: 366)
+        let mid = try write(root, "Archive/old.txt", daysOld: 100)
+        let recent = try write(root, "Archive/recent.txt", daysOld: 4)
+        let report = try CoveCore.Scanner(home: home).scan(.files(root))
+        var query = FileQuery()
+        query.order = .oldest
+        let candidates = await query.results(in: report)
+        XCTAssertEqual(candidates.map(\.url), [old, mid])
+        query.filter = .year
+        let year = await query.results(in: report)
+        XCTAssertEqual(year.map(\.url), [old])
+        query.filter = .all
+        query.order = .newest
+        query.search = "ARCHIVE/"
+        let filtered = await query.results(in: report)
+        XCTAssertEqual(filtered.map(\.url), [recent, mid])
+        query.filter = .large
+        let large = await query.results(in: report)
+        XCTAssertTrue(large.isEmpty)
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [recent]))
+        try Data("changed".utf8).write(to: recent, options: .atomic)
+        XCTAssertNotNil(plan.execute { _ in XCTFail("Replaced file") }.first?.failure)
+    }
+
+    func testCancelledSmartScanDoesNotPublishPartialResults() async throws {
+        let home = try fixture()
+        let scan = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try CoveCore.Scanner(home: home).smartScan()
+        }
+        do { _ = try await scan.value; XCTFail("Cancelled scan returned") }
+        catch is CancellationError {}
+    }
+}

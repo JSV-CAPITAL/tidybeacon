@@ -6,13 +6,14 @@ public enum Kind: String, CaseIterable, Sendable {
     case logs = "Old logs"
     case installers = "Installers"
     case copies = "Duplicates"
+    case similar = "Similar images"
 
     var path: String {
         switch self {
         case .caches: "Library/Caches"
         case .logs: "Library/Logs"
         case .installers: "Downloads"
-        case .copies: ""
+        case .copies, .similar: ""
         }
     }
 
@@ -29,7 +30,7 @@ public enum Kind: String, CaseIterable, Sendable {
             return age >= 30 && (["log", "ips", "crash"].contains(ext)
                 || file.url.lastPathComponent.lowercased().hasSuffix(".log.gz"))
         case .installers: return age >= 7 && ["pkg", "dmg"].contains(ext)
-        case .copies: return true
+        case .copies, .similar: return true
         }
     }
 }
@@ -38,6 +39,8 @@ public enum Scope: Hashable, Sendable {
     case cleanup
     case space(URL)
     case duplicates(URL)
+    case files(URL)
+    case similar(URL)
 }
 
 public struct Group: Identifiable, Sendable {
@@ -57,8 +60,8 @@ public struct Group: Identifiable, Sendable {
 public struct Report: Sendable {
     public let scope: Scope
     let home: URL
-    public var groups: [Group] = []
-    public var files: [FileItem] = []
+    public internal(set) var groups: [Group] = []
+    public internal(set) var files: [FileItem] = []
     public var examined = 0
     public var skipped = 0
     public var issues: [String] = []
@@ -89,15 +92,11 @@ public struct Scanner: Sendable {
                     Group(kind: kind, title: name, files: items.sorted { $0.allocated > $1.allocated })
                 }.sorted { $0.bytes > $1.bytes }
             }
-        case .duplicates(let root), .space(let root):
+        case .duplicates(let root), .space(let root), .similar(let root), .files(let root):
             guard allowed(root) else { throw ScanError.unsupportedFolder }
             let files = try walk(root, kind: nil, report: &report, progress: progress)
-            if case .duplicates = scope {
-                progress("Comparing file contents", 0)
-                let result = try Duplicates.find(in: files) { progress("Comparing file contents", $0) }
-                report.groups = result.groups.map { Group(kind: .copies, title: $0[0].url.lastPathComponent, files: $0) }
-                report.skipped += result.skipped
-                if result.skipped > 0 { report.issues.append("\(result.skipped) unreadable or changed files during comparison.") }
+            if scope == .duplicates(root) || scope == .similar(root) {
+                try compare(files, report: &report, progress: progress)
             } else {
                 report.files = files.sorted { $0.allocated > $1.allocated }
             }
@@ -105,6 +104,23 @@ public struct Scanner: Sendable {
         try Task.checkCancellation()
         report.date = Date()
         return report
+    }
+
+    func compare(_ files: [FileItem], report: inout Report, progress: @Sendable (String, Int) -> Void) throws {
+        let result: (groups: [[FileItem]], skipped: Int)
+        let kind: Kind
+        if case .similar = report.scope {
+            kind = .similar
+            progress("Comparing images", 0)
+            result = try SimilarImages.find(in: files) { progress("Comparing images", $0) }
+        } else {
+            kind = .copies
+            progress("Comparing file contents", 0)
+            result = try Duplicates.find(in: files) { progress("Comparing file contents", $0) }
+        }
+        report.groups = result.groups.map { Group(kind: kind, title: $0[0].url.lastPathComponent, files: $0) }
+        report.skipped += result.skipped
+        if result.skipped > 0 { report.issues.append("\(result.skipped) files couldn’t be compared.") }
     }
 
     func allowed(_ root: URL) -> Bool {
@@ -129,7 +145,7 @@ public struct Scanner: Sendable {
     func permitsMove(from dir: URL, scope: Scope) -> Bool {
         switch scope {
         case .space: return false
-        case .duplicates(let root):
+        case .duplicates(let root), .files(let root), .similar(let root):
             return dir.pathComponents.starts(with: root.pathComponents) && allowed(dir)
         case .cleanup:
             for kind in [Kind.caches, .logs, .installers] {

@@ -6,15 +6,19 @@ final class Workspace {
     var page = Page.overview
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
+    var smart: SmartReport?
+    var showingSummary = false
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
     var receipts: [ActivityEntry] = []
+    let scanner: CoveCore.Scanner
     let applications: Applications
     let xcode: XcodeStorage
     let docker: DockerStorage
 
-    init(applications: Applications = Applications(), xcode: XcodeStorage = XcodeStorage(),
+    init(scanner: CoveCore.Scanner = CoveCore.Scanner(), applications: Applications = Applications(), xcode: XcodeStorage = XcodeStorage(),
          docker: DockerStorage = DockerStorage()) {
+        self.scanner = scanner
         self.applications = applications
         self.xcode = xcode
         self.docker = docker
@@ -25,7 +29,7 @@ final class Workspace {
     var count = 0
     var busy: Page?
     var moving = false
-    private var scanTask: Task<Report, Error>?
+    private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
     var reviewing: Bool { plan != nil || toolRequest != nil }
@@ -41,36 +45,69 @@ final class Workspace {
         panel.message = "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if panel.runModal() == .OK, let folder = panel.url {
-            start(page == .duplicates ? .duplicates(folder) : .space(folder))
+            switch page {
+            case .duplicates: start(.duplicates(folder))
+            case .similar: start(.similar(folder))
+            case .files: start(.files(folder))
+            default: start(.space(folder))
+            }
         }
     }
 
     func start(_ scope: Scope) {
+        runScan(scope.page) { scanner, progress in
+            try scanner.scan(scope, progress: progress)
+        } receive: { report in
+            self.reports[scope.page] = report
+            self.picks[scope.page] = [:]
+        }
+    }
+
+    func startSmartScan() {
+        runScan(.overview) { scanner, progress in
+            try scanner.smartScan(progress: progress)
+        } receive: { result in
+            self.smart = result
+            self.showingSummary = true
+        }
+    }
+
+    func review(_ report: Report) {
+        let destination = report.scope.page
+        if reports[destination]?.date != report.date {
+            reports[destination] = report
+            picks[destination] = [:]
+        }
+        page = destination
+    }
+
+    private func runScan<T: Sendable>(_ destination: Page,
+        operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) throws -> T,
+        receive: @escaping (T) -> Void) {
         guard !locked else { return }
-        page = scope.page
-        busy = page
+        page = destination
+        busy = destination
         phase = "Preparing"
         count = 0
         let id = UUID()
         token = id
-        let job = Task.detached(priority: .userInitiated) { [self] in
-            try CoveCore.Scanner().scan(scope) { phase, count in
+        let job = Task.detached(priority: .userInitiated) { [self, scanner] in
+            try operation(scanner) { phase, count in
                 Task { @MainActor in
                     if self.token == id { self.phase = phase; self.count = count }
                 }
             }
         }
-        scanTask = job
-        Task {
-            do {
-                let result = try await job.value
-                guard token == id else { return }
-                reports[scope.page] = result
-                picks[scope.page] = [:]
-            } catch {
-                if token == id, !(error is CancellationError) { self.error = error.localizedDescription }
-            }
-            if token == id { scanTask = nil; busy = nil; token = nil }
+        scanTask = Task {
+            let result = await withTaskCancellationHandler {
+                await job.result
+            } onCancel: { job.cancel() }
+            guard token == id else { return }
+            do { receive(try result.get()) }
+            catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
+            scanTask = nil
+            busy = nil
+            token = nil
         }
     }
 
@@ -121,6 +158,8 @@ final class Workspace {
 
     private func finish(_ results: [ActivityEntry]) {
         receipts.insert(contentsOf: results, at: 0)
+        smart = nil
+        showingSummary = false
         reports.removeAll()
         picks.removeAll()
         moving = false

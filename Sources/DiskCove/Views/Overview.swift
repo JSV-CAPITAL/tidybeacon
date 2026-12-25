@@ -81,14 +81,15 @@ struct Overview: View {
                 Spacer(minLength: 10)
                 Button {
                     if let busy = workspace.busy { workspace.page = busy }
-                    else if workspace.reports[.cleanup] != nil { workspace.page = .cleanup }
-                    else { workspace.start(.cleanup) }
+                    else if workspace.smart != nil { workspace.showingSummary = true }
+                    else { workspace.startSmartScan() }
                 } label: {
-                    Label(workspace.scanning ? "View scan" : workspace.reports[.cleanup] == nil ? "Scan for clutter" : "Review scan",
+                    Label(workspace.scanning ? "View scan" : workspace.smart == nil ? "Run Smart Scan" : "Review Smart Scan",
                           systemImage: "sparkles")
                         .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 20).frame(height: 39).background(Color.ocean, in: Capsule())
                 }.buttonStyle(.plain)
+                    .help("Review old caches, logs, installers, Downloads, exact duplicates in Downloads and Xcode output.")
             }
             .foregroundStyle(Color.ink)
             .padding(.vertical, 21).padding(.leading, 26)

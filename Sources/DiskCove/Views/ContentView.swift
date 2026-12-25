@@ -19,7 +19,10 @@ struct ContentView: View {
                     ProgressPanel(workspace: workspace)
                 } else {
                     switch workspace.page {
-                    case .overview: Overview(workspace: workspace, metrics: metrics)
+                    case .overview:
+                        if let report = workspace.smart, workspace.showingSummary {
+                            SmartSummary(workspace: workspace, report: report)
+                        } else { Overview(workspace: workspace, metrics: metrics) }
                     case .monitor: Monitor(metrics: metrics)
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace)
@@ -28,6 +31,10 @@ struct ContentView: View {
                         if let report = workspace.reports[workspace.page] {
                             if case .space(let root) = report.scope {
                                 Explorer(report: report, root: root).id(report.date)
+                            } else if case .files = report.scope {
+                                FileReview(workspace: workspace, report: report).id(report.date)
+                            } else if case .similar = report.scope {
+                                SimilarReview(workspace: workspace, report: report).id(report.date)
                             } else {
                                 Review(workspace: workspace, report: report).id(report.date)
                             }
@@ -59,9 +66,13 @@ struct ContentView: View {
 
     private var header: some View {
         HStack {
-            Text(workspace.page.rawValue).font(.system(size: 26, weight: .bold))
+            let summary = workspace.page == .overview && (workspace.showingSummary || workspace.busy == .overview)
+            Text(summary ? "Smart Scan" : workspace.page.rawValue).font(.system(size: 26, weight: .bold))
             Spacer()
-            if workspace.page == .overview {
+            if workspace.page == .overview && summary && !workspace.locked {
+                Button("Back to Overview") { workspace.showingSummary = false }
+                Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+            } else if workspace.page == .overview && !summary {
                 Text("Updated \(metrics.updated.formatted(date: .omitted, time: .shortened))")
                     .foregroundStyle(.secondary).font(.callout)
                 Button { metrics.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }
@@ -89,14 +100,16 @@ private struct Sidebar: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
                 Text("DiskCove").font(.system(size: 20, weight: .bold, design: .rounded))
             }
-            .padding(.leading, 3).padding(.top, 20).padding(.bottom, 22)
+            .padding(.leading, 3).padding(.top, 20).padding(.bottom, 12)
             row(.overview)
             row(.monitor)
             Text("Storage").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 12).padding(.top, 25).padding(.bottom, 5)
+                .padding(.leading, 12).padding(.top, 14).padding(.bottom, 4)
             ForEach(Page.tools) { row($0) }
+            row(.files)
+            row(.similar)
             Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 12).padding(.top, 20).padding(.bottom, 5)
+                .padding(.leading, 12).padding(.top, 14).padding(.bottom, 4)
             row(.uninstaller)
             row(.developer)
             Spacer()
@@ -126,7 +139,7 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 12).frame(height: 38)
+            .padding(.horizontal, 12).frame(height: 36)
             .foregroundStyle(active ? Color.white : .primary)
             .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())

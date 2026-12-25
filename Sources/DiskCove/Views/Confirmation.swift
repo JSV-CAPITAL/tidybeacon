@@ -11,6 +11,10 @@ struct Confirmation: View {
                 .font(.title.bold())
             Text("\(bytes(plan.bytes)) on disk. Space stays occupied until you empty Trash. Quit affected apps and eject any mounted installers first.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if plan.comparesImages {
+                Label("Similar images may have different details or edits. Check the image you’re keeping.", systemImage: "photo.stack")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(plan.files) { item in

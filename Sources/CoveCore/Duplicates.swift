@@ -121,7 +121,7 @@ public enum Duplicates {
         return data
     }
 
-    private static func withFile<T>(_ file: FileItem, _ read: (FileHandle, stat) throws -> T) throws -> T {
+    static func withFile<T>(_ file: FileItem, _ read: (FileHandle, stat) throws -> T) throws -> T {
         try Task.checkCancellation()
         let failure = Unreadable(item: file)
         guard file.isCurrent() else { throw failure }

@@ -18,19 +18,23 @@ struct DiskCoveApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Storage") {
+                Button("Smart Scan") { workspace.startSmartScan() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(workspace.locked)
                 Button("Scan for Clutter") { workspace.start(.cleanup) }
                     .keyboardShortcut("r").disabled(workspace.locked)
                 Button("Analyze Folder…") { workspace.chooseFolder(.space) }
                     .keyboardShortcut("o").disabled(workspace.locked)
                 Button("Find Duplicates…") { workspace.chooseFolder(.duplicates) }
                     .keyboardShortcut("d", modifiers: [.command, .shift]).disabled(workspace.locked)
+                Button("Review Large & Old Files…") { workspace.chooseFolder(.files) }.disabled(workspace.locked)
+                Button("Find Similar Images…") { workspace.chooseFolder(.similar) }.disabled(workspace.locked)
                 Divider()
                 Button("Open Trash") { workspace.openTrash() }
             }
             CommandGroup(after: .windowArrangement) {
                 ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
                     Button(page.rawValue) { workspace.page = page }
-                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+                        .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))))
                         .disabled(workspace.moving || workspace.reviewing)
                 }
             }

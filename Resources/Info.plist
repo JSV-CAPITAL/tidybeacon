@@ -7,15 +7,15 @@
   <key>CFBundleName</key><string>DiskCove</string>
   <key>CFBundleDisplayName</key><string>DiskCove</string>
   <key>CFBundleIconFile</key><string>DiskCove</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© 2026 DiskCove contributors. MIT License.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Find older installers for your review, or inspect the folder you chose.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>Inspect the folder you chose for file sizes or duplicates.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Inspect the folder you chose for file sizes or duplicates.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Review installers, large or old files and duplicates in Downloads, or compare images in the folder you choose.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>
 </dict>
 </plist>

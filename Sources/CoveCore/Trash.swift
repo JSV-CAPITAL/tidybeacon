@@ -11,16 +11,21 @@ public struct TrashPlan: Identifiable, Sendable {
     private let scanner: Scanner
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
+    public var comparesImages: Bool {
+        if case .similar = scope { return true }
+        return false
+    }
     public var bytes: Int64 { files.reduce(0) { $0 + $1.allocated } }
 
     public init?(report: Report, selection: Set<URL>) {
         guard !selection.isEmpty else { return nil }
         var files: [FileItem] = []
+        if case .files = report.scope { files = report.files.filter { selection.contains($0.url) } }
         var keepers: [URL: FileItem] = [:]
         for group in report.groups {
             let picked = group.files.filter { selection.contains($0.url) }
             if picked.isEmpty { continue }
-            if group.kind == .copies {
+            if group.kind == .copies || group.kind == .similar {
                 guard let keeper = group.files.first(where: { !selection.contains($0.url) }) else { return nil }
                 for item in picked { keepers[item.url] = keeper }
             }
@@ -44,8 +49,11 @@ public struct TrashPlan: Identifiable, Sendable {
         for file in files {
             let error: String? = autoreleasepool {
                 do {
-                    if let keeper = keepers[file.url], try !Duplicates.identical(file, keeper) {
-                        return "The copy to keep changed or no longer matches."
+                    if let keeper = keepers[file.url] {
+                        let matches = comparesImages
+                            ? SimilarImages.matches(file, keeper)
+                            : try Duplicates.identical(file, keeper)
+                        guard matches else { return "The retained file changed or no longer matches." }
                     }
                     guard scanner.permitsMove(from: file.url.deletingLastPathComponent(), scope: scope) else {
                         return "The folder is now excluded or inaccessible. Scan again."
