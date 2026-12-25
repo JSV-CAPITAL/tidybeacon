@@ -51,9 +51,13 @@ struct Activity: View {
                 description: Text("Cleanups, settings changes, updates and any errors appear here until you quit DiskCove."))
         } else {
             let successes = workspace.receipts.filter { $0.failure == nil }
+            let restored = Set(successes.compactMap { entry -> UUID? in
+                if case .restore(let record, _) = entry { return record.id }
+                return nil
+            })
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(successes.count.formatted()) of \(workspace.receipts.count.formatted()) completed this session").font(.title2.bold())
-                Text("Use Put Back in Trash to restore files moved there. Updates and Docker cache removal can’t be undone here. Activity clears on quit.")
+                Text("Put Back restores eligible files from this session. For other items, check Trash in Finder. Activity clears on quit.")
                     .foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -62,6 +66,8 @@ struct Activity: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 switch receipt {
                                 case .file(let result): HStack { FileLine(file: result.file) }
+                                case .restore(let record, _):
+                                    Text(shortPath(record.original)).textSelection(.enabled)
                                 case .tool(let result):
                                     HStack {
                                         Text(result.item.label).fontWeight(.medium)
@@ -86,6 +92,9 @@ struct Activity: View {
                                 }
                                 if let failure = receipt.failure {
                                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else if case .restore = receipt {
+                                    Label("Restored to the original folder", systemImage: "arrow.uturn.backward.circle")
+                                        .foregroundStyle(.secondary)
                                 } else if case .privacy = receipt {
                                     Label("macOS accepted the reset request. The app may ask again.", systemImage: "hand.raised")
                                         .foregroundStyle(.secondary)
@@ -101,7 +110,18 @@ struct Activity: View {
                                     Label("Docker reported \(bytes(reclaimed)) reclaimed", systemImage: "checkmark.circle")
                                         .foregroundStyle(.secondary)
                                 } else {
-                                    Label("Moved to Trash", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                                    HStack {
+                                        Label("Moved to Trash", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                                        if let record = receipt.recovery {
+                                            Spacer()
+                                            if restored.contains(record.id) {
+                                                Text("Restored").foregroundStyle(.secondary)
+                                            } else {
+                                                Button("Put Back…") { workspace.toolRequest = ToolRequest(action: .restore(record)) }
+                                                    .disabled(workspace.locked).accessibilityHint(record.original.lastPathComponent)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Divider()
@@ -121,6 +141,20 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
+            case .restore(let record):
+                Text("Put this file back?").font(.title.bold())
+                Text("DiskCove will restore the file from Trash to its original location. It won’t replace an existing item. Restoring a synced file can affect other devices.")
+                Text("From Trash").font(.headline)
+                paths([record.trashed])
+                Text("Original location").font(.headline)
+                Text(shortPath(record.original)).textSelection(.enabled)
+                actions("Put Back", destructive: false)
+            case .mail(let items):
+                Text("Move downloaded attachments to Trash?").font(.title.bold())
+                Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. DiskCove leaves mailboxes alone.")
+                Text("\(items.count) selected · \(bytes(items.reduce(0) { $0 + ($1.bytes ?? 0) })) on disk").font(.headline)
+                paths(items.map(\.url))
+                actions("Move to Trash")
             case .ai(let items):
                 Text("Move selected models to Trash?").font(.title.bold())
                 Text("Quit model servers and stop training first. These folders can include imported weights and multiple revisions. Keep backups of anything you can’t download again.")

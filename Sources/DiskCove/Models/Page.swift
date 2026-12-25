@@ -22,6 +22,8 @@ enum Page: String, Identifiable, CaseIterable {
     case privacy = "App Privacy"
     case downloads = "Downloads"
     case ignored = "Ignore List"
+    case mail = "Mail Downloads"
+    case trash = "Trash Review"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -46,6 +48,8 @@ enum Page: String, Identifiable, CaseIterable {
         case .privacy: "hand.raised.fill"
         case .downloads: "arrow.down.circle"
         case .ignored: "eye.slash"
+        case .mail: "envelope.open"
+        case .trash: "trash"
         case .developer: "hammer.fill"
         }
     }
@@ -62,7 +66,7 @@ enum Page: String, Identifiable, CaseIterable {
     var summary: String {
         switch self {
         case .cleanup: "Review old caches, logs and installers."
-        case .space: "See which files and folders take up space."
+        case .space: "See what takes up space and what grew."
         case .duplicates: "Compare files and choose which copies to keep."
         default: ""
         }

@@ -12,6 +12,8 @@ struct ToolRequest: Identifiable, Sendable {
         case startup(StartupItem, enabled: Bool)
         case cloud([CloudFile])
         case ai([ToolItem])
+        case mail([ToolItem])
+        case restore(TrashRecovery)
         case privacy(PrivacyDeclaration)
         case upgrade(BrewUpdate)
         case xcode([ToolItem])
@@ -22,9 +24,10 @@ struct ToolRequest: Identifiable, Sendable {
         switch action {
         case .uninstall(let app, let extras):
             ignored.overlaps(app.url) || extras.contains(where: ignored.overlaps)
-        case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items):
+        case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items), .mail(let items):
             items.contains { ignored.overlaps($0.url) }
         case .cloud(let files): files.contains { ignored.contains($0.url) }
+        case .restore(let file): ignored.overlaps(file.original) || ignored.overlaps(file.trashed)
         case .startup, .privacy, .upgrade, .docker: false
         }
     }
@@ -37,6 +40,8 @@ struct ToolRequest: Identifiable, Sendable {
         case .startup: "Verifying and changing the startup setting"
         case .cloud: "Checking sync status and removing local downloads"
         case .ai: "Checking model files and moving the selection to Trash"
+        case .mail: "Checking Mail downloads and moving the selection to Trash"
+        case .restore: "Checking the file and its original folder"
         case .privacy(let declaration): "Rechecking \(declaration.app.name) and requesting the reset"
         case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
@@ -48,18 +53,28 @@ struct ToolRequest: Identifiable, Sendable {
 enum ActivityEntry: Sendable {
     case file(Receipt)
     case tool(ToolReceipt)
+    case restore(TrashRecovery, error: String?)
     case startup(StartupItem, enabled: Bool, error: String?)
     case cloud(CloudReceipt)
     case privacy(PrivacyDeclaration, error: String?)
     case upgrade(BrewUpdate, error: String?)
     case docker(reclaimed: Int64?, error: String?)
 
+    var recovery: TrashRecovery? {
+        switch self {
+        case .file(let receipt): receipt.recovery
+        case .tool(let receipt): receipt.recovery
+        default: nil
+        }
+    }
+
     var failure: String? {
         switch self {
         case .file(let receipt): receipt.failure
         case .tool(let receipt): receipt.failure
         case .cloud(let receipt): receipt.failure
-        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error), .privacy(_, let error): error
+        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error), .privacy(_, let error),
+             .restore(_, let error): error
         }
     }
 }

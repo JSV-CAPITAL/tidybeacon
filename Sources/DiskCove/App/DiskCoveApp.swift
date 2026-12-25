@@ -24,6 +24,8 @@ struct DiskCoveApp: App {
                     .keyboardShortcut("r").disabled(workspace.locked)
                 Button("Scan Downloads") { workspace.start(.downloads) }
                     .keyboardShortcut("j").disabled(workspace.locked)
+                Button("Mail Downloads") { workspace.page = .mail }.disabled(workspace.moving || workspace.reviewing)
+                Button("Trash Review") { workspace.page = .trash }.disabled(workspace.moving || workspace.reviewing)
                 Button("Analyze Folder…") { workspace.chooseFolder(.space) }
                     .keyboardShortcut("o").disabled(workspace.locked)
                 Button("Find Duplicates…") { workspace.chooseFolder(.duplicates) }

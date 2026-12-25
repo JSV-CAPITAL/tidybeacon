@@ -36,10 +36,12 @@ struct ContentView: View {
                     case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
                     case .ignored: IgnoreReview(workspace: workspace)
+                    case .mail: MailReview(workspace: workspace)
+                    case .trash: TrashReview(workspace: workspace)
                     default:
                         if let report = workspace.reports[workspace.page] {
                             if case .space(let root) = report.scope {
-                                Explorer(report: report, root: root).id(report.date)
+                                Explorer(report: report, root: root, ignored: workspace.ignored).id(report.date)
                             } else if [.files, .downloads].contains(report.scope.page) {
                                 FileReview(workspace: workspace, report: report).id(report.date)
                             } else if case .similar = report.scope {
@@ -123,7 +125,9 @@ private struct Sidebar: View {
                         row(.similar)
                         row(.cloud)
                         row(.browser)
+                        row(.mail)
                         row(.ai)
+                        row(.trash)
                         section("Tools")
                         row(.integrity)
                         row(.privacy)

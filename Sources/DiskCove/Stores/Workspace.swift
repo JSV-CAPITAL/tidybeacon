@@ -29,6 +29,7 @@ final class Workspace {
     let startup: StartupItems
     let browsers: BrowserStorage
     let models: AIStorage
+    let mail: MailDownloads
     let integrity: AppIntegrity
     let privacy: AppPrivacy
 
@@ -36,7 +37,7 @@ final class Workspace {
          docker: DockerStorage = DockerStorage(), leftovers: Leftovers = Leftovers(),
          brew: BrewUpdates = BrewUpdates(), catalog: AppCatalog = AppCatalog(),
          cloud: CloudStorage = CloudStorage(), startup: StartupItems = StartupItems(),
-         browsers: BrowserStorage = BrowserStorage(), models: AIStorage = AIStorage(),
+         browsers: BrowserStorage = BrowserStorage(), models: AIStorage = AIStorage(), mail: MailDownloads = MailDownloads(),
          integrity: AppIntegrity = AppIntegrity(), privacy: AppPrivacy? = nil) {
         self.scanner = scanner
         self.applications = applications
@@ -49,6 +50,7 @@ final class Workspace {
         self.startup = startup
         self.browsers = browsers
         self.models = models
+        self.mail = mail
         self.integrity = integrity
         self.privacy = privacy ?? AppPrivacy(applications: applications)
         self.scanner.ignored = IgnoreList(defaults: .standard)
@@ -239,8 +241,15 @@ final class Workspace {
         phase = request.progress
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, privacy] () -> [ActivityEntry] in
+                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy] () -> [ActivityEntry] in
                 switch request.action {
+                case .mail(let items):
+                    return mail.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                case .restore(let receipt):
+                    do {
+                        try receipt.restore()
+                        return [.restore(receipt, error: nil)]
+                    } catch { return [.restore(receipt, error: error.localizedDescription)] }
                 case .ai(let items):
                     return models.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
                 case .privacy(let declaration):

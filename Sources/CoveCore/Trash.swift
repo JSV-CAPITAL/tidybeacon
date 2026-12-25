@@ -3,6 +3,7 @@ import Foundation
 public struct Receipt: Sendable {
     public let file: FileItem
     public let failure: String?
+    public internal(set) var recovery: TrashRecovery?
 }
 
 public struct TrashPlan: Identifiable, Sendable {
@@ -42,14 +43,18 @@ public struct TrashPlan: Identifiable, Sendable {
     }
 
     public func moveToTrash(ignoring ignored: IgnoreList = .init(), progress: @Sendable (Int) -> Void) -> [Receipt] {
-        execute(ignoring: ignored, progress: progress) { url in
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        }
+        process(ignoring: ignored, progress: progress, move: TrashRecovery.trash)
     }
 
     func execute(ignoring ignored: IgnoreList = .init(), progress: (Int) -> Void = { _ in }, move: (URL) throws -> Void) -> [Receipt] {
+        process(ignoring: ignored, progress: progress) { try move($0); return nil }
+    }
+
+    private func process(ignoring ignored: IgnoreList, progress: (Int) -> Void,
+                         move: (URL) throws -> TrashRecovery?) -> [Receipt] {
         var receipts = [Receipt]()
         for file in files {
+            var recovery: TrashRecovery?
             let error: String? = autoreleasepool {
                 do {
                     guard !ignored.contains(file.url), keepers[file.url].map({ !ignored.contains($0.url) }) ?? true else {
@@ -69,13 +74,13 @@ public struct TrashPlan: Identifiable, Sendable {
                     if file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),
                        !Downloads.isComplete(file) { return "This download may be incomplete. Try again after it finishes." }
                     guard file.isCurrent() else { return "File changed or is no longer accessible. Scan again." }
-                    try move(file.url)
+                    recovery = try move(file.url)
                     return nil
                 } catch {
                     return error.localizedDescription
                 }
             }
-            receipts.append(Receipt(file: file, failure: error))
+            receipts.append(Receipt(file: file, failure: error, recovery: recovery))
             if receipts.count.isMultiple(of: 10) || receipts.count == files.count { progress(receipts.count) }
         }
         return receipts

@@ -4,8 +4,10 @@ import CoveCore
 struct Explorer: View {
     let report: Report
     let root: URL
+    let ignored: IgnoreList
+    private enum Mode: String { case folders, files, changes }
     @State private var trail: [URL] = []
-    @State private var largest = false
+    @SceneStorage("explorerMode") private var mode = Mode.folders
     private var folder: URL { trail.last ?? root }
 
     var body: some View {
@@ -14,52 +16,27 @@ struct Explorer: View {
             HStack(spacing: 10) {
                 Button { _ = trail.popLast() } label: { Image(systemName: "chevron.left") }
                     .keyboardShortcut("[", modifiers: .command)
-                    .disabled(trail.isEmpty).accessibilityLabel("Back to parent folder")
-                Text(trail.isEmpty ? "All scanned items" : shortPath(folder))
+                    .disabled(trail.isEmpty || mode == .changes).accessibilityLabel("Back to parent folder")
+                Text(mode == .changes ? root.lastPathComponent : trail.isEmpty ? "All scanned items" : shortPath(folder))
                     .font(.headline).lineLimit(1).truncationMode(.middle)
-                    .help(folder.path)
+                    .help(mode == .changes ? root.path : folder.path)
                 Spacer()
-                Picker("Show", selection: $largest) {
-                    Text("By folder").tag(false)
-                    Text("Largest files").tag(true)
+                Picker("Show", selection: $mode) {
+                    Text("By folder").tag(Mode.folders)
+                    Text("Largest files").tag(Mode.files)
+                    Text("What Grew?").tag(Mode.changes)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
-            Breakdown(files: report.files, folder: folder, largest: largest) { trail.append($0) }
-                .id(folder).id(largest)
-        }
-    }
-}
-
-private struct Entry: Identifiable, Sendable {
-    let id: URL
-    let folder: Bool
-    var allocated: Int64 = 0
-    var count = 0
-
-    static func summarize(_ files: [FileItem], in folder: URL, largest: Bool) async -> [Entry] {
-        let prefix = folder.pathComponents
-        var folders: [String: Entry] = [:]
-        var rows: [Entry] = []
-        for file in files {
-            if Task.isCancelled { return [] }
-            let parts = file.url.pathComponents
-            guard parts.count > prefix.count, parts.starts(with: prefix) else { continue }
-            if largest || parts.count == prefix.count + 1 {
-                rows.append(Entry(id: file.url, folder: false, allocated: file.allocated, count: 1))
-            } else {
-                let name = parts[prefix.count]
-                if folders[name] == nil {
-                    folders[name] = Entry(id: folder.appending(path: name, directoryHint: .isDirectory), folder: true)
+            if mode == .changes {
+                StorageChanges(comparison: StorageComparison(report: report, ignored: ignored), date: report.date) {
+                    trail = [$0]
+                    mode = .folders
                 }
-                folders[name]?.allocated += file.allocated
-                folders[name]?.count += 1
+            } else {
+                Breakdown(files: report.files, folder: folder, largest: mode == .files) { trail.append($0) }
+                    .id(folder).id(mode)
             }
         }
-        if !largest {
-            rows += folders.values
-            rows.sort { $0.allocated > $1.allocated }
-        }
-        return rows
     }
 }
 
@@ -68,7 +45,7 @@ private struct Breakdown: View {
     let folder: URL
     let largest: Bool
     let enter: (URL) -> Void
-    @State private var entries: [Entry]?
+    @State private var entries: [SpaceEntry]?
     @State private var total: Int64 = 0
     private let colors: [Color] = [.ocean, .teal, .purple, .orange, .pink, .indigo]
 
@@ -96,18 +73,18 @@ private struct Breakdown: View {
         }
         .padding(18).panel()
         .task {
-            let rows = await Entry.summarize(files, in: folder, largest: largest)
+            let rows = await SpaceEntry.summarize(files, in: folder, largest: largest)
             guard !Task.isCancelled else { return }
             total = rows.reduce(0) { $0 + $1.allocated }
             entries = rows
         }
     }
 
-    private func share(_ entry: Entry) -> Double {
+    private func share(_ entry: SpaceEntry) -> Double {
         total > 0 ? Double(entry.allocated) / Double(total) : 0
     }
 
-    private func bar(_ entries: [Entry]) -> some View {
+    private func bar(_ entries: [SpaceEntry]) -> some View {
         GeometryReader { geo in
             HStack(spacing: 0) {
                 ForEach(0..<min(entries.count, colors.count), id: \.self) { i in
@@ -120,7 +97,7 @@ private struct Breakdown: View {
         }.frame(height: 16).accessibilityHidden(true)
     }
 
-    private func row(_ entry: Entry, color: Color) -> some View {
+    private func row(_ entry: SpaceEntry, color: Color) -> some View {
         HStack(spacing: 12) {
             Button {
                 if entry.folder { enter(entry.id) } else { reveal(entry.id) }

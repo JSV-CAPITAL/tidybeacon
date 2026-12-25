@@ -25,13 +25,15 @@ The bundle is for local use. Public distribution requires a separate signing and
 | Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
 | Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
-| Space Explorer · ⌘O | Pick a folder, drill into its largest subfolders or switch to **Largest files**. Use the magnifying glass to locate any item in Finder. This view is read-only. |
+| Space Explorer · ⌘O | Drill into large subfolders, reveal files in Finder or use **What Grew?** to see which items changed size between scans. |
 | Duplicates · ⇧⌘D | Compare local files in a folder by length, streaming SHA-256 and a final byte comparison. Choose individual copies. One must stay in each group. |
 | Large & Old | Scan Downloads or a folder in your home directory. Filter by age or size, search paths and sort by size or modification date. |
 | Similar Images | Compare local image previews, pixel dimensions and sizes. Click a thumbnail and use the arrow keys to inspect alternatives. |
 | iCloud Drive | Review sync status and sizes in iCloud Drive. Remove selected local downloads while keeping the originals in iCloud. |
 | Browser Cleanup | Inspect web and code caches by browser and profile. Move selected cache folders to Trash after quitting the browser. |
+| Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
 | AI Storage | Review local Hugging Face and LM Studio models by size. See how much space Ollama uses. |
+| Trash Review | Measure your Trash by volume, search names and reveal individual items in Finder. |
 | App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
@@ -45,7 +47,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | Menu bar | Click the waveform and CPU percentage for memory, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
-| Activity | Review moves to Trash, iCloud download removals, permission resets, startup changes, Homebrew updates and Docker prunes. The list clears when you quit. |
+| Activity | Review cleanup results, restore eligible files with **Put Back**, and check permission resets, startup changes, updates and Docker prunes. The list clears when you quit. |
 
 Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
 
@@ -55,11 +57,29 @@ Choose **Scan Downloads** to check `~/Downloads` and eligible subfolders. The ca
 
 Nothing is selected automatically. The review sheet lists every selection, including files hidden by another category or search. Finish active downloads, eject mounted installers and keep any unique originals you need. DiskCove skips recognizable partial downloads, including common browser suffixes and aria2 markers, and checks again before moving a file. Some downloaders write directly to the final name.
 
+## What Grew?
+
+In **Space Explorer**, scan a folder, choose **What Grew?** and click **Save Baseline**. After downloading or moving files, rescan the same folder. DiskCove ranks the biggest increases and decreases by allocated space. Click a growing folder to explore its current contents. An item can disappear from the results if it moved, was renamed or no longer qualifies for the scan.
+
+DiskCove saves one baseline on request in `~/Library/Application Support/DiskCove/SpaceBaseline.json`. It includes the folder name, scan time, names and sizes of immediate children, and fingerprints of the folder and Ignore List. Nested files contribute to their parent’s total. File contents stay out of the baseline. Incomplete scans and changes to the folder identity or Ignore List prevent comparisons. **Replace Baseline** and **Forget** both require confirmation and leave the scanned files alone.
+
+## Mail Downloads
+
+Quit Apple Mail and choose **Scan Mail Downloads**. macOS may ask for access. DiskCove checks only `~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads`. It looks for one recognized regular file in an individual UUID folder. Both must be unchanged for at least 30 days. Mixed folders, links and unrecognized file types are skipped. The scan uses file metadata and leaves messages and mailbox attachments alone.
+
+Open files in Finder to check for edits you may need. A downloaded copy can contain your only edits. Back up anything important, close editors, select the copies to remove and choose **Review Selection**. DiskCove rechecks the file and looks for open handles before moving it to Trash. Avoid opening Mail or editing files during cleanup.
+
+## Trash Review and recovery
+
+**Scan Trash** measures eligible items in your home Trash and your account’s Trash on supported local, writable external volumes. Search filters the visible names. Volume totals still include all measured entries. macOS permissions, ignored paths, links, other owners and cloud placeholders can limit the results. Use Finder to review inaccessible items. DiskCove never empties Trash.
+
+For individual files moved by Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, look for **Activity → Put Back** before quitting. DiskCove needs the exact location returned by macOS and access to the same file in your home Trash. It checks the original folder and the file again and refuses to overwrite another item. If a folder moved, a name is occupied or the session ended, check Trash in Finder. Restoring synced files can affect other devices.
+
 ## Ignore List
 
 Choose **Add Files or Folders** to protect paths inside your home folder or app bundles in Applications. You can also ignore a result or its parent folder from a review. Ignored paths stay in local app preferences, match without regard to capitalization and cover descendants. A file moved or renamed elsewhere needs a new rule. A replacement at the same path stays protected.
 
-Rules apply to Smart Scan, file scans, browser caches, iCloud download removal, AI models, Xcode, Leftovers and Uninstaller. An ignored child protects its entire folder from a whole-folder move. Uninstaller still shows protected apps with a restriction. Ignoring an app bundle does not automatically protect separate files in your Library. Add rules for those paths too. App updates, integrity and privacy checks, startup changes and Docker operations run separately.
+Rules apply to Smart Scan, file scans, browser caches, Mail Downloads, Trash Review, Put Back, iCloud download removal, AI models, Xcode, Leftovers and Uninstaller. An ignored child protects its entire folder from a whole-folder move. Uninstaller still shows protected apps with a restriction. Ignoring an app bundle does not automatically protect separate files in your Library. Add rules for those paths too. App updates, integrity and privacy checks, startup changes and Docker operations run separately.
 
 Changing the list invalidates affected reviews and can clear selections, including groups that lose their retained copy. **Stop Ignoring** removes just that rule. Rescan to see eligible items again. A rule on a parent folder still applies until you remove it.
 
@@ -143,7 +163,7 @@ The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supporte
 2. Inspect the results and quit affected apps. Eject mounted disk images. Old files can still be useful, and caches may need rebuilding. A scan selects nothing.
 3. Check the files you want to move. **Review Selection** lists every selected path, including files hidden by filters, plus the retained path for duplicates and similar images.
 4. Choose **Move to Trash**. DiskCove rechecks eligibility and file identity and compares each selected duplicate with the retained copy again. If a check fails, that file stays in place. Open **Activity** to see any errors.
-5. Use **Open Trash** and Finder’s **Put Back** to restore files while they are still there. Keep a backup. DiskCove never empties Trash. Space is generally reclaimed only after Trash is emptied.
+5. Use **Put Back** in Activity when available, or check Trash in Finder. Keep a backup. Space is generally reclaimed only after Trash is emptied.
 
 File checks and the macOS Trash call are separate operations. Avoid changing or syncing the files during a move. Duplicate matching compares the main data stream. Tags, extended attributes, resource forks and folder context can differ.
 

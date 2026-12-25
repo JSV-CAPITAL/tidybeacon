@@ -155,30 +155,8 @@ public struct AIStorage: Sendable {
                         ollama: ollama, running: running, skipped: skipped)
     }
 
-    // lsof +D can report open files AND exit 1 if another path had no match.
     private func idle(_ dir: URL) -> Bool {
-        guard safe(dir) else { return false }
-        let task = Process()
-        let output = Pipe()
-        let fd = output.fileHandleForReading.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { return false }
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-nP", "-F", "p", "+D", dir.path]
-        task.standardInput = FileHandle.nullDevice
-        task.standardOutput = output
-        task.standardError = output
-        do { try task.run() } catch { return false }
-        let deadline = ContinuousClock.now + .seconds(10)
-        var byte: UInt8 = 0
-        while task.isRunning {
-            guard !Task.isCancelled, ContinuousClock.now < deadline, Darwin.read(fd, &byte, 1) <= 0 else {
-                if task.isRunning { task.terminate() }
-                return false
-            }
-            Thread.sleep(forTimeInterval: 0.025)
-        }
-        return task.terminationReason == .exit && task.terminationStatus == 1
-            && Darwin.read(fd, &byte, 1) == 0
+        safe(dir) && directoryIsIdle(dir)
     }
 
     public func clean(_ items: [ToolItem], isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {

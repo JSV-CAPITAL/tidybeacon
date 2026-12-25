@@ -61,6 +61,7 @@ public struct Group: Identifiable, Sendable {
 public struct Report: Sendable {
     public internal(set) var scope: Scope
     let home: URL
+    var spaceRootStamp: Stamp?
     public internal(set) var groups: [Group] = []
     public internal(set) var files: [FileItem] = []
     public var examined = 0
@@ -212,6 +213,7 @@ public struct Scanner: Sendable {
             report.skip("Couldn’t open \(root.path). Check access in System Settings.")
             return []
         }
+        if case .space = report.scope { report.spaceRootStamp = Stamp(base) }
         var stack = [root]
         var found: [FileItem] = []
         while let dir = stack.popLast() {

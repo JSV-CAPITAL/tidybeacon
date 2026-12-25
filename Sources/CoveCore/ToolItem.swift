@@ -5,6 +5,7 @@ import Foundation
 public struct ToolReceipt: Sendable {
     public let item: ToolItem
     public let failure: String?
+    public internal(set) var recovery: TrashRecovery?
 }
 
 // A directory review covers its children, including hidden entries, without reading file contents.
@@ -62,4 +63,29 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
     func isCurrent() -> Bool {
         signature != nil && (try? Self.capture(url, label: label)) == self
     }
+}
+
+// lsof +D can report open files AND exit 1 if another path had no match.
+func directoryIsIdle(_ dir: URL) -> Bool {
+    let task = Process()
+    let output = Pipe()
+    let fd = output.fileHandleForReading.fileDescriptor
+    guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { return false }
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    task.arguments = ["-nP", "-F", "p", "+D", dir.path]
+    task.standardInput = FileHandle.nullDevice
+    task.standardOutput = output
+    task.standardError = output
+    do { try task.run() } catch { return false }
+    let deadline = ContinuousClock.now + .seconds(10)
+    var byte: UInt8 = 0
+    while task.isRunning {
+        guard !Task.isCancelled, ContinuousClock.now < deadline, Darwin.read(fd, &byte, 1) <= 0 else {
+            if task.isRunning { task.terminate() }
+            return false
+        }
+        Thread.sleep(forTimeInterval: 0.025)
+    }
+    return task.terminationReason == .exit && task.terminationStatus == 1
+        && Darwin.read(fd, &byte, 1) == 0
 }
