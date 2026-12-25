@@ -67,7 +67,7 @@ struct Uninstaller: View {
     }
 }
 
-private struct AppTitle: View {
+struct AppTitle: View {
     let app: InstalledApp
     var body: some View {
         Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path)).resizable().frame(width: 39, height: 39)

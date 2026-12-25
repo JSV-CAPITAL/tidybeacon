@@ -10,6 +10,8 @@ final class Workspace {
     var smart: SmartReport?
     var updates: UpdateCheck?
     var cloudReport: CloudReport?
+    var integrityReport: IntegrityReport?
+    var privacySearch = ""
     var includeBrew = false
     var showingSummary = false
     var plan: TrashPlan?
@@ -25,12 +27,16 @@ final class Workspace {
     let cloud: CloudStorage
     let startup: StartupItems
     let browsers: BrowserStorage
+    let models: AIStorage
+    let integrity: AppIntegrity
+    let privacy: AppPrivacy
 
     init(scanner: CoveCore.Scanner = CoveCore.Scanner(), applications: Applications = Applications(), xcode: XcodeStorage = XcodeStorage(),
          docker: DockerStorage = DockerStorage(), leftovers: Leftovers = Leftovers(),
          brew: BrewUpdates = BrewUpdates(), catalog: AppCatalog = AppCatalog(),
          cloud: CloudStorage = CloudStorage(), startup: StartupItems = StartupItems(),
-         browsers: BrowserStorage = BrowserStorage()) {
+         browsers: BrowserStorage = BrowserStorage(), models: AIStorage = AIStorage(),
+         integrity: AppIntegrity = AppIntegrity(), privacy: AppPrivacy? = nil) {
         self.scanner = scanner
         self.applications = applications
         self.leftovers = leftovers
@@ -41,6 +47,9 @@ final class Workspace {
         self.cloud = cloud
         self.startup = startup
         self.browsers = browsers
+        self.models = models
+        self.integrity = integrity
+        self.privacy = privacy ?? AppPrivacy(applications: applications)
     }
 
     var error: String?
@@ -105,6 +114,12 @@ final class Workspace {
         runScan(.cloud) { [cloud] _, progress in
             try cloud.scan(folder, progress: progress)
         } receive: { self.cloudReport = $0 }
+    }
+
+    func verifySignatures() {
+        runScan(.integrity) { [applications, integrity] _, progress in
+            try integrity.scan(applications, progress: progress)
+        } receive: { self.integrityReport = $0 }
     }
 
     func checkUpdates() {
@@ -175,8 +190,15 @@ final class Workspace {
         phase = request.progress
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers] () -> [ActivityEntry] in
+                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, privacy] () -> [ActivityEntry] in
                 switch request.action {
+                case .ai(let items):
+                    return models.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                case .privacy(let declaration):
+                    do {
+                        try privacy.reset(declaration)
+                        return [.privacy(declaration, error: nil)]
+                    } catch { return [.privacy(declaration, error: error.localizedDescription)] }
                 case .browser(let items):
                     return browsers.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
                 case .cloud(let files):
@@ -211,6 +233,7 @@ final class Workspace {
         smart = nil
         updates = nil
         cloudReport = nil
+        integrityReport = nil
         showingSummary = false
         reports.removeAll()
         picks.removeAll()

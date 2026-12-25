@@ -10,8 +10,8 @@ public struct InstalledApp: Identifiable, Sendable {
     public var bytes: Int64? { bundle?.bytes }
     public fileprivate(set) var blocked: String?
     public fileprivate(set) var extras: [ToolItem] = []
-    fileprivate let directoryStamp: Stamp
-    fileprivate let plistStamp: Stamp
+    let directoryStamp: Stamp
+    let plistStamp: Stamp
     fileprivate var bundle: ToolItem?
 }
 
@@ -103,8 +103,8 @@ public struct Applications: Sendable {
             && app.plistStamp == current.plistStamp
     }
 
-    private func shared(_ app: InstalledApp) throws -> Bool {
-        // A hidden or broken installation can still own the same preferences.
+    func shared(_ app: InstalledApp) throws -> Bool {
+        // Hidden or broken installations can share preferences and privacy decisions.
         for root in roots {
             try Task.checkCancellation()
             guard let copies = try? candidates(in: root, includeHidden: true) else { return true }

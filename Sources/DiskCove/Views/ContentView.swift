@@ -29,6 +29,9 @@ struct ContentView: View {
                     case .browser: BrowserReview(workspace: workspace)
                     case .startup: StartupReview(workspace: workspace)
                     case .cloud: CloudReview(workspace: workspace)
+                    case .ai: AIReview(workspace: workspace)
+                    case .integrity: IntegrityReview(workspace: workspace)
+                    case .privacy: PrivacyReview(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
@@ -108,7 +111,7 @@ private struct Sidebar: View {
             .padding(.leading, 3).padding(.top, 18).padding(.bottom, 8)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         row(.overview)
                         row(.monitor)
                         section("Storage")
@@ -117,7 +120,10 @@ private struct Sidebar: View {
                         row(.similar)
                         row(.cloud)
                         row(.browser)
+                        row(.ai)
                         section("Tools")
+                        row(.integrity)
+                        row(.privacy)
                         row(.startup)
                         row(.updates)
                         row(.uninstaller)
@@ -159,7 +165,7 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 12).frame(height: 31)
+            .padding(.horizontal, 12).frame(height: 29)
             .foregroundStyle(active ? Color.white : .primary)
             .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())

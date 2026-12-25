@@ -11,6 +11,8 @@ struct ToolRequest: Identifiable, Sendable {
         case browser([ToolItem])
         case startup(StartupItem, enabled: Bool)
         case cloud([CloudFile])
+        case ai([ToolItem])
+        case privacy(PrivacyDeclaration)
         case upgrade(BrewUpdate)
         case xcode([ToolItem])
         case docker(DockerReport)
@@ -23,6 +25,8 @@ struct ToolRequest: Identifiable, Sendable {
         case .browser: "Rechecking browsers and moving selected caches to Trash"
         case .startup: "Verifying and changing the startup setting"
         case .cloud: "Checking sync status and removing local downloads"
+        case .ai: "Checking model files and moving the selection to Trash"
+        case .privacy(let declaration): "Rechecking \(declaration.app.name) and requesting the reset"
         case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
@@ -35,6 +39,7 @@ enum ActivityEntry: Sendable {
     case tool(ToolReceipt)
     case startup(StartupItem, enabled: Bool, error: String?)
     case cloud(CloudReceipt)
+    case privacy(PrivacyDeclaration, error: String?)
     case upgrade(BrewUpdate, error: String?)
     case docker(reclaimed: Int64?, error: String?)
 
@@ -43,7 +48,7 @@ enum ActivityEntry: Sendable {
         case .file(let receipt): receipt.failure
         case .tool(let receipt): receipt.failure
         case .cloud(let receipt): receipt.failure
-        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error): error
+        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error), .privacy(_, let error): error
         }
     }
 }

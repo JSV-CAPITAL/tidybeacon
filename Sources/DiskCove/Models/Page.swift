@@ -17,6 +17,9 @@ enum Page: String, Identifiable, CaseIterable {
     case browser = "Browser Cleanup"
     case startup = "Startup Items"
     case cloud = "iCloud Drive"
+    case ai = "AI Storage"
+    case integrity = "App Integrity"
+    case privacy = "App Privacy"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -36,6 +39,9 @@ enum Page: String, Identifiable, CaseIterable {
         case .browser: "globe"
         case .startup: "power"
         case .cloud: "icloud.fill"
+        case .ai: "brain"
+        case .integrity: "checkmark.shield"
+        case .privacy: "hand.raised.fill"
         case .developer: "hammer.fill"
         }
     }

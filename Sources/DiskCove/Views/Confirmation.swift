@@ -48,7 +48,7 @@ struct Activity: View {
     var body: some View {
         if workspace.receipts.isEmpty {
             ContentUnavailableView("No activity this session", systemImage: "clock.arrow.circlepath",
-                description: Text("Cleanups, startup changes, updates and any errors appear here until you quit DiskCove."))
+                description: Text("Cleanups, settings changes, updates and any errors appear here until you quit DiskCove."))
         } else {
             let successes = workspace.receipts.filter { $0.failure == nil }
             VStack(alignment: .leading, spacing: 14) {
@@ -71,6 +71,9 @@ struct Activity: View {
                                     Text(shortPath(result.item.url)).foregroundStyle(.secondary).textSelection(.enabled)
                                 case .docker:
                                     Text("Docker build cache").fontWeight(.medium)
+                                case .privacy(let entry, _):
+                                    Text("\(entry.app.name) · \(entry.category.rawValue) privacy reset").fontWeight(.medium)
+                                    Text(entry.app.bundleID).foregroundStyle(.secondary).textSelection(.enabled)
                                 case .cloud(let result):
                                     Text(result.file.url.lastPathComponent).fontWeight(.medium)
                                     Text(shortPath(result.file.url)).foregroundStyle(.secondary).textSelection(.enabled)
@@ -83,6 +86,9 @@ struct Activity: View {
                                 }
                                 if let failure = receipt.failure {
                                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else if case .privacy = receipt {
+                                    Label("macOS accepted the reset request. The app may ask again.", systemImage: "hand.raised")
+                                        .foregroundStyle(.secondary)
                                 } else if case .cloud = receipt {
                                     Label("Local download removed. Open in Finder to download again.", systemImage: "icloud")
                                         .foregroundStyle(.secondary)
@@ -115,6 +121,18 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
+            case .ai(let items):
+                Text("Move selected models to Trash?").font(.title.bold())
+                Text("Quit model servers and stop training first. These folders can include imported weights and multiple revisions. Keep backups of anything you can’t download again.")
+                Text("\(items.count) selected · \(bytes(items.reduce(0) { $0 + ($1.bytes ?? 0) })) on disk").font(.headline)
+                paths(items.map(\.url))
+                actions("Move to Trash")
+            case .privacy(let entry):
+                Text("Reset \(entry.category.rawValue) access?").font(.title.bold())
+                Text("\(entry.app.name) · \(entry.app.bundleID)").font(.headline).textSelection(.enabled)
+                Text("Quit this app first. macOS will forget any previous approval or denial for this permission in your account. The app may ask again. Copies with the same bundle ID can share this decision.")
+                paths([entry.app.url])
+                actions("Reset Permission")
             case .browser(let items):
                 Text("Move browser caches to Trash?").font(.title.bold())
                 Text("Quit the affected browsers first. Pages may load more slowly while the caches rebuild. Cookies, history, passwords and open tabs stay in place.")

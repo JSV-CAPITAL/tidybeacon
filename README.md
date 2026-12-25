@@ -29,6 +29,9 @@ The bundle is for local use. Public distribution requires a separate signing and
 | Similar Images | Compare local image previews, pixel dimensions and sizes. Click a thumbnail and use the arrow keys to inspect alternatives. |
 | iCloud Drive | Review sync status and sizes in iCloud Drive. Remove selected local downloads while keeping the originals in iCloud. |
 | Browser Cleanup | Inspect web and code caches by browser and profile. Move selected cache folders to Trash after quitting the browser. |
+| AI Storage | Review local Hugging Face and LM Studio models by size. See how much space Ollama uses. |
+| App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
+| App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
 | App Updates | Compare versions with a public catalog, visit publishers, open App Store updates or review eligible Homebrew upgrades. |
 | Uninstaller | Search third-party apps by name or bundle ID. Inspect an app and optionally include its matching caches, logs or preferences. |
@@ -39,7 +42,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 | System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
 | System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | Menu bar | Click the waveform and CPU percentage for memory, free space, thermal state and battery level. **Open Monitor** brings back the dashboard. |
-| Activity | Review moves to Trash, iCloud download removals, startup changes, Homebrew updates and Docker prunes. The list clears when you quit. |
+| Activity | Review moves to Trash, iCloud download removals, permission resets, startup changes, Homebrew updates and Docker prunes. The list clears when you quit. |
 
 Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
 
@@ -56,6 +59,24 @@ After you select files, **Review Downloads** shows the paths. **Remove Downloads
 DiskCove recognizes standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefox profile caches in `~/Library/Caches`. Quit the browser and rescan to include its profiles. Select only the caches you want to rebuild. After confirmation, DiskCove rechecks each cache folder and the browser’s running state before moving it to Trash. The first page load after cleanup may be slower. Quick Cleanup excludes these browser roots to avoid removing fragments of an indexed cache.
 
 DiskCove leaves sign-ins, history, session data and saved passwords alone. **History & Cookies** points to the browser’s own controls, including [Safari’s website data settings](https://support.apple.com/guide/safari/manage-cookies-sfri11471/mac). Safari cleanup is manual. Clearing cookies may sign you out and deleting synced history can affect other devices.
+
+## AI Storage
+
+Each selection covers a whole model folder, including its revisions and weight variants. DiskCove recognizes linked [Hugging Face cache](https://huggingface.co/docs/hub/en/local-cache) snapshots under `~/.cache/huggingface/hub/models--*` and folders ending in `-GGUF` under `~/.lmstudio/models/{lmstudio-community,bartowski,TheBloke}` containing only unsplit GGUF files. Custom locations, incomplete layouts and mixed folders are excluded. The shared [Ollama](https://docs.ollama.com/faq) store at `~/.ollama/models` is read-only in DiskCove.
+
+Stop downloads, local servers and training, quit LM Studio and rescan. [Imported models](https://lmstudio.ai/docs/app/advanced/import-model) can look like downloads. Keep a backup of any unique weights. Review paths before confirming. DiskCove rechecks the folder, checks for visible open files and skips busy or changed models. A process can still start after these checks. Use Finder’s **Put Back** before emptying Trash if you need to restore a model.
+
+## App Integrity
+
+Choose **Check Signatures** to run an offline macOS signature check on third-party apps directly in `/Applications` and `~/Applications`. Large apps may take time. Cancellation takes effect between app checks. **Needs review** includes unsigned apps, ad hoc builds, unverified signers, invalid signatures and checks macOS couldn’t finish. Expand a result to see the reason and path.
+
+**Verified** means the signature passed validation, matched the bundle identifier and chained to an Apple certificate. This check cannot establish notarization or detect malware. A local build may have an ad hoc signature. An interrupted update can also leave a broken signature. Check again after updates finish and confirm unexpected results with the publisher. DiskCove never launches, repairs or removes apps during this check.
+
+## App Privacy
+
+Search the same Applications folders for reasons developers give for requesting access, across 17 categories. The main `Info.plist` can omit access requests. Open **Privacy & Security** in System Settings to see your actual decisions. Location and Local Network are managed there.
+
+For an eligible app, quit it, rescan and choose **Reset Permission**. Check the category, bundle ID and path. DiskCove rechecks the installation and registration, then asks [Apple’s tccutil](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos) to forget the current account’s decision for that app and category. Copies with the same bundle ID can share a decision. Activity reports whether macOS accepted the request. The app may ask again, and you can change your choice in System Settings. DiskCove never grants access or reads the privacy database.
 
 ## Startup Items
 
@@ -136,13 +157,13 @@ The scan estimates unused, unshared build cache older than seven days. After **R
 - Quick Cleanup checks regular files in `~/Library/Caches` and log files under `~/Library/Logs` last modified at least 30 days ago. Log types are `.log`, `.log.gz`, `.ips` and `.crash`. It also looks for `.dmg` and `.pkg` files directly inside `~/Downloads` that are at least seven days old.
 - Common database extensions and cache directories with recognized store markers are excluded from cache cleanup. These checks are conservative heuristics. Review the file paths before acting.
 - Space Explorer, Duplicates, Large & Old and Similar Images accept subfolders of your home directory. The file scanner excludes hidden entries, symbolic links, hard-linked files, empty files, other owners’ files, immutable files, detected packages, dataless placeholders, nested volumes and directories with a Git marker. It skips directories named Library, Applications, node_modules, DerivedData and vendor. Space Explorer stays read-only. The file cleanup tools move individual files.
-- Uninstaller, Leftovers, Browser Cleanup and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
+- Uninstaller, Leftovers, Browser Cleanup, AI Storage and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
 - Storage results use allocated blocks on eligible files. APFS sharing, compression, snapshots and allocation rounding mean totals can differ from Finder or actual recovered space. The overview reads available capacity from the home volume.
 - CPU load is the busy share of processor ticks between samples. Memory estimates include resident anonymous pages minus purgeable pages, plus wired and compressed physical pages. They exclude file caches and swap. The monitor samples every two seconds.
 
 ## Contributing
 
-File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files and simulated moves, cloud providers, launch settings, catalogs and Homebrew commands. They leave installed apps, startup settings, iCloud files and Trash alone.
+File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files, locally signed test bundles and simulated moves, privacy resets, cloud providers, launch settings, catalogs and Homebrew commands. They leave installed apps, privacy decisions, startup settings, iCloud files and Trash alone.
 
 ```sh
 swift test -Xswiftc -warnings-as-errors
