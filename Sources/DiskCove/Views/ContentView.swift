@@ -26,6 +26,9 @@ struct ContentView: View {
                     case .monitor: Monitor(metrics: metrics, tab: $workspace.monitorTab)
                     case .leftovers: LeftoverReview(workspace: workspace)
                     case .updates: AppUpdates(workspace: workspace)
+                    case .browser: BrowserReview(workspace: workspace)
+                    case .startup: StartupReview(workspace: workspace)
+                    case .cloud: CloudReview(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
@@ -102,23 +105,31 @@ private struct Sidebar: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
                 Text("DiskCove").font(.system(size: 20, weight: .bold, design: .rounded))
             }
-            .padding(.leading, 3).padding(.top, 20).padding(.bottom, 12)
-            row(.overview)
-            row(.monitor)
-            Text("Storage").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 12).padding(.top, 14).padding(.bottom, 4)
-            ForEach(Page.tools) { row($0) }
-            row(.files)
-            row(.similar)
-            Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 12).padding(.top, 14).padding(.bottom, 4)
-            row(.updates)
-            row(.uninstaller)
-            row(.leftovers)
-            row(.developer)
-            Spacer()
+            .padding(.leading, 3).padding(.top, 18).padding(.bottom, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        row(.overview)
+                        row(.monitor)
+                        section("Storage")
+                        ForEach(Page.tools) { row($0) }
+                        row(.files)
+                        row(.similar)
+                        row(.cloud)
+                        row(.browser)
+                        section("Tools")
+                        row(.startup)
+                        row(.updates)
+                        row(.uninstaller)
+                        row(.leftovers)
+                        row(.developer)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: workspace.page) { proxy.scrollTo(workspace.page) }
+            }
             row(.activity)
-            Divider().padding(.vertical, 8)
+            Divider().padding(.vertical, 4)
             Button { workspace.openTrash() } label: {
                 HStack(spacing: 11) {
                     Image(systemName: "trash").frame(width: 20)
@@ -130,7 +141,12 @@ private struct Sidebar: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 13).padding(.bottom, 18)
+        .padding(.horizontal, 13).padding(.bottom, 12)
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.leading, 12).padding(.top, 9).padding(.bottom, 3)
     }
 
     private func row(_ page: Page) -> some View {
@@ -143,11 +159,11 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 12).frame(height: 33)
+            .padding(.horizontal, 12).frame(height: 31)
             .foregroundStyle(active ? Color.white : .primary)
             .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(page)
     }
 }
 

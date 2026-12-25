@@ -48,12 +48,12 @@ struct Activity: View {
     var body: some View {
         if workspace.receipts.isEmpty {
             ContentUnavailableView("No activity this session", systemImage: "clock.arrow.circlepath",
-                description: Text("Cleanups, app updates and any errors will appear here until you quit DiskCove."))
+                description: Text("Cleanups, startup changes, updates and any errors appear here until you quit DiskCove."))
         } else {
             let successes = workspace.receipts.filter { $0.failure == nil }
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(successes.count.formatted()) of \(workspace.receipts.count.formatted()) completed this session").font(.title2.bold())
-                Text("Use Put Back in Trash to restore files. Updates and Docker cache removal can’t be undone here. Activity clears on quit.")
+                Text("Use Put Back in Trash to restore files moved there. Updates and Docker cache removal can’t be undone here. Activity clears on quit.")
                     .foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -71,12 +71,24 @@ struct Activity: View {
                                     Text(shortPath(result.item.url)).foregroundStyle(.secondary).textSelection(.enabled)
                                 case .docker:
                                     Text("Docker build cache").fontWeight(.medium)
+                                case .cloud(let result):
+                                    Text(result.file.url.lastPathComponent).fontWeight(.medium)
+                                    Text(shortPath(result.file.url)).foregroundStyle(.secondary).textSelection(.enabled)
+                                case .startup(let item, _, _):
+                                    Text(item.label).fontWeight(.medium)
+                                    Text(shortPath(item.url)).foregroundStyle(.secondary).textSelection(.enabled)
                                 case .upgrade(let update, _):
                                     Text("\(update.appURL.lastPathComponent)  ·  \(update.installed) → \(update.latest)").fontWeight(.medium)
                                     Text(shortPath(update.appURL)).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                                 if let failure = receipt.failure {
                                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else if case .cloud = receipt {
+                                    Label("Local download removed. Open in Finder to download again.", systemImage: "icloud")
+                                        .foregroundStyle(.secondary)
+                                } else if case .startup(_, let enabled, _) = receipt {
+                                    Label(enabled ? "Startup enabled" : "Startup disabled", systemImage: "checkmark.circle")
+                                        .foregroundStyle(.secondary)
                                 } else if case .upgrade = receipt {
                                     Label("Updated with Homebrew", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                                 } else if case .docker(let reclaimed?, _) = receipt {
@@ -103,6 +115,28 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
+            case .browser(let items):
+                Text("Move browser caches to Trash?").font(.title.bold())
+                Text("Quit the affected browsers first. Pages may load more slowly while the caches rebuild. Cookies, history, passwords and open tabs stay in place.")
+                paths(items.map(\.url))
+                actions("Move to Trash")
+            case .startup(let item, let enabled):
+                Text(enabled ? "Enable this startup item?" : "Disable this startup item?").font(.title.bold())
+                Text(item.label).font(.headline).textSelection(.enabled)
+                if let program = item.program {
+                    Text(program).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Text(enabled
+                    ? "Allow this helper to start for your account. Only enable software you recognize and trust."
+                    : "This can interrupt backups, syncing or updates. A running helper stays open. You can enable it again in Startup Items.")
+                paths([item.url])
+                actions(enabled ? "Enable Startup" : "Disable Startup", destructive: false)
+            case .cloud(let files):
+                Text("Remove local downloads?").font(.title.bold())
+                Text("The originals stay in iCloud Drive. You’ll need an internet connection to download them again. Close open files and leave anything you need offline unchecked.")
+                Text("\(files.count) selected · \(bytes(files.reduce(0) { $0 + $1.allocated })) on disk").font(.headline)
+                paths(files.map(\.url))
+                actions("Remove Downloads", destructive: false)
             case .upgrade(let update):
                 Text("Update \(update.appURL.deletingPathExtension().lastPathComponent)?").font(.title.bold())
                 Text("\(update.installed) → \(update.latest)  ·  homebrew/cask/\(update.token)").textSelection(.enabled)

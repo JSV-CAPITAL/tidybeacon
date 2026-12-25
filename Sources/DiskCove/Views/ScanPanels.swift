@@ -45,7 +45,7 @@ struct StartPanel: View {
         switch page {
         case .files: "Start with Downloads or choose a folder. Review files of at least 100 MB or last modified 90 days ago or earlier. Adjust the filters to see everything else."
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
-        case .cleanup: "Look for app caches and logs at least 30 days old, and disk images or installers at least a week old in Downloads. You choose what goes to Trash."
+        case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Cleanup."
         case .space: "See a breakdown of local files and their sizes. Choose a folder inside your home directory. You can explore and reveal files in Finder without changing them."
         default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
         }

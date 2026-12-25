@@ -151,6 +151,7 @@ public struct Scanner: Sendable {
             for kind in [Kind.caches, .logs, .installers] {
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 guard dir.pathComponents.starts(with: root.pathComponents) else { continue }
+                if kind == .caches && BrowserStorage.containsCache(dir, home: home) { return false }
                 var current = dir
                 while true {
                     guard readableDirectory(current) != nil, !excluded(current) else { return false }
@@ -208,6 +209,7 @@ public struct Scanner: Sendable {
                 }
                 guard info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { continue }
                 if (info.st_mode & S_IFMT) == S_IFDIR {
+                    if kind == .caches && BrowserStorage.containsCache(url, home: home) { continue }
                     if kind != .installers && !excluded(url) { stack.append(url) }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false {
                     found.append(file)

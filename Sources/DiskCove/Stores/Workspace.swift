@@ -9,6 +9,7 @@ final class Workspace {
     var picks: [Page: [URL: Int64]] = [:]
     var smart: SmartReport?
     var updates: UpdateCheck?
+    var cloudReport: CloudReport?
     var includeBrew = false
     var showingSummary = false
     var plan: TrashPlan?
@@ -21,10 +22,15 @@ final class Workspace {
     let catalog: AppCatalog
     let xcode: XcodeStorage
     let docker: DockerStorage
+    let cloud: CloudStorage
+    let startup: StartupItems
+    let browsers: BrowserStorage
 
     init(scanner: CoveCore.Scanner = CoveCore.Scanner(), applications: Applications = Applications(), xcode: XcodeStorage = XcodeStorage(),
          docker: DockerStorage = DockerStorage(), leftovers: Leftovers = Leftovers(),
-         brew: BrewUpdates = BrewUpdates(), catalog: AppCatalog = AppCatalog()) {
+         brew: BrewUpdates = BrewUpdates(), catalog: AppCatalog = AppCatalog(),
+         cloud: CloudStorage = CloudStorage(), startup: StartupItems = StartupItems(),
+         browsers: BrowserStorage = BrowserStorage()) {
         self.scanner = scanner
         self.applications = applications
         self.leftovers = leftovers
@@ -32,6 +38,9 @@ final class Workspace {
         self.catalog = catalog
         self.xcode = xcode
         self.docker = docker
+        self.cloud = cloud
+        self.startup = startup
+        self.browsers = browsers
     }
 
     var error: String?
@@ -51,14 +60,15 @@ final class Workspace {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        panel.message = "Choose a folder in your home directory."
+        panel.directoryURL = page == .cloud ? cloud.root : FileManager.default.homeDirectoryForCurrentUser
+        panel.message = page == .cloud ? "Choose a folder in iCloud Drive." : "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if panel.runModal() == .OK, let folder = panel.url {
             switch page {
             case .duplicates: start(.duplicates(folder))
             case .similar: start(.similar(folder))
             case .files: start(.files(folder))
+            case .cloud: scanCloud(folder)
             default: start(.space(folder))
             }
         }
@@ -89,6 +99,12 @@ final class Workspace {
             picks[destination] = [:]
         }
         page = destination
+    }
+
+    func scanCloud(_ folder: URL) {
+        runScan(.cloud) { [cloud] _, progress in
+            try cloud.scan(folder, progress: progress)
+        } receive: { self.cloudReport = $0 }
     }
 
     func checkUpdates() {
@@ -158,12 +174,22 @@ final class Workspace {
         count = -1
         phase = request.progress
         Task {
-            let results = await Task.detached(priority: .userInitiated) { [applications, leftovers, xcode, docker, brew] in
+            let results = await Task.detached(priority: .userInitiated) {
+                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers] () -> [ActivityEntry] in
                 switch request.action {
+                case .browser(let items):
+                    return browsers.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                case .cloud(let files):
+                    return cloud.release(files).map(ActivityEntry.cloud)
+                case .startup(let item, let enabled):
+                    do {
+                        try startup.setEnabled(enabled, for: item)
+                        return [.startup(item, enabled: enabled, error: nil)]
+                    } catch { return [.startup(item, enabled: enabled, error: error.localizedDescription)] }
                 case .upgrade(let update):
                     do {
                         try brew.upgrade(update) { _ in appIsRunning(update.bundleID) }
-                        return [ActivityEntry.upgrade(update, error: nil)]
+                        return [.upgrade(update, error: nil)]
                     } catch { return [.upgrade(update, error: error.localizedDescription)] }
                 case .leftovers(let items):
                     return leftovers.clean(items, isKnown: appIsKnown).map(ActivityEntry.tool)
@@ -184,6 +210,7 @@ final class Workspace {
         receipts.insert(contentsOf: results, at: 0)
         smart = nil
         updates = nil
+        cloudReport = nil
         showingSummary = false
         reports.removeAll()
         picks.removeAll()
@@ -191,7 +218,7 @@ final class Workspace {
         page = .activity
         let failures = results.filter { $0.failure != nil }
         if let first = failures.first?.failure {
-            error = results.count == 1 ? first : "\(failures.count) of \(results.count) items couldn’t be moved. See Activity for details."
+            error = results.count == 1 ? first : "\(failures.count) of \(results.count) items couldn’t be processed. See Activity for details."
         }
     }
 

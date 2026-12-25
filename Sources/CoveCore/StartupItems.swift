@@ -1,0 +1,259 @@
+import Darwin
+import Foundation
+
+public struct StartupItem: Identifiable, Equatable, Sendable {
+    public enum Source: String, Sendable {
+        case userAgent = "Your launch agent"
+        case sharedAgent = "Shared launch agent"
+        case daemon = "System daemon"
+    }
+
+    public var id: URL { url }
+    public let url: URL
+    public let label: String
+    public let program: String?
+    public let source: Source
+    public let enabled: Bool?
+    public fileprivate(set) var blocked: String?
+    fileprivate let stamp: Stamp
+    fileprivate let override: Bool?
+    fileprivate let executable: Stamp?
+}
+
+public struct StartupReport: Sendable {
+    public let items: [StartupItem]
+    public let skipped: Int
+    public let warnings: [String]
+}
+
+private enum StartupError: LocalizedError {
+    case unavailable, changed, unconfirmed
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "Couldn’t read the launch settings."
+        case .changed: "The launch agent or its settings changed. Scan again before making changes."
+        case .unconfirmed: "Couldn’t confirm the launch setting. Rescan and check Login Items before trying again."
+        }
+    }
+}
+
+public struct StartupItems: Sendable {
+    private let home: URL
+    private let library: URL
+    private let unmanaged: @Sendable () -> Bool
+    private let run: @Sendable ([String]) throws -> String
+    private var gui: String { "gui/\(getuid())" }
+
+    public init() {
+        self.init(home: FileManager.default.homeDirectoryForCurrentUser,
+                  library: URL(fileURLWithPath: "/Library", isDirectory: true), unmanaged: {
+            guard let status = try? Self.invoke("/usr/bin/profiles", ["status", "-type", "enrollment"]) else {
+                return false
+            }
+            return Self.unmanagedStatus(status)
+        }, run: { try Self.invoke("/bin/launchctl", $0) })
+    }
+
+    init(home: URL, library: URL, unmanaged: @escaping @Sendable () -> Bool = { true },
+         run: @escaping @Sendable ([String]) throws -> String) {
+        self.home = home
+        self.library = library
+        self.unmanaged = unmanaged
+        self.run = run
+    }
+
+    public func scan() throws -> StartupReport {
+        var warnings = [String]()
+        var skipped = 0
+        var items = [StartupItem]()
+        var incomplete = false
+        let roots: [(StartupItem.Source, URL)] = [
+            (.userAgent, home.appending(path: "Library/LaunchAgents")),
+            (.sharedAgent, library.appending(path: "LaunchAgents")),
+            (.daemon, library.appending(path: "LaunchDaemons"))
+        ]
+        var domains = [String: [String: Bool]]()
+        var queried = Set<String>()
+        for (source, root) in roots {
+            try Task.checkCancellation()
+            if metadata(root) == nil, errno == ENOENT { continue }
+            guard let directory = directoryInfo(root), directory.st_flags & UInt32(SF_DATALESS) == 0,
+                  let contents = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
+            else {
+                warnings.append("Couldn’t read \(root.path).")
+                if source != .daemon { incomplete = true }
+                continue
+            }
+            let files = contents.filter { $0.pathExtension.lowercased() == "plist" }
+            guard !files.isEmpty else { continue }
+            let domain = source == .daemon ? "system" : gui
+            if queried.insert(domain).inserted {
+                domains[domain] = try? Self.overrides(run(["print-disabled", domain]))
+                if domains[domain] == nil {
+                    warnings.append("Couldn’t verify \(source == .daemon ? "daemon" : "agent") launch settings.")
+                }
+            }
+            for url in files {
+                try Task.checkCancellation()
+                guard let item = read(url, source: source, directory: directory, settings: domains[domain]) else {
+                    skipped += 1
+                    if source != .daemon { incomplete = true }
+                    continue
+                }
+                items.append(item)
+            }
+        }
+        try Task.checkCancellation()
+        let labels = Dictionary(grouping: items) { $0.label.lowercased() }
+        let hasUserAgents = items.contains { $0.source == .userAgent }
+        if incomplete && hasUserAgents {
+            warnings.append("Some agents couldn’t be verified. Changes are unavailable until the inventory is complete.")
+        }
+        let restricted = hasUserAgents && !unmanaged()
+        if restricted { warnings.append("This Mac may be managed. Launch settings are read-only.") }
+        for i in items.indices where items[i].blocked == nil {
+            if restricted || incomplete {
+                items[i].blocked = "Read-only"
+            } else if labels[items[i].label.lowercased()]?.count != 1 {
+                items[i].blocked = "Multiple items use this label."
+            }
+        }
+        try Task.checkCancellation()
+        return StartupReport(items: items.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending },
+                             skipped: skipped, warnings: warnings)
+    }
+
+    public func setEnabled(_ enabled: Bool, for item: StartupItem) throws {
+        guard item.source == .userAgent, item.blocked == nil, item.enabled == !enabled,
+              try scan().items.contains(item),
+              try Self.overrides(run(["print-disabled", gui]))[item.label] == item.override,
+              let parent = directoryInfo(item.url.deletingLastPathComponent()),
+              parent.st_uid == getuid(), parent.st_mode & 0o022 == 0,
+              let file = metadata(item.url), Stamp(file) == item.stamp, FileItem.eligible(file),
+              let program = item.program, executableStamp(program) == item.executable else { throw StartupError.changed }
+        try Task.checkCancellation()
+        do {
+            _ = try run([enabled ? "enable" : "disable", "\(gui)/\(item.label)"])
+            guard let current = try scan().items.first(where: { $0.url == item.url }),
+                  current.blocked == nil, current.stamp == item.stamp,
+                  current.label == item.label, current.executable == item.executable,
+                  current.enabled == enabled else { throw StartupError.unconfirmed }
+        } catch {
+            throw StartupError.unconfirmed
+        }
+    }
+
+    private func executableStamp(_ program: String) -> Stamp? {
+        guard !program.hasPrefix("//"), !program.hasPrefix("/Volumes/"), !program.hasPrefix("/net/"),
+              !program.hasPrefix("/Network/"), !program.hasPrefix("/dev/") else { return nil }
+        let url = URL(fileURLWithPath: program, isDirectory: false)
+        guard url.standardizedFileURL.path == program, directoryInfo(url.deletingLastPathComponent()) != nil,
+              let info = metadata(url), info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o022 == 0,
+              info.st_uid == 0 || info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0,
+              FileManager.default.isExecutableFile(atPath: program) else { return nil }
+        return Stamp(info)
+    }
+
+    private func read(_ url: URL, source: StartupItem.Source, directory: stat, settings: [String: Bool]?) -> StartupItem? {
+        guard let file = metadata(url), file.st_mode & S_IFMT == S_IFREG, file.st_size > 0,
+              file.st_size <= 1_048_576, file.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+        let fd = url.withUnsafeFileSystemRepresentation {
+            $0.map { Darwin.open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK) } ?? -1
+        }
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var current = stat()
+        guard fstat(fd, &current) == 0, Stamp(file) == Stamp(current),
+              let data = try? handle.read(upToCount: Int(file.st_size)), data.count == file.st_size,
+              fstat(fd, &current) == 0, Stamp(file) == Stamp(current),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = plist["Label"] as? String, !label.isEmpty, label.utf8.count <= 255,
+              label.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let path = (plist["Program"] ?? (plist["ProgramArguments"] as? [Any])?.first) as? String
+        let program = path.flatMap { $0.hasPrefix("/") && $0.rangeOfCharacter(from: .controlCharacters) == nil ? $0 : nil }
+        let executable = source == .userAgent ? program.flatMap(executableStamp) : nil
+        let disabled = plist["Disabled"] ?? false
+        let override = settings?[label]
+        let enabled = settings == nil || CFGetTypeID(disabled as CFTypeRef) != CFBooleanGetTypeID()
+            ? nil : override ?? !(disabled as? Bool ?? false)
+        let blocked: String?
+        if source != .userAgent {
+            blocked = "Managed by the administrator."
+        } else if enabled == nil {
+            blocked = "Unknown launch setting."
+        } else if !FileItem.eligible(file) || directory.st_uid != getuid() || getuid() == 0 || geteuid() != getuid()
+                    || (file.st_mode | directory.st_mode) & 0o022 != 0 {
+            blocked = "Check ownership and permissions."
+        } else if executable == nil {
+            blocked = "Couldn’t verify the executable."
+        } else if url.lastPathComponent != label + ".plist"
+                    || label.wholeMatch(of: /[a-zA-Z][a-zA-Z0-9-]*(\.[a-zA-Z0-9_-]+)+/) == nil
+                    || ["com.apple", "org.diskcove", "system"].contains(where: { label.lowercased() == $0 || label.lowercased().hasPrefix($0 + ".") })
+                    || plist["BundleProgram"] != nil || plist["AssociatedBundleIdentifiers"] != nil
+                    || plist["UserName"] != nil || plist["GroupName"] != nil {
+            blocked = "Manage this item in its app or System Settings."
+        } else {
+            blocked = nil
+        }
+        return StartupItem(url: url, label: label, program: program, source: source, enabled: enabled,
+                           blocked: blocked, stamp: Stamp(file), override: override, executable: executable)
+    }
+
+    static func unmanagedStatus(_ output: String) -> Bool {
+        let lines = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines == ["Enrolled via DEP: No", "MDM enrollment: No"]
+    }
+
+    // Reject unexpected output instead of treating an unreadable override as a default.
+    static func overrides(_ output: String) throws -> [String: Bool] {
+        let lines = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard lines.first == "disabled services = {", lines.last == "}" else { throw StartupError.unavailable }
+        var result = [String: Bool]()
+        for line in lines.dropFirst().dropLast() {
+            guard let match = line.wholeMatch(of: /"([^"]+)"\s*=>\s*(enabled|disabled)/) else {
+                throw StartupError.unavailable
+            }
+            let label = String(match.1)
+            guard result[label] == nil else { throw StartupError.unavailable }
+            result[label] = match.2 == "enabled"
+        }
+        return result
+    }
+
+    private static func invoke(_ path: String, _ arguments: [String]) throws -> String {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = arguments
+        task.environment = ["LANG": "en_US.UTF-8", "LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        task.standardInput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { throw StartupError.unavailable }
+        try task.run()
+        defer { if task.isRunning { task.terminate() } }
+        let deadline = ContinuousClock.now + .seconds(10)
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while true {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw StartupError.unavailable }
+            let running = task.isRunning
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                guard data.count + n <= 4_194_304 else { throw StartupError.unavailable }
+                data.append(contentsOf: buffer.prefix(n))
+                continue
+            }
+            if n < 0 && errno != EAGAIN && errno != EINTR { throw StartupError.unavailable }
+            if !running { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        guard task.terminationReason == .exit, task.terminationStatus == 0,
+              let output = String(data: data, encoding: .utf8) else { throw StartupError.unavailable }
+        return output
+    }
+}

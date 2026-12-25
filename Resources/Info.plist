@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>DiskCove</string>
   <key>CFBundleDisplayName</key><string>DiskCove</string>
   <key>CFBundleIconFile</key><string>DiskCove</string>
-  <key>CFBundleShortVersionString</key><string>0.4.0</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>0.5.0</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -17,5 +17,6 @@
   <key>NSDownloadsFolderUsageDescription</key><string>Review installers, large or old files and duplicates in Downloads, or compare images in the folder you choose.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>
+  <key>NSFileProviderDomainUsageDescription</key><string>Check iCloud Drive file sizes and sync status. Remove local downloads only after you review and confirm.</string>
 </dict>
 </plist>

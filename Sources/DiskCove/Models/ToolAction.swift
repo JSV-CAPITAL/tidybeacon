@@ -8,6 +8,9 @@ struct ToolRequest: Identifiable, Sendable {
     enum Action: Sendable {
         case uninstall(InstalledApp, Set<URL>)
         case leftovers([ToolItem])
+        case browser([ToolItem])
+        case startup(StartupItem, enabled: Bool)
+        case cloud([CloudFile])
         case upgrade(BrewUpdate)
         case xcode([ToolItem])
         case docker(DockerReport)
@@ -17,6 +20,9 @@ struct ToolRequest: Identifiable, Sendable {
         switch action {
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
         case .leftovers: "Rechecking apps and moving selected leftovers to Trash"
+        case .browser: "Rechecking browsers and moving selected caches to Trash"
+        case .startup: "Verifying and changing the startup setting"
+        case .cloud: "Checking sync status and removing local downloads"
         case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
@@ -27,6 +33,8 @@ struct ToolRequest: Identifiable, Sendable {
 enum ActivityEntry: Sendable {
     case file(Receipt)
     case tool(ToolReceipt)
+    case startup(StartupItem, enabled: Bool, error: String?)
+    case cloud(CloudReceipt)
     case upgrade(BrewUpdate, error: String?)
     case docker(reclaimed: Int64?, error: String?)
 
@@ -34,7 +42,8 @@ enum ActivityEntry: Sendable {
         switch self {
         case .file(let receipt): receipt.failure
         case .tool(let receipt): receipt.failure
-        case .docker(_, let error), .upgrade(_, let error): error
+        case .cloud(let receipt): receipt.failure
+        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error): error
         }
     }
 }

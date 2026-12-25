@@ -37,6 +37,16 @@ final class ReviewTests: XCTestCase {
         XCTAssertEqual(report.groups.flatMap(\.files).map(\.url), [cache, log, installer])
     }
 
+    func testQuickCleanupCannotSplitBrowserCaches() throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        for path in ["Firefox/Profiles/f.default-release/cache2/entries/old", "Google/Chrome/Default/Cache/Cache_Data/old"] {
+            let file = try write(home, "Library/Caches/" + path)
+            XCTAssertFalse(scanner.permitsMove(from: file.deletingLastPathComponent(), scope: .cleanup))
+        }
+        XCTAssertTrue(try scanner.scan(.cleanup).groups.isEmpty)
+    }
+
     func testFolderScanRejectsProtectedRootsAndPrunesNestedEntries() throws {
         let home = try fixture()
         let root = home.appending(path: "Photos", directoryHint: .isDirectory)

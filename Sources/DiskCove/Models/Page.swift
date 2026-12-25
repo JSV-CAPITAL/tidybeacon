@@ -14,6 +14,9 @@ enum Page: String, Identifiable, CaseIterable {
     case similar = "Similar Images"
     case leftovers = "Leftovers"
     case updates = "App Updates"
+    case browser = "Browser Cleanup"
+    case startup = "Startup Items"
+    case cloud = "iCloud Drive"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -30,6 +33,9 @@ enum Page: String, Identifiable, CaseIterable {
         case .uninstaller: "square.stack.3d.up.fill"
         case .leftovers: "doc.text.magnifyingglass"
         case .updates: "arrow.down.app.fill"
+        case .browser: "globe"
+        case .startup: "power"
+        case .cloud: "icloud.fill"
         case .developer: "hammer.fill"
         }
     }
