@@ -6,11 +6,11 @@ struct MenuReading: View {
     var body: some View {
         let cpu = metrics.latest?.cpuText ?? "—"
         HStack(spacing: 4) {
-            Image(systemName: "waveform.path.ecg")
+            Image(systemName: metrics.health.alertCount > 0 ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
             Text(cpu).monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("DiskCove CPU load \(cpu)")
+        .accessibilityLabel("DiskCove CPU load \(cpu). \(metrics.health.summary)")
         .onAppear { metrics.start() }
     }
 }
@@ -41,10 +41,17 @@ struct MenuMonitor: View {
                 } else { Text("Storage unavailable").foregroundStyle(.secondary) }
                 reading("Thermal state", s.state)
             } else { ProgressView("Sampling…") }
+            Button {
+                if !workspace.locked { workspace.monitorTab = .health; workspace.page = .monitor }
+                dismiss()
+                openWindow(id: "main", value: "dashboard")
+                NSApp.activate()
+            } label: { HealthBadge(health: metrics.health) }
+                .buttonStyle(.plain).help("View health monitoring")
             Divider()
             HStack {
                 Button("Open Monitor") {
-                    if !workspace.locked { workspace.page = .monitor }
+                    if !workspace.locked { workspace.monitorTab = .system; workspace.page = .monitor }
                     dismiss()
                     openWindow(id: "main", value: "dashboard")
                     NSApp.activate()

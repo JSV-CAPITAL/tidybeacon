@@ -1,0 +1,206 @@
+import Foundation
+import XCTest
+@testable import CoveCore
+
+final class BrewUpdatesTests: XCTestCase {
+    private struct Sample: Sendable {
+        let root: URL
+        var applications: URL { root.appending(path: "Applications", directoryHint: .isDirectory) }
+        var app: URL { applications.appending(path: "Example.app", directoryHint: .isDirectory) }
+        var base: URL { root.appending(path: "Caskroom/example") }
+        var receipt: URL { base.appending(path: ".metadata/INSTALL_RECEIPT.json") }
+        func definition(_ version: String) -> URL {
+            base.appending(path: ".metadata/\(version)/20261225000000.000/Casks/example.json")
+        }
+
+        func install(_ version: String, tap: String = "homebrew/cask", bundleID: String = "org.example.app") throws {
+            let fm = FileManager.default
+            try fm.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let previous = base.appending(path: ".metadata/1.0")
+            if version != "1.0", fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
+            let record: [String: Any] = [
+                "source": ["tap": tap, "version": version], "uninstall_flight_blocks": false,
+                "uninstall_artifacts": [["app": ["Example.app"]]]
+            ]
+            try JSONSerialization.data(withJSONObject: record).write(to: receipt, options: .atomic)
+            try fm.createDirectory(at: definition(version).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: definition(version))
+            let link = base.appending(path: version).appending(path: "Example.app", directoryHint: .notDirectory)
+            try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: app.path)
+            try writePlist(version, bundleID: bundleID)
+        }
+
+        func writePlist(_ version: String, bundleID: String = "org.example.app") throws {
+            let plist = app.appending(path: "Contents/Info.plist")
+            try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let contents = ["CFBundleIdentifier": bundleID, "CFBundleShortVersionString": version,
+                            "CFBundlePackageType": "APPL", "CFBundleExecutable": "Example"]
+            try PropertyListEncoder().encode(contents).write(to: plist, options: .atomic)
+        }
+
+        func backend(latest: String = "2.0", pinned: Bool = false,
+                     edit: @escaping @Sendable (inout [String: Any]) -> Void = { _ in },
+                     onUpgrade: @escaping @Sendable () throws -> Void = { XCTFail("Unexpected upgrade") }) -> BrewUpdates {
+            BrewUpdates(prefix: root, applications: applications) { args in
+                let token = "homebrew/cask/example"
+                if args == ["upgrade", "--cask", "--no-quit", "--require-sha", "--skip-cask-deps", token] {
+                    try onUpgrade()
+                    return Data()
+                }
+                var record: [String: Any]
+                if args == ["outdated", "--cask", "--json=v2", token] {
+                    record = ["name": "example", "installed_versions": ["1.0"], "current_version": latest, "pinned": pinned]
+                } else if args == ["info", "--cask", "--json=v2", token] {
+                    record = [
+                        "token": "example", "tap": "homebrew/cask", "installed": "1.0", "version": latest,
+                        "pinned": false, "disabled": false, "sha256": String(repeating: "a", count: 64),
+                        "artifacts": [["app": ["Example.app"], "target": app.path], ["zap": []]],
+                        "depends_on": ["macos": [">=": ["14"]]]
+                    ]
+                    edit(&record)
+                } else {
+                    XCTFail("Unexpected Homebrew arguments")
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return try JSONSerialization.data(withJSONObject: ["casks": [record]])
+            }
+        }
+    }
+
+    func testAmbiguousInstalledDefinitionsDoNotInvokeHomebrew() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let other = sample.base.appending(path: ".metadata/0.9/20261226000000.000/Casks")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data().write(to: other.appending(path: "example.rb"))
+        let brew = BrewUpdates(prefix: sample.root, applications: sample.applications) { _ in
+            XCTFail("Ambiguous definitions must be rejected locally")
+            return Data()
+        }
+        XCTAssertEqual(try brew.scan().skipped, 1)
+    }
+
+    @MainActor func testIndependentChannelsAndConflictingCatalogIdentity() async throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let executable = sample.app.appending(path: "Contents/MacOS/Example")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let apps = Applications(home: sample.root.appending(path: "Home"), applications: sample.applications)
+        let offline = AppCatalog { throw URLError(.notConnectedToInternet) }
+        let result = try await UpdateCheck.run(apps: apps, catalog: offline, brew: sample.backend()) { _, _ in }
+        XCTAssertEqual(result.rows.count, 1)
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertEqual(result.rows.first?.upgrade?.latest, "2.0")
+        let other = AppCatalog {
+            Data("""
+            [{"token":"another","tap":"homebrew/cask","disabled":false,"deprecated":false,"version":"1.5",
+              "artifacts":[{"app":["Example.app"]},{"uninstall":[{"quit":"org.example.app"}]}]}]
+            """.utf8)
+        }
+        let conflict = try await UpdateCheck.run(apps: apps, catalog: other, brew: sample.backend()) { _, _ in }
+        XCTAssertNil(conflict.rows.first?.upgrade)
+        XCTAssertEqual(conflict.rows.first?.catalog?.latest, "1.5")
+    }
+
+    func testOnlyReviewedOfficialCaskIsUpgradedAndVerified() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let brew = sample.backend(onUpgrade: { try sample.install("2.0") })
+        let report = try brew.scan()
+        let update = try XCTUnwrap(report.updates.first)
+        XCTAssertEqual(report.skipped, 0)
+        XCTAssertEqual(update.appURL, sample.app)
+        XCTAssertEqual(update.bundleID, "org.example.app")
+        XCTAssertEqual(update.installed, "1.0")
+        XCTAssertEqual(update.latest, "2.0")
+        try brew.upgrade(update) { $0 != sample.app }
+        XCTAssertThrowsError(try brew.upgrade(update) { _ in false })
+    }
+
+    func testUnknownTokensThirdPartyReceiptsAndMissingLinksNeverReachBrew() throws {
+        let sample = Sample(root: try fixture())
+        let brew = BrewUpdates(prefix: sample.root, applications: sample.applications) { _ in
+            XCTFail("No qualifying casks")
+            return Data()
+        }
+        XCTAssertEqual(try brew.scan().skipped, 0)
+        try sample.install("1.0", tap: "other/vendor")
+        let fm = FileManager.default
+        try fm.createDirectory(at: sample.base.deletingLastPathComponent().appending(path: "--force"),
+                               withIntermediateDirectories: true)
+        XCTAssertEqual(try brew.scan().skipped, 2)
+        try sample.install("1.1")
+        let saved = sample.definition("1.1")
+        try fm.moveItem(at: saved, to: saved.deletingPathExtension().appendingPathExtension("rb"))
+        XCTAssertEqual(try brew.scan().skipped, 2)
+        try Data("{}".utf8).write(to: saved)
+        try fm.removeItem(at: sample.base.appending(path: "1.1/Example.app", directoryHint: .notDirectory))
+        XCTAssertEqual(try brew.scan().skipped, 2)
+    }
+
+    func testUnsafeMetadataPinnedOrOlderReleasesAreSkipped() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        for brew in [
+            sample.backend(pinned: true), sample.backend(latest: "0.8"), sample.backend(latest: "latest"),
+            sample.backend(latest: "1.0,200"), sample.backend(edit: { $0["sha256"] = "no_check" }),
+            sample.backend(edit: { $0["tap"] = "other/tap" }), sample.backend(edit: { $0["auto_updates"] = true }),
+            sample.backend(edit: { $0["depends_on"] = ["cask": ["other"]] }),
+            sample.backend(edit: { $0["artifacts"] = [["app": ["Example.app"]], ["pkg": ["script.pkg"]]] }),
+            sample.backend(edit: { $0["artifacts"] = [["app": ["../Example.app"]]] })
+        ] {
+            let report = try brew.scan()
+            XCTAssertTrue(report.updates.isEmpty)
+            XCTAssertEqual(report.skipped, 1)
+        }
+    }
+
+    func testReviewExpiresIfAppReceiptOrCandidateChanges() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let brew = sample.backend()
+        let update = try XCTUnwrap(brew.scan().updates.first)
+        XCTAssertThrowsError(try brew.upgrade(update) { _ in true })
+        XCTAssertThrowsError(try sample.backend(latest: "2.1").upgrade(update) { _ in false })
+        let changed = sample.backend(edit: { $0["sha256"] = String(repeating: "b", count: 64) })
+        XCTAssertThrowsError(try changed.upgrade(update) { _ in false })
+        try Data(contentsOf: sample.receipt).write(to: sample.receipt, options: .atomic)
+        XCTAssertThrowsError(try brew.upgrade(update) { _ in false })
+        let refreshed = try XCTUnwrap(brew.scan().updates.first)
+        XCTAssertThrowsError(try brew.upgrade(refreshed) { _ in
+            // An independent self-update completes during the final running-app lookup.
+            do { try sample.writePlist("3.0") } catch { XCTFail("Could not change fixture") }
+            return false
+        })
+        XCTAssertTrue(try brew.scan().updates.isEmpty)
+    }
+
+    func testCancellationBeforeLaunchPreventsUpgrade() async throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let brew = sample.backend()
+        let update = try XCTUnwrap(brew.scan().updates.first)
+        let task = Task {
+            try brew.upgrade(update) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return false
+            }
+        }
+        do { try await task.value; XCTFail("Cancelled upgrade returned") }
+        catch is CancellationError {}
+    }
+
+    func testInvalidOutputAndUnconfirmedInstallAreNeverSuccess() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let malformed = BrewUpdates(prefix: sample.root, applications: sample.applications) { _ in Data("{}".utf8) }
+        XCTAssertThrowsError(try malformed.scan())
+        let update = try XCTUnwrap(sample.backend().scan().updates.first)
+        XCTAssertThrowsError(try sample.backend(onUpgrade: {}).upgrade(update) { _ in false })
+        let replaced = sample.backend(onUpgrade: { try sample.install("2.0", bundleID: "org.example.changed") })
+        XCTAssertThrowsError(try replaced.upgrade(update) { _ in false })
+    }
+}

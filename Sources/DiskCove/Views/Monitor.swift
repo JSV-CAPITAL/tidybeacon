@@ -61,18 +61,27 @@ struct Snapshot: View {
     }
 }
 
+enum MonitorTab: String, CaseIterable {
+    case system = "System"
+    case apps = "Running Apps"
+    case health = "Health"
+}
+
 struct Monitor: View {
     let metrics: Metrics
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
-    @State private var showApps = false
+    @Binding var tab: MonitorTab
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Picker("System Monitor", selection: $showApps) {
-                Text("System").tag(false)
-                Text("Running Apps").tag(true)
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 245)
-            if showApps { AppUsageView() } else { system }
+            Picker("System Monitor", selection: $tab) {
+                ForEach(MonitorTab.allCases, id: \.self) { Text($0.rawValue) }
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 330)
+            switch tab {
+            case .system: system
+            case .apps: AppUsageView()
+            case .health: HealthView(metrics: metrics)
+            }
         }
     }
 

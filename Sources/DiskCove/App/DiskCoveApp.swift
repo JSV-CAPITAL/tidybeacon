@@ -32,7 +32,7 @@ struct DiskCoveApp: App {
                 Button("Open Trash") { workspace.openTrash() }
             }
             CommandGroup(after: .windowArrangement) {
-                ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
+                ForEach(Array(Page.allCases.prefix(10).enumerated()), id: \.element) { index, page in
                     Button(page.rawValue) { workspace.page = page }
                         .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))))
                         .disabled(workspace.moving || workspace.reviewing)
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace, workspace.moving else { return .terminateNow }
-        workspace.error = "Cleanup is still running. Quit again once Activity shows the result."
+        workspace.error = "An operation is still running. Quit again once Activity shows the result."
         return .terminateCancel
     }
 

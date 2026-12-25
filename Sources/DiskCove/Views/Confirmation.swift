@@ -48,12 +48,12 @@ struct Activity: View {
     var body: some View {
         if workspace.receipts.isEmpty {
             ContentUnavailableView("No activity this session", systemImage: "clock.arrow.circlepath",
-                description: Text("Cleanup results and any errors will appear here until you quit DiskCove."))
+                description: Text("Cleanups, app updates and any errors will appear here until you quit DiskCove."))
         } else {
             let successes = workspace.receipts.filter { $0.failure == nil }
             VStack(alignment: .leading, spacing: 14) {
                 Text("\(successes.count.formatted()) of \(workspace.receipts.count.formatted()) completed this session").font(.title2.bold())
-                Text("Restore files with Put Back in Trash. Docker cache removal is permanent. Activity clears on quit.")
+                Text("Use Put Back in Trash to restore files. Updates and Docker cache removal can’t be undone here. Activity clears on quit.")
                     .foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -71,9 +71,14 @@ struct Activity: View {
                                     Text(shortPath(result.item.url)).foregroundStyle(.secondary).textSelection(.enabled)
                                 case .docker:
                                     Text("Docker build cache").fontWeight(.medium)
+                                case .upgrade(let update, _):
+                                    Text("\(update.appURL.lastPathComponent)  ·  \(update.installed) → \(update.latest)").fontWeight(.medium)
+                                    Text(shortPath(update.appURL)).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                                 if let failure = receipt.failure {
                                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else if case .upgrade = receipt {
+                                    Label("Updated with Homebrew", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                                 } else if case .docker(let reclaimed?, _) = receipt {
                                     Label("Docker reported \(bytes(reclaimed)) reclaimed", systemImage: "checkmark.circle")
                                         .foregroundStyle(.secondary)
@@ -98,6 +103,17 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
+            case .upgrade(let update):
+                Text("Update \(update.appURL.deletingPathExtension().lastPathComponent)?").font(.title.bold())
+                Text("\(update.installed) → \(update.latest)  ·  homebrew/cask/\(update.token)").textSelection(.enabled)
+                Text("Save your work and quit the app first. Homebrew will download and replace this copy. DiskCove can’t undo an update.")
+                paths([update.appURL])
+                actions("Update with Homebrew", destructive: false)
+            case .leftovers(let items):
+                Text("Move possible leftovers to Trash?").font(.title.bold())
+                Text("An app in another location may still use these files. Removing preferences can reset settings. Check each path before continuing.")
+                paths(items.map(\.url))
+                actions("Move to Trash")
             case .uninstall(let app, let extras):
                 Text("Uninstall \(app.name)?").font(.title.bold())
                 Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
@@ -133,11 +149,12 @@ struct ToolConfirmation: View {
         }.frame(height: min(240, CGFloat(urls.count) * 54 + 30)).panel(12)
     }
 
-    private func actions(_ title: String) -> some View {
+    private func actions(_ title: String, destructive: Bool = true) -> some View {
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(title, role: .destructive, action: confirm).buttonStyle(.borderedProminent).tint(.red)
+            Button(title, role: destructive ? .destructive : nil, action: confirm)
+                .buttonStyle(.borderedProminent).tint(destructive ? .red : .ocean)
         }.controlSize(.large)
     }
 }

@@ -12,6 +12,8 @@ enum Page: String, Identifiable, CaseIterable {
     case developer = "Developer"
     case files = "Large & Old"
     case similar = "Similar Images"
+    case leftovers = "Leftovers"
+    case updates = "App Updates"
 
     var id: Self { self }
     static var tools: [Page] { [.cleanup, .space, .duplicates] }
@@ -26,6 +28,8 @@ enum Page: String, Identifiable, CaseIterable {
         case .monitor: "waveform.path.ecg"
         case .activity: "clock.arrow.circlepath"
         case .uninstaller: "square.stack.3d.up.fill"
+        case .leftovers: "doc.text.magnifyingglass"
+        case .updates: "arrow.down.app.fill"
         case .developer: "hammer.fill"
         }
     }

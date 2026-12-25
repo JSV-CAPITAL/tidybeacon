@@ -26,6 +26,63 @@ final class ApplicationsTests: XCTestCase {
         return url
     }
 
+    func testVersionComparisonIsNumericAndRejectsAmbiguity() throws {
+        XCTAssertEqual(AppVersion("1.2.0.0"), AppVersion("1.2"))
+        XCTAssertLessThan(try XCTUnwrap(AppVersion("1.2")), try XCTUnwrap(AppVersion("1.10")))
+        for invalid in ["", "v1", "1.2-beta", "1..0", ".1", "1.", "-1", "١", "1.0,2", "1.2.3.4.5.6.7.8.9"] {
+            XCTAssertNil(AppVersion(invalid))
+        }
+    }
+
+    func testCatalogRequiresOneMatchingProductAndBundleIdentifier() throws {
+        let root = try fixture()
+        let path = try install(root)
+        let apps = try Applications(home: root, applications: root).scan().apps
+        let record = """
+        {"token":"sample","tap":"homebrew/cask","disabled":false,"deprecated":false,"version":"2.1,100",
+         "artifacts":[{"app":["Sample.app"]},{"zap":[{"trash":["~/Library/Preferences/\(id).plist"]}]}]}
+        """
+        func match(_ value: String) throws -> CatalogMatch {
+            try XCTUnwrap(AppCatalog.match(apps, data: Data("[\(value)]".utf8)).first)
+        }
+        let update = try match(record)
+        XCTAssertEqual(update.status, .newer)
+        XCTAssertEqual(update.latest, "2.1")
+        XCTAssertEqual(update.releaseURL?.absoluteString, "https://formulae.brew.sh/cask/sample")
+        XCTAssertNil(update.publisherURL)
+        XCTAssertEqual(try match(record.replacingOccurrences(of: "2.1", with: "2.0")).status, .noNewer)
+        XCTAssertEqual(try match(record + "," + record).status, .unknown)
+        for (key, value) in [(id, id + ".beta"), ("Sample.app", "Renamed.app"), ("sample", "../other"),
+                             ("2.1", "latest"), ("homebrew/cask", "another/tap"), ("false", "true")] {
+            let unmatched = try match(record.replacingOccurrences(of: key, with: value))
+            XCTAssertEqual(unmatched.status, .unknown)
+            XCTAssertNil(unmatched.releaseURL)
+        }
+        try write(path, "Contents/_MASReceipt/receipt")
+        XCTAssertEqual(try match(record).status, .appStore)
+        XCTAssertThrowsError(try AppCatalog.match(apps, data: Data("{}".utf8)))
+    }
+
+    @MainActor func testCatalogFailurePreservesInventoryAndCancellationStopsCheck() async throws {
+        let root = try fixture()
+        let installed = try install(root)
+        let apps = Applications(home: root, applications: root)
+        let offline = AppCatalog { throw URLError(.notConnectedToInternet) }
+        let report = try await UpdateCheck.run(apps: apps, catalog: offline, brew: nil) { _, _ in }
+        XCTAssertEqual(report.rows.count, 1)
+        XCTAssertFalse(try XCTUnwrap(report.rows.first).checked)
+        XCTAssertEqual(report.warnings.count, 1)
+        try write(installed, "Contents/_MASReceipt/receipt")
+        let store = try await UpdateCheck.run(apps: apps, catalog: offline, brew: nil) { _, _ in }
+        XCTAssertEqual(store.rows.first?.catalog?.status, .appStore)
+        let job = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await UpdateCheck.run(apps: apps, catalog: offline, brew: nil) { _, _ in }
+        }
+        do { _ = try await job.value; XCTFail("Expected cancellation") }
+        catch is CancellationError {}
+    }
+
     func testOnlyDirectThirdPartyAppsAndExactRelatedItemsAreOffered() throws {
         let home = try fixture()
         let root = home.appending(path: "Shared", directoryHint: .isDirectory)

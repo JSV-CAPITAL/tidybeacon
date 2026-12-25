@@ -37,8 +37,13 @@ struct Overview: View {
                 Spacer(minLength: 14)
                 HStack {
                     Text("System monitor").font(.title2.bold())
+                    Button {
+                        workspace.monitorTab = .health
+                        workspace.page = .monitor
+                    } label: { HealthBadge(health: metrics.health) }
+                        .buttonStyle(.plain).help("Open health monitoring and notification settings")
                     Spacer()
-                    Button { workspace.page = .monitor } label: {
+                    Button { workspace.monitorTab = .system; workspace.page = .monitor } label: {
                         HStack(spacing: 4) {
                             Text("View details")
                             Image(systemName: "chevron.right").font(.caption.bold())

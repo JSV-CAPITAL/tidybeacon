@@ -4,22 +4,32 @@ import CoveCore
 @MainActor @Observable
 final class Workspace {
     var page = Page.overview
+    var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
     var smart: SmartReport?
+    var updates: UpdateCheck?
+    var includeBrew = false
     var showingSummary = false
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
     var receipts: [ActivityEntry] = []
     let scanner: CoveCore.Scanner
     let applications: Applications
+    let leftovers: Leftovers
+    let brew: BrewUpdates
+    let catalog: AppCatalog
     let xcode: XcodeStorage
     let docker: DockerStorage
 
     init(scanner: CoveCore.Scanner = CoveCore.Scanner(), applications: Applications = Applications(), xcode: XcodeStorage = XcodeStorage(),
-         docker: DockerStorage = DockerStorage()) {
+         docker: DockerStorage = DockerStorage(), leftovers: Leftovers = Leftovers(),
+         brew: BrewUpdates = BrewUpdates(), catalog: AppCatalog = AppCatalog()) {
         self.scanner = scanner
         self.applications = applications
+        self.leftovers = leftovers
+        self.brew = brew
+        self.catalog = catalog
         self.xcode = xcode
         self.docker = docker
     }
@@ -81,8 +91,15 @@ final class Workspace {
         page = destination
     }
 
+    func checkUpdates() {
+        let source = includeBrew ? brew : nil
+        runScan(.updates) { [applications, catalog] _, progress in
+            try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, progress: progress)
+        } receive: { self.updates = $0 }
+    }
+
     private func runScan<T: Sendable>(_ destination: Page,
-        operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) throws -> T,
+        operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> T,
         receive: @escaping (T) -> Void) {
         guard !locked else { return }
         page = destination
@@ -92,7 +109,7 @@ final class Workspace {
         let id = UUID()
         token = id
         let job = Task.detached(priority: .userInitiated) { [self, scanner] in
-            try operation(scanner) { phase, count in
+            try await operation(scanner) { phase, count in
                 Task { @MainActor in
                     if self.token == id { self.phase = phase; self.count = count }
                 }
@@ -141,8 +158,15 @@ final class Workspace {
         count = -1
         phase = request.progress
         Task {
-            let results = await Task.detached(priority: .userInitiated) { [applications, xcode, docker] in
+            let results = await Task.detached(priority: .userInitiated) { [applications, leftovers, xcode, docker, brew] in
                 switch request.action {
+                case .upgrade(let update):
+                    do {
+                        try brew.upgrade(update) { _ in appIsRunning(update.bundleID) }
+                        return [ActivityEntry.upgrade(update, error: nil)]
+                    } catch { return [.upgrade(update, error: error.localizedDescription)] }
+                case .leftovers(let items):
+                    return leftovers.clean(items, isKnown: appIsKnown).map(ActivityEntry.tool)
                 case .uninstall(let app, let extras):
                     return applications.uninstall(app, extras: extras, isRunning: appIsRunning).map(ActivityEntry.tool)
                 case .xcode(let items):
@@ -159,6 +183,7 @@ final class Workspace {
     private func finish(_ results: [ActivityEntry]) {
         receipts.insert(contentsOf: results, at: 0)
         smart = nil
+        updates = nil
         showingSummary = false
         reports.removeAll()
         picks.removeAll()
@@ -193,6 +218,7 @@ struct Disk {
 @MainActor @Observable
 final class Metrics {
     private var source = MacVitals()
+    let health = HealthMonitor()
     var disk = Disk()
     var updated = Date()
     var samples: [MacSample] = []
@@ -215,6 +241,7 @@ final class Metrics {
             samples.append(source.sample())
             if samples.count > 30 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
+            if let latest { health.check(latest, freeBytes: disk?.available) }
             try? await Task.sleep(for: .seconds(2))
         }
     }

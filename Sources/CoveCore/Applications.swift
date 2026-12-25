@@ -16,8 +16,8 @@ public struct InstalledApp: Identifiable, Sendable {
 }
 
 public struct Applications: Sendable {
-    private let home: URL
-    private let roots: [URL]
+    let home: URL
+    let roots: [URL]
 
     public init() {
         self.init(home: FileManager.default.homeDirectoryForCurrentUser,
@@ -57,9 +57,9 @@ public struct Applications: Sendable {
         return (apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, skipped)
     }
 
-    private func readPlist(_ url: URL) throws -> (dict: [String: Any], stamp: Stamp)? {
+    func readPlist(_ url: URL, wrapped: Bool = false) throws -> (dict: [String: Any], stamp: Stamp)? {
         // Read the actual plist again on each check. Bundle can cache an older installation.
-        let plist = url.appending(path: "Contents/Info.plist")
+        let plist = url.appending(path: wrapped ? "Info.plist" : "Contents/Info.plist")
         let fd = plist.withUnsafeFileSystemRepresentation {
             $0.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC) } ?? -1
         }
@@ -122,7 +122,7 @@ public struct Applications: Sendable {
         return false
     }
 
-    private func related(_ id: String) -> [(URL, String)] {
+    func related(_ id: String) -> [(URL, String)] {
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
         return [
             (library.appending(path: "Caches/\(id)", directoryHint: .isDirectory), "Cache"),

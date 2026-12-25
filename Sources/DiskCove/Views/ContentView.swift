@@ -23,7 +23,9 @@ struct ContentView: View {
                         if let report = workspace.smart, workspace.showingSummary {
                             SmartSummary(workspace: workspace, report: report)
                         } else { Overview(workspace: workspace, metrics: metrics) }
-                    case .monitor: Monitor(metrics: metrics)
+                    case .monitor: Monitor(metrics: metrics, tab: $workspace.monitorTab)
+                    case .leftovers: LeftoverReview(workspace: workspace)
+                    case .updates: AppUpdates(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace)
                     case .activity: Activity(workspace: workspace)
@@ -95,7 +97,7 @@ struct ContentView: View {
 private struct Sidebar: View {
     let workspace: Workspace
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 7) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
                 Text("DiskCove").font(.system(size: 20, weight: .bold, design: .rounded))
@@ -110,7 +112,9 @@ private struct Sidebar: View {
             row(.similar)
             Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 .padding(.leading, 12).padding(.top, 14).padding(.bottom, 4)
+            row(.updates)
             row(.uninstaller)
+            row(.leftovers)
             row(.developer)
             Spacer()
             row(.activity)
@@ -139,7 +143,7 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 12).frame(height: 36)
+            .padding(.horizontal, 12).frame(height: 33)
             .foregroundStyle(active ? Color.white : .primary)
             .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())

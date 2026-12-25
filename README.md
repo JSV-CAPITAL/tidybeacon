@@ -1,6 +1,6 @@
 # DiskCove
 
-A free, MIT-licensed macOS utility for finding old files, uninstalling apps, cleaning developer storage and monitoring your Mac. Written in Swift and SwiftUI. No account, subscriptions, analytics, privileged helpers or third-party packages.
+A free, MIT-licensed macOS utility for finding old files, managing apps, cleaning developer storage and monitoring your Mac. Written in Swift and SwiftUI. No account, subscriptions, analytics, privileged helpers or bundled dependencies.
 
 ![Illustration of a lighthouse overlooking the cove](Resources/Cove.png)
 
@@ -27,15 +27,36 @@ The bundle is for local use. Public distribution requires a separate signing and
 | Duplicates · ⇧⌘D | Compare local files in a folder by length, streaming SHA-256 and a final byte comparison. Choose individual copies. One must stay in each group. |
 | Large & Old | Scan Downloads or a folder in your home directory. Filter by age or size, search paths and sort by size or modification date. |
 | Similar Images | Compare local image previews, pixel dimensions and sizes. Click a thumbnail and use the arrow keys to inspect alternatives. |
+| App Updates | Compare versions with a public catalog, visit publishers, open App Store updates or review eligible Homebrew upgrades. |
 | Uninstaller | Search third-party apps by name or bundle ID. Inspect an app and optionally include its matching caches, logs or preferences. |
+| Leftovers | Find old caches, logs and preferences possibly left behind by apps removed elsewhere. Review paths individually. |
 | Developer → Xcode | Choose old build outputs, logs, indexes and module caches to move to Trash. |
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
 | System Monitor | See a rolling minute of processor and memory estimates, thermal state, time awake, and battery information when available. |
 | System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
+| System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | Menu bar | Click the waveform and CPU percentage for memory, free space, thermal state and battery level. **Open Monitor** brings back the dashboard. |
-| Activity | See the outcome for each attempted move and the amount Docker reports reclaiming. The list clears when you quit. |
+| Activity | See the outcome of each move, Homebrew update and Docker prune. The list clears when you quit. |
 
-Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If cleanup is in progress, wait for Activity and quit again.
+Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
+
+## App Updates
+
+**Check for Updates** downloads the full [Homebrew cask catalog](https://formulae.brew.sh/docs/api/) over HTTPS. DiskCove compares apps directly in `/Applications` and `~/Applications` locally. The request sends no app names or bundle IDs. Checking is manual and separate from Smart Scan and Health.
+
+A catalog match requires the app filename and bundle identifier to agree with a single listing. DiskCove compares numeric release versions. Catalog versions are advisory and can differ by platform, release channel or rollout. **Not compared** means there wasn't a reliable match. Use the app's own updater, the publisher or **App Store Updates** to confirm and install those releases.
+
+If you already use Homebrew, you can enable **Check Homebrew packages for in-app upgrades**. This runs the local [Homebrew CLI](https://docs.brew.sh/Manpage) and may cause Homebrew to contact its servers for package metadata. Only simple, checksum-backed app bundles from the official cask repository with matching installed records qualify. Pinned, self-updating, complex, ambiguous and third-party packages are excluded. The public catalog alone can never authorize an install.
+
+Save your work, quit the app and choose **Review Update**. Check the app path, package name and versions. **Update with Homebrew** rechecks the package, checksum metadata and installed files, then asks Homebrew to upgrade that one cask without quitting apps or requesting administrator access. Homebrew resolves the final package at installation time. DiskCove verifies the resulting receipt and app version before reporting success. Updates cannot be undone through Trash. If confirmation fails, inspect the installed version and Homebrew before retrying.
+
+## Automated health checks
+
+While DiskCove runs, Overview and the menu bar flag low space, sustained CPU load, serious or critical thermal state, and memory pressure events reported by macOS. Click the health status to see guidance. DiskCove takes no automatic cleanup or process actions.
+
+Free space is refreshed about every 20 seconds. The default warning is below 20 GB and clears at 22 GB. CPU must stay at or above 90% for a minute. It clears at 80% or below. Sleep or a long gap interrupts that minute. **Listening** means no memory pressure event has been observed yet.
+
+macOS notifications are off by default. Enable them under **System Monitor → Health**. Snooze for one hour or switch them off at any time. Each issue is announced once per continuous episode while running, and at most once an hour across launches. Settings and notification times stay on this Mac. Quitting stops all checks until the next launch.
 
 ## Smart Scan and file review
 
@@ -69,6 +90,12 @@ DiskCove looks for app bundles directly in `/Applications` and `~/Applications`.
 
 Related items are unchecked by default. Only exact bundle-ID matches in your Library’s Caches, Logs and Preferences folders qualify. DiskCove withholds these items when it detects another copy with the same ID or cannot check the inventory. Copies elsewhere can still share settings. Application Support, containers, helpers and system extensions stay in place. For software with system components, use the vendor’s uninstaller.
 
+### Leftovers
+
+DiskCove looks for the same bundle identifier in at least two of `~/Library/Caches`, `~/Library/Logs` and `~/Library/Preferences`. The matching files and folders must have been unchanged for at least 30 days. The scan checks both Applications folders recursively, skips related installed app families, and checks macOS for registered or running copies. An unreadable app inventory blocks cleanup.
+
+An app on a disconnected disk or outside the scanned locations may still use these files. Preferences can contain settings you want to keep. Nothing is preselected. Inspect the paths before confirming. Each move rechecks ownership evidence and file identity. Application Support and sandbox containers are excluded.
+
 ### Xcode
 
 Quit Xcode and finish builds first. Under `~/Library/Developer/Xcode/DerivedData`, DiskCove checks project folders for `Build/Products`, `Build/Intermediates.noindex`, `Index.noindex` and `Logs`, plus the shared `ModuleCache.noindex`. The newest modification in each offered tree must be at least seven days old. Cleanup skips changed folders and stops moving items while Xcode or a recognized build process is detected. Custom build locations, source checkouts, archives and simulators are outside this scan. Subsequent builds can take longer.
@@ -84,13 +111,13 @@ The scan estimates unused, unshared build cache older than seven days. After **R
 - Quick Cleanup checks regular files in `~/Library/Caches` and log files under `~/Library/Logs` last modified at least 30 days ago. Log types are `.log`, `.log.gz`, `.ips` and `.crash`. It also looks for `.dmg` and `.pkg` files directly inside `~/Downloads` that are at least seven days old.
 - Common database extensions and cache directories with recognized store markers are excluded from cache cleanup. These checks are conservative heuristics. Review the file paths before acting.
 - Space Explorer, Duplicates, Large & Old and Similar Images accept subfolders of your home directory. The file scanner excludes hidden entries, symbolic links, hard-linked files, empty files, other owners’ files, immutable files, detected packages, dataless placeholders, nested volumes and directories with a Git marker. It skips directories named Library, Applications, node_modules, DerivedData and vendor. Space Explorer stays read-only. The file cleanup tools move individual files.
-- Uninstaller and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
+- Uninstaller, Leftovers and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
 - Storage results use allocated blocks on eligible files. APFS sharing, compression, snapshots and allocation rounding mean totals can differ from Finder or actual recovered space. The overview reads available capacity from the home volume.
 - CPU load is the busy share of processor ticks between samples. Memory estimates include resident anonymous pages minus purgeable pages, plus wired and compressed physical pages. They exclude file caches and swap. The monitor samples every two seconds.
 
 ## Contributing
 
-File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files and inject a mover. They do not use your Trash.
+File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files and inject a mover, catalog and Homebrew runner. They leave installed apps and Trash alone.
 
 ```sh
 swift test -Xswiftc -warnings-as-errors

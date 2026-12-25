@@ -1,0 +1,118 @@
+import CoveCore
+import SwiftUI
+import UserNotifications
+
+@MainActor @Observable
+final class HealthMonitor {
+    static let limits = [5, 10, 20, 30, 50, 60, 100, 250, 500]
+    private let defaults: UserDefaults
+    private let pressureSource = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.normal, .warning, .critical], queue: .main)
+    @ObservationIgnored private var watch = HealthWatch()
+    @ObservationIgnored private var lastSent: [String: Date]
+    @ObservationIgnored private var posting = false
+    private(set) var pressure: DispatchSource.MemoryPressureEvent = []
+    private(set) var active: [HealthSignal: Date] = [:]
+    private(set) var checked: Date?
+    private(set) var asking = false
+    private(set) var problem: String?
+    private(set) var notifications: Bool {
+        didSet { defaults.set(notifications, forKey: "healthNotifications") }
+    }
+    var limitGB: Int {
+        didSet { defaults.set(limitGB, forKey: "healthStorageGB") }
+    }
+    private(set) var pausedUntil: Date {
+        didSet { defaults.set(pausedUntil, forKey: "healthPausedUntil") }
+    }
+
+    var alertCount: Int { active.count }
+    var summary: String {
+        if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
+        if alertCount > 1 { return "\(alertCount) active alerts" }
+        return checked == nil ? "Checking…" : "No active alerts"
+    }
+    var paused: Bool { pausedUntil > (checked ?? .now) }
+    var pressureText: String {
+        if pressure.contains(.critical) { return "Critical" }
+        if pressure.contains(.warning) { return "Warning" }
+        return pressure.contains(.normal) ? "Normal" : "Listening"
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let limit = defaults.integer(forKey: "healthStorageGB")
+        limitGB = Self.limits.contains(limit) ? limit : 20
+        notifications = defaults.bool(forKey: "healthNotifications")
+        pausedUntil = defaults.object(forKey: "healthPausedUntil") as? Date ?? .distantPast
+        lastSent = defaults.dictionary(forKey: "lastHealthNotifications") as? [String: Date] ?? [:]
+        pressureSource.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pressure = self.pressureSource.data
+            }
+        }
+        pressureSource.activate()
+    }
+
+    func check(_ sample: MacSample, freeBytes: Int64?, now: Date = .now) {
+        watch.sample(at: now, freeBytes: freeBytes, limitGB: limitGB, cpu: sample.cpu, thermal: sample.thermal,
+                     memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
+        checked = now
+        if watch.active != active { active = watch.active }
+        guard notifications, !posting, !active.isEmpty else { return }
+        let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent)
+        guard !pending.isEmpty else { return }
+        posting = true
+        Task { await post(pending) }
+    }
+
+    func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
+
+    func setNotifications(_ enabled: Bool) {
+        problem = nil
+        guard enabled else { notifications = false; pausedUntil = .distantPast; return }
+        asking = true
+        Task {
+            defer { asking = false }
+            do {
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+                if granted { notifications = true } else { denied() }
+            } catch { problem = error.localizedDescription }
+        }
+    }
+
+    func verifyPermission() async {
+        guard notifications else { return }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        if notifications && settings.authorizationStatus != .authorized && settings.authorizationStatus != .provisional {
+            denied()
+        }
+    }
+
+    private func denied() {
+        notifications = false
+        problem = "Allow DiskCove in System Settings → Notifications, then enable alerts here."
+    }
+
+    private func post(_ pending: [HealthSignal]) async {
+        defer { posting = false }
+        await verifyPermission()
+        let issues = pending.filter { active[$0] != nil }
+        guard notifications, !paused, !issues.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = issues.map(\.rawValue).joined(separator: " · ")
+        content.body = "Open System Monitor → Health in DiskCove for details and suggestions."
+        let request = UNNotificationRequest(identifier: "diskcove.health", content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            watch.didPost(issues)
+            for issue in issues { lastSent[issue.rawValue] = Date() }
+            defaults.set(lastSent, forKey: "lastHealthNotifications")
+            problem = nil
+        } catch {
+            notifications = false
+            problem = "Couldn’t send a notification. \(error.localizedDescription)"
+        }
+    }
+}

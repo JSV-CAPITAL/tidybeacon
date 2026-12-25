@@ -7,6 +7,8 @@ struct ToolRequest: Identifiable, Sendable {
 
     enum Action: Sendable {
         case uninstall(InstalledApp, Set<URL>)
+        case leftovers([ToolItem])
+        case upgrade(BrewUpdate)
         case xcode([ToolItem])
         case docker(DockerReport)
     }
@@ -14,6 +16,8 @@ struct ToolRequest: Identifiable, Sendable {
     var progress: String {
         switch action {
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
+        case .leftovers: "Rechecking apps and moving selected leftovers to Trash"
+        case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
         }
@@ -23,19 +27,24 @@ struct ToolRequest: Identifiable, Sendable {
 enum ActivityEntry: Sendable {
     case file(Receipt)
     case tool(ToolReceipt)
+    case upgrade(BrewUpdate, error: String?)
     case docker(reclaimed: Int64?, error: String?)
 
     var failure: String? {
         switch self {
         case .file(let receipt): receipt.failure
         case .tool(let receipt): receipt.failure
-        case .docker(_, let error): error
+        case .docker(_, let error), .upgrade(_, let error): error
         }
     }
 }
 
 func appIsRunning(_ id: String) -> Bool {
     !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
+}
+
+func appIsKnown(_ id: String) -> Bool {
+    appIsRunning(id) || NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
 }
 
 func xcodeIsBusy() -> Bool {

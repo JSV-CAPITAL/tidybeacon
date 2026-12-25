@@ -1,0 +1,68 @@
+import Foundation
+
+public enum HealthSignal: String, CaseIterable, Sendable {
+    case storage = "Low disk space"
+    case cpu = "Sustained CPU load"
+    case thermal = "High thermal load"
+    case memory = "Memory pressure"
+}
+
+public struct HealthWatch: Sendable {
+    public private(set) var active: [HealthSignal: Date] = [:]
+    private var announced: Set<HealthSignal> = []
+    private var previous: Date?
+    private var highCPU: Date?
+    private var previousLimit: Int?
+
+    public init() {}
+
+    public mutating func sample(at now: Date, freeBytes: Int64?, limitGB: Int,
+                                cpu: Double?, thermal: ProcessInfo.ThermalState, memoryWarning: Bool) {
+        let limit = min(500, max(1, limitGB))
+        let recovering = active[.storage] != nil && previousLimit == limit
+        let threshold = Int64(limit + (recovering ? 2 : 0)) * 1_000_000_000
+        set(.storage, freeBytes.map { $0 >= 0 && $0 < threshold } ?? false, at: now)
+        previousLimit = limit
+        set(.thermal, thermal == .serious || thermal == .critical, at: now)
+        set(.memory, memoryWarning, at: now)
+
+        // A gap in samples (including sleep) cannot establish sustained load.
+        if let previous, !(0...10).contains(now.timeIntervalSince(previous)) {
+            highCPU = nil
+            set(.cpu, false, at: now)
+        }
+        previous = now
+        if let cpu, cpu <= 1, cpu >= 0.90 {
+            let start = highCPU ?? now
+            highCPU = start
+            if now.timeIntervalSince(start) >= 60 { set(.cpu, true, at: now) }
+        } else {
+            highCPU = nil
+            if let cpu, cpu > 0.80, cpu < 0.90 { return }
+            set(.cpu, false, at: now)
+        }
+    }
+
+    private mutating func set(_ issue: HealthSignal, _ detected: Bool, at now: Date) {
+        if detected {
+            if active[issue] == nil { active[issue] = now }
+        } else {
+            active[issue] = nil
+            announced.remove(issue)
+        }
+    }
+
+    // Once per episode, at most once per signal per hour across launches.
+    public func notices(at now: Date, pausedUntil: Date, lastSent: [String: Date]) -> [HealthSignal] {
+        guard now >= pausedUntil else { return [] }
+        return HealthSignal.allCases.filter { issue in
+            guard active[issue] != nil, !announced.contains(issue) else { return false }
+            guard let last = lastSent[issue.rawValue] else { return true }
+            return now.timeIntervalSince(last) >= 3600
+        }
+    }
+
+    public mutating func didPost(_ issues: [HealthSignal]) {
+        announced.formUnion(issues.filter { active[$0] != nil })
+    }
+}
