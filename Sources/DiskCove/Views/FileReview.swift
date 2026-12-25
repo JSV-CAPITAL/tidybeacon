@@ -70,15 +70,7 @@ struct FileReview: View {
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: file.url.path))
                                         .resizable().frame(width: 28, height: 28).accessibilityHidden(true)
                                     FileLine(file: file, workspace: workspace)
-                                    Button {
-                                        guard file.isCurrent() else {
-                                            workspace.error = "This file changed or is no longer accessible. Scan again."
-                                            return
-                                        }
-                                        preview = file.url
-                                    } label: { Image(systemName: "eye").frame(width: 20, height: 22) }
-                                        .buttonStyle(.borderless).help("Quick Look")
-                                        .accessibilityLabel("Preview \(file.url.lastPathComponent)")
+                                    QuickLookButton(file: file, workspace: workspace, preview: $preview)
                                     RevealButton(url: file.url)
                                 }.padding(.horizontal, 14).frame(height: 58)
                                 Divider().padding(.leading, 52)

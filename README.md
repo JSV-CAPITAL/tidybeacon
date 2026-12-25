@@ -21,14 +21,14 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 | Tool | How it works |
 | --- | --- |
-| Smart Scan · ⇧⌘R | From Overview, check Quick Cleanup, Downloads by type, large or old downloads, exact duplicates in Downloads and Xcode build folders together. Open each result to review. |
+| Smart Scan · ⇧⌘R | Combine selected caches, logs and extra copies in one review. Open the individual reports for installers, Downloads, large or old files, duplicates and Xcode build folders. |
 | Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
 | Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
 | Space Explorer · ⌘O | Drill into large subfolders, reveal files in Finder or use **What Grew?** to see which items changed size between scans. |
-| Duplicates · ⇧⌘D | Compare local files in a folder by length, streaming SHA-256 and a final byte comparison. Choose individual copies. One must stay in each group. |
+| Duplicates · ⇧⌘D | Find exact copies by length, streaming SHA-256 and byte comparison. Preview a file or choose which copies to keep by modification date. |
 | Large & Old | Scan Downloads or a folder in your home directory. Filter by age or size, search paths and sort by size or modification date. |
-| Similar Images | Compare local image previews, pixel dimensions and sizes. Click a thumbnail and use the arrow keys to inspect alternatives. |
+| Similar Images | Compare two images side by side. Check resolution, size, date and path, then choose which versions to keep. |
 | iCloud Drive | Review sync status and sizes in iCloud Drive. Remove selected local downloads while keeping the originals in iCloud. |
 | Browser Cleanup | Inspect web and code caches by browser and profile. Move selected cache folders to Trash after quitting the browser. |
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
@@ -38,7 +38,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
 | App Updates | Compare versions with a public catalog, visit publishers, open App Store updates or review eligible Homebrew upgrades. |
-| Uninstaller | Search third-party apps by name or bundle ID. Inspect an app and optionally include its matching caches, logs or preferences. |
+| Uninstaller | Sort apps by size or last use, filter by age, and inspect matching caches, logs and preferences before removal. |
 | Leftovers | Find old caches, logs and preferences possibly left behind by apps removed elsewhere. Review paths individually. |
 | Developer → Xcode | Choose old build outputs, logs, indexes and module caches to move to Trash. |
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
@@ -149,11 +149,15 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 ## Smart Scan and file review
 
-Smart Scan reads files locally. It never selects items, removes data, prunes Docker or checks for malware. The same Downloads inventory feeds file type review, large or old file review and duplicate comparison. Categories can overlap, especially installers, so there is no combined savings claim. Results show skips, and a denied location can leave a scan incomplete. Click Overview to revisit the summary. After cleanup, scan again for current results.
+**Smart Scan** starts with nothing selected. **Suggested cleanup** counts each suggested file once. It includes eligible app caches and logs at least 30 days old, plus extra exact copies in Downloads. It keeps the copy with the earliest modification date in each group and skips groups containing recognized installers. Expand a row to review individual paths. Choose the files or categories you want, or use **Select All Suggestions**, then check **Review Selection**. The total measures allocated storage. Actual space recovered can differ.
+
+**All scan results** keeps separate selections for each tool. The same download can appear under several tools, so avoid adding their totals together. Use these reports to review installers, choose different copies to keep, inspect large or old files and review Xcode build folders. Click Overview to revisit the summary. A new Smart Scan clears the previous suggestions and selections. Scanning stays local and does not check for malware or prune Docker.
+
+**Duplicates** offers **Smart Selection → Keep Oldest** or **Keep Newest** by modification date. These actions select the extra copies in visible groups and leave groups with existing selections alone. A search matches whole groups, including copies whose names differ. Ties use the first path in alphabetical order. Open a group to preview a file with Quick Look. **Keep Only** retains that file and selects every other member of its group. **Clear All** also clears hidden selections. The estimate excludes the retained copy.
 
 Large & Old starts with files occupying at least 100 MB on disk **or** last modified at least 90 days ago. Age is based on modification time. An old file can still be in daily use. Choose **All files** to see every eligible file in the folder. This view lets you select unique originals individually. Moving synced files can affect other devices.
 
-Similar Images searches for close visual matches such as resized and recompressed images. Compare each result yourself. The app compares color, brightness patterns and aspect ratio, so different pictures can match and edited versions can be missed. It retains at least one image per group and rechecks the chosen and retained files before moving anything.
+**Similar Images** searches for close visual matches such as resized and recompressed images. Click a thumbnail to compare two versions side by side. In larger groups, use the arrow keys to change the right image or hold Option while pressing an arrow key to change the left image. Each side skips the other image. **Select for Trash** updates the gallery, and **Done** returns to it. DiskCove locks the last remaining image in each group and rechecks both files before a move. Color, brightness and aspect ratio can match across different photos, so review the images yourself.
 
 The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supported by macOS, up to 48 MiB, 64 megapixels and 16,384 pixels per side. Low-detail photos and unreadable files can be skipped. The search limits comparisons in crowded groups. Photos libraries and cloud placeholders are excluded.
 
@@ -175,7 +179,9 @@ Save your work before requesting a quit. DiskCove checks the process identity ag
 
 ### Uninstaller
 
-DiskCove looks for app bundles directly in `/Applications` and `~/Applications`. It skips Apple bundle IDs and DiskCove itself. Quit the app, check the paths under **Review Uninstall**, then confirm. The app moves first. If that move fails, related files stay in place.
+DiskCove looks for app bundles directly in `/Applications` and `~/Applications`. It skips Apple bundle IDs and DiskCove itself. **Last used (oldest)** sorts by the local date Spotlight reports. Use **Last used 90+ days ago** to exclude recent and running apps and apps without a known date. Spotlight records can be incomplete or stale. Refresh the list before deciding what to remove.
+
+Select **Largest** to measure bundle sizes on demand. This can take time for large apps. The total covers measured app bundles only. Related files are reviewed separately. Open an app for a fresh inspection. Quit it, check the paths under **Review Uninstall**, then confirm. The app moves first. If that move fails, related files stay in place.
 
 Related items are unchecked by default. Only exact bundle-ID matches in your Library’s Caches, Logs and Preferences folders qualify. DiskCove withholds these items when it detects another copy with the same ID or cannot check the inventory. Copies elsewhere can still share settings. Application Support, containers, helpers and system extensions stay in place. For software with system components, use the vendor’s uninstaller.
 

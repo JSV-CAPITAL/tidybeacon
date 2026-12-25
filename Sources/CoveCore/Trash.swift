@@ -9,6 +9,7 @@ public struct Receipt: Sendable {
 public struct TrashPlan: Identifiable, Sendable {
     public let id = UUID()
     private let scope: Scope
+    private let comparisonScope: Scope
     private let scanner: Scanner
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
@@ -37,7 +38,30 @@ public struct TrashPlan: Identifiable, Sendable {
         }
         guard files.count == selection.count else { return nil }
         scope = report.scope
+        comparisonScope = report.scope
         scanner = Scanner(home: report.home)
+        self.files = files
+        self.keepers = keepers
+    }
+
+    public init?(smart: SmartReport, selection: Set<URL>) {
+        guard !selection.isEmpty else { return nil }
+        var pending = selection
+        var files = [FileItem]()
+        var keepers = [URL: FileItem]()
+        for section in smart.suggestions {
+            for file in section.files where pending.remove(file.url) != nil {
+                if section.id == .copies {
+                    guard let kept = section.keepers[file.url], !selection.contains(kept.url) else { return nil }
+                    keepers[file.url] = kept
+                }
+                files.append(file)
+            }
+        }
+        guard pending.isEmpty else { return nil }
+        scanner = Scanner(home: smart.cleanup.home)
+        scope = .cleanup
+        comparisonScope = .duplicates(scanner.downloadsRoot)
         self.files = files
         self.keepers = keepers
     }
@@ -68,7 +92,8 @@ public struct TrashPlan: Identifiable, Sendable {
                             : try Duplicates.identical(file, keeper)
                         guard matches else { return "The retained file changed or no longer matches." }
                     }
-                    guard scanner.permitsMove(from: file.url.deletingLastPathComponent(), scope: scope) else {
+                    let source = keepers[file.url] == nil ? scope : comparisonScope
+                    guard scanner.permitsMove(from: file.url.deletingLastPathComponent(), scope: source) else {
                         return "The folder is now excluded or inaccessible. Scan again."
                     }
                     if file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),

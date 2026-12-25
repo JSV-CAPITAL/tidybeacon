@@ -7,7 +7,9 @@ final class Workspace {
     var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
-    var smart: SmartReport?
+    var smart: SmartReport? {
+        didSet { picks[.overview] = nil }
+    }
     var updates: UpdateCheck?
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?

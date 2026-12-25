@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import CoveCore
 
@@ -6,66 +7,108 @@ struct Uninstaller: View {
     @State private var selected: InstalledApp?
     @State private var search = ""
     @State private var revision = 0
+    @State private var order = AppTriage.Order.name
+    @State private var inactiveOnly = false
+    @State private var measured = false
+    @State private var running = Set<String>()
 
     var body: some View {
+        let measure = order == .largest || measured
         VStack(alignment: .leading, spacing: 16) {
-            if let selected {
-                Button { self.selected = nil } label: {
-                    Label("All Applications", systemImage: "chevron.left")
-                }.keyboardShortcut("[", modifiers: .command)
-                Inspection(title: "Inspecting \(selected.name)…", load: { [apps = workspace.applications, ignored = workspace.ignored] in
-                    try apps.prepare(selected, ignoring: ignored)
-                }) { app in
-                    AppReview(workspace: workspace, app: app)
-                }
-            } else {
+            if selected == nil {
                 HStack {
                     Text("Applications").font(.title2.bold())
                     Spacer()
                     TextField("Search name or bundle ID", text: $search)
                         .textFieldStyle(.roundedBorder).frame(width: 220)
-                    Button { revision += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Button { measured = false; revision += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 }
-                Text("Third-party apps in /Applications and ~/Applications. Select one to inspect its size and related files.")
-                    .foregroundStyle(.secondary)
-                Inspection(title: "Reading installed applications…", load: { [apps = workspace.applications] in
-                    try apps.scan()
-                }) { result in
-                    let visible = result.apps.filter {
-                        search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                            || $0.bundleID.localizedCaseInsensitiveContains(search)
-                    }
-                    if visible.isEmpty {
-                        ContentUnavailableView(search.isEmpty ? "No supported applications" : "No matching apps",
-                                               systemImage: "square.grid.2x2")
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(visible) { app in
-                                    Button { selected = app } label: {
-                                        HStack(spacing: 14) {
-                                            AppTitle(app: app)
-                                            Spacer()
-                                            if workspace.ignored.overlaps(app.url) {
-                                                Text("Ignored").foregroundStyle(.secondary)
-                                            } else if app.blocked != nil {
-                                                Image(systemName: "lock").accessibilityLabel("Restricted")
-                                            } else if appIsRunning(app.bundleID) {
-                                                Text("Running").foregroundStyle(.secondary)
-                                            }
-                                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                                        }.padding(.horizontal, 16).frame(height: 65).contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    Divider().padding(.leading, 65)
-                                }
-                            }
-                        }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
-                    }
-                    Text("\(visible.count.formatted()) shown  ·  \(result.skipped.formatted()) skipped")
-                        .font(.callout).foregroundStyle(.secondary)
-                }.id(revision)
+                HStack {
+                    Picker("Sort by", selection: $order) {
+                        ForEach(AppTriage.Order.allCases, id: \.self) { Text($0.rawValue) }
+                    }.fixedSize()
+                    Spacer()
+                    Toggle("Last used 90+ days ago", isOn: $inactiveOnly)
+                }
+                Text(inactiveOnly
+                     ? "Based on Spotlight records. Running apps and apps with unknown dates are excluded."
+                     : "Select an app to inspect its related files. Last use comes from Spotlight and can be incomplete.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Inspection(title: measure ? "Measuring app bundles…" : "Reading installed applications…",
+                       load: { [apps = workspace.applications, ignored = workspace.ignored] in
+                try apps.triage(measure: measure, ignoring: ignored)
+            }) { result in
+                if let selected {
+                    Button { self.selected = nil } label: {
+                        Label("All Applications", systemImage: "chevron.left")
+                    }.keyboardShortcut("[", modifiers: .command)
+                    Inspection(title: "Inspecting \(selected.name)…", load: { [apps = workspace.applications, ignored = workspace.ignored] in
+                        try apps.prepare(selected, ignoring: ignored)
+                    }) { app in
+                        AppReview(workspace: workspace, app: app)
+                    }
+                } else {
+                    inventory(result, showSizes: measure).onAppear { measured = measure }
+                }
+            }.id(measure).id(revision)
         }
+        .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
+            let identifiers = Set(apps.compactMap(\.bundleIdentifier))
+            if running != identifiers { running = identifiers }
+        }
+    }
+
+    @ViewBuilder private func inventory(_ result: AppTriage, showSizes: Bool) -> some View {
+        let visible = result.matching(search, order: order, inactiveOnly: inactiveOnly, running: running)
+        if visible.isEmpty {
+            ContentUnavailableView(result.apps.isEmpty ? "No supported applications" : "No matching apps",
+                systemImage: "square.grid.2x2", description: Text(result.apps.isEmpty
+                    ? "Only third-party apps directly in /Applications and ~/Applications are listed."
+                    : "Try another search or clear the last use filter."))
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { app in
+                        Button { selected = app } label: {
+                            HStack(spacing: 14) {
+                                AppTitle(app: app)
+                                Spacer()
+                                if workspace.ignored.overlaps(app.url) {
+                                    Text("Ignored").foregroundStyle(.secondary)
+                                } else {
+                                    if app.blocked != nil {
+                                        Image(systemName: "lock").accessibilityLabel("Restricted")
+                                    }
+                                    VStack(alignment: .trailing, spacing: 3) {
+                                        if showSizes {
+                                            Text(result.sizes[app.url].map(bytes) ?? "Size unknown")
+                                                .monospacedDigit().fontWeight(.medium)
+                                        }
+                                        SwiftUI.Group {
+                                            if running.contains(app.bundleID) { Text("Running") }
+                                            else if let date = result.lastUsed[app.url] {
+                                                Text("Last used \(date.formatted(date: .abbreviated, time: .omitted))")
+                                            } else { Text("Last use unknown") }
+                                        }.font(.callout).foregroundStyle(.secondary)
+                                    }.fixedSize()
+                                }
+                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            }.padding(.horizontal, 16).frame(height: 65).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Divider().padding(.leading, 65)
+                    }
+                }
+            }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+        HStack {
+            Text("\(visible.count.formatted()) shown  ·  \(result.skipped.formatted()) skipped")
+            Spacer()
+            if showSizes {
+                let sizes = visible.compactMap { result.sizes[$0.url] }
+                Text("\(bytes(sizes.reduce(0, +))) · \(sizes.count.formatted()) \(sizes.count == 1 ? "app measured" : "apps measured")")
+            }
+        }.font(.callout).foregroundStyle(.secondary)
     }
 }
 

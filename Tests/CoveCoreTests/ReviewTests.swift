@@ -237,6 +237,64 @@ extension ReviewTests {
         XCTAssertFalse(partial.cleanup.groups.isEmpty)
     }
 
+    func testSmartSuggestionsCountEligibleFilesOnceAndRequireAnExplicitSelection() throws {
+        let home = try fixture()
+        let log = try write(home, "Library/Logs/archive.log")
+        let cache = try write(home, "Library/Caches/Example/thumbnail")
+        let original = try write(home, "Downloads/old.txt", daysOld: 120)
+        let copy = try write(home, "Downloads/Folder/copy.txt", daysOld: 5)
+        let installer = try write(home, "Downloads/Setup.dmg")
+        let renamed = try write(home, "Downloads/renamed.zip")
+        for file in [installer, renamed] {
+            try Data("installer".utf8).write(to: file)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -10 * 86_400)], ofItemAtPath: file.path)
+        }
+        let single = try write(home, "Downloads/only.txt")
+        try Data("unique".utf8).write(to: single)
+        let report = try CoveCore.Scanner(home: home).smartScan()
+        XCTAssertEqual(report.duplicates?.groups.count, 2)
+        XCTAssertTrue(report.cleanup.groups.contains { $0.kind == .installers })
+        XCTAssertEqual(report.suggestions.map(\.id), [.caches, .logs, .copies])
+        let picks = report.suggestions.flatMap { $0.files.map(\.url) }
+        XCTAssertEqual(picks, [cache, log, copy])
+        let plan = try XCTUnwrap(TrashPlan(smart: report, selection: Set(picks)))
+        XCTAssertEqual(plan.keepers[copy]?.url, original)
+        XCTAssertEqual(plan.bytes, report.suggestions.reduce(0) { $0 + $1.bytes })
+        XCTAssertNil(TrashPlan(smart: report, selection: []))
+        for invalid in [original, single, installer, renamed] {
+            XCTAssertNil(TrashPlan(smart: report, selection: [log, invalid]))
+        }
+        var moved = [URL]()
+        let receipts = plan.execute { moved.append($0) }
+        XCTAssertTrue(receipts.allSatisfy { $0.failure == nil })
+        XCTAssertEqual(moved, picks)
+    }
+
+    func testSmartPlanRevalidatesKeeperAndEachLocationIndependently() throws {
+        let home = try fixture()
+        let log = try write(home, "Library/Logs/archive.log")
+        let cache = try write(home, "Library/Caches/Example/thumbnail")
+        let original = try write(home, "Downloads/original.txt")
+        let copy = try write(home, "Downloads/Folder/copy.txt", daysOld: 1)
+        let scanner = CoveCore.Scanner(home: home)
+        let report = try scanner.smartScan()
+        let plan = try XCTUnwrap(TrashPlan(smart: report, selection: [copy, cache, log]))
+        let excluded = IgnoreList(paths: [original.path, cache.path, log.path])
+        XCTAssertTrue(plan.execute(ignoring: excluded) { _ in XCTFail("Excluded item") }.allSatisfy { $0.failure != nil })
+        try write(home, "Library/Caches/Example/LOCK")
+        try write(home, "Downloads/Folder/.git")
+        var moved = [URL]()
+        let results = plan.execute { moved.append($0) }
+        XCTAssertEqual(moved, [log])
+        XCTAssertEqual(results.filter { $0.failure != nil }.count, 2)
+        try fm.removeItem(at: home.appending(path: "Downloads/Folder/.git"))
+        try Data("changed".utf8).write(to: original, options: .atomic)
+        let one = try XCTUnwrap(TrashPlan(smart: report, selection: [copy]))
+        XCTAssertNotNil(one.execute { _ in XCTFail("Keeper changed") }.first?.failure)
+        let partial = try scanner.smartScan()
+        XCTAssertEqual(partial.suggestions.map(\.id), [.logs])
+    }
+
     func testFileFiltersUseModificationDatesAndAllowExplicitReviewOfSmallerFiles() async throws {
         let home = try fixture()
         let root = home.appending(path: "Files", directoryHint: .isDirectory)

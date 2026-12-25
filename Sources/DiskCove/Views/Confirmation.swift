@@ -14,6 +14,9 @@ struct Confirmation: View {
             if plan.comparesImages {
                 Label("Similar images may have different details or edits. Check the image you’re keeping.", systemImage: "photo.stack")
                     .fixedSize(horizontal: false, vertical: true)
+            } else if !plan.keepers.isEmpty {
+                Label("Check the copies you’re keeping. Tags, resource forks and other metadata can differ.", systemImage: "doc.on.doc")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {

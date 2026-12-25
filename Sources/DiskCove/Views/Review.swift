@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import CoveCore
 
 struct Review: View {
@@ -6,7 +7,8 @@ struct Review: View {
     let report: Report
     @State private var category: Kind?
     @State private var search = ""
-    @State private var matches: Set<URL>?
+    @State private var matches: (text: String, ids: Set<URL>)?
+    @State private var preview: URL?
     @State private var expanded = Set<URL>()
     private var copies: Bool { report.scope.page == .duplicates }
     private var picked: [URL: Int64] { workspace.picks[report.scope.page] ?? [:] }
@@ -19,9 +21,16 @@ struct Review: View {
                     systemImage: "doc.text.magnifyingglass",
                     description: Text(report.skipped == 0 ? "No files matched this scan’s criteria." : "Open scan details for skipped locations."))
             } else {
+                let filtering = !search.isEmpty && matches?.text != search
+                let visible = report.groups.filter { group in
+                    (category == nil || category == group.kind) && (search.isEmpty || matches?.ids.contains(group.id) == true)
+                }
                 HStack {
                     if copies {
-                        Text(report.groups.count == 1 ? "1 matching group" : "\(report.groups.count.formatted()) matching groups").font(.title3.bold())
+                        Text(filtering ? "Filtering…" : visible.count == 1 ? "1 matching group" : "\(visible.count.formatted()) matching groups")
+                            .font(.title3.bold())
+                        Spacer()
+                        smartSelection(visible).disabled(filtering || workspace.locked)
                     } else {
                         Picker("Category", selection: $category) {
                             Text("All").tag(Kind?.none)
@@ -29,26 +38,49 @@ struct Review: View {
                                 Text(kind.rawValue).tag(Optional(kind))
                             }
                         }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 390)
+                        Spacer()
                     }
-                    Spacer()
                     TextField("Filter groups", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
                 }
                 Text(copies
-                    ? "Choose copies to move. At least one must stay. Tags, resource forks and metadata can differ."
+                    ? "Smart Selection uses modification dates and skips groups with selections. Tags, resource forks and metadata can differ."
                     : "Caches and logs ≥ 30 days old · Installers ≥ 7 days old. Quit affected apps before cleanup.")
-                    .font(.callout).foregroundStyle(.secondary)
-                results
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if filtering {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    results(visible)
+                }
                 ReviewFooter(workspace: workspace, report: report, detail: search.isEmpty && category == nil
                     ? "Review paths before moving anything to Trash." : "Includes selections hidden by filters.")
+                    .disabled(filtering)
             }
+        }
+        .quickLookPreview($preview)
+        .task(id: search) {
+            if search.isEmpty { matches = nil; return }
+            let query = search
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            let ids = await Self.matching(report.groups, query)
+            if !Task.isCancelled { matches = (query, ids) }
         }
     }
 
-    private var results: some View {
-        let visible = report.groups.filter { group in
-            (category == nil || category == group.kind) && (matches?.contains(group.id) ?? true)
+    private func smartSelection(_ visible: [CoveCore.Group]) -> some View {
+        let selected = picked
+        return Menu("Smart Selection") {
+            Section("Select other copies in shown groups") {
+                Button("Keep Oldest") { workspace.picks[.duplicates] = CopySelection.oldest.select(in: visible, addingTo: picked) }
+                Button("Keep Newest") { workspace.picks[.duplicates] = CopySelection.newest.select(in: visible, addingTo: picked) }
+            }
         }
-        return ScrollView {
+        .fixedSize()
+        .disabled(!visible.contains { group in group.files.allSatisfy { selected[$0.url] == nil } })
+        .help("Select extra copies in shown groups with no existing selections.")
+    }
+
+    private func results(_ visible: [CoveCore.Group]) -> some View {
+        ScrollView {
             LazyVStack(spacing: 0) {
                 if visible.isEmpty {
                     ContentUnavailableView("No groups match this filter", systemImage: "magnifyingglass")
@@ -60,13 +92,6 @@ struct Review: View {
             }
         }
         .panel(12).clipShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: search) {
-            if search.isEmpty { matches = nil; return }
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            let result = await Self.matching(report.groups, search)
-            if !Task.isCancelled { matches = result }
-        }
     }
 
     private nonisolated static func matching(_ groups: [CoveCore.Group], _ text: String) async -> Set<URL> {
@@ -84,7 +109,8 @@ struct Review: View {
     @ViewBuilder private func groupRow(_ group: CoveCore.Group) -> some View {
         let open = expanded.contains(group.id)
         let selected = picked
-        let count = selected.isEmpty ? 0 : group.files.reduce(0) { $0 + (selected[$1.url] != nil ? 1 : 0) }
+        let chosenFiles = group.files.lazy.filter { selected[$0.url] != nil }
+        let count = selected.isEmpty ? 0 : chosenFiles.count
         let all = count == group.files.count
         HStack(spacing: 12) {
             if !copies {
@@ -111,8 +137,17 @@ struct Review: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if count > 0 { Text("\(count) selected").foregroundStyle(Color.ocean).font(.callout) }
-                    Text(bytes(group.bytes)).monospacedDigit().fontWeight(.medium)
+                    if copies {
+                        let amount = count == 0 ? CopySelection.oldest.savings(in: group) : chosenFiles.reduce(0) { $0 + $1.allocated }
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text(bytes(amount)).monospacedDigit().fontWeight(.medium)
+                            Text(count == 0 ? "If keeping oldest" : "\(count) selected")
+                                .font(.callout).foregroundStyle(count == 0 ? Color.secondary : .ocean)
+                        }
+                    } else {
+                        if count > 0 { Text("\(count) selected").foregroundStyle(Color.ocean).font(.callout) }
+                        Text(bytes(group.bytes)).monospacedDigit().fontWeight(.medium)
+                    }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Show or hide individual files")
         }
@@ -127,13 +162,42 @@ struct Review: View {
                             workspace.picks[report.scope.page, default: [:]][file.url] = on ? file.allocated : nil
                         })).toggleStyle(.checkbox).labelsHidden().disabled(keep)
                         FileLine(file: file, workspace: workspace)
-                        if keep { Label("Keep", systemImage: "lock").font(.callout).foregroundStyle(.secondary) }
+                        if copies {
+                            if keep {
+                                Label("Kept", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+                            } else {
+                                Button("Keep Only") {
+                                    CopySelection.keepOnly(file, in: group, selection: &workspace.picks[.duplicates, default: [:]])
+                                }
+                                .controlSize(.small).help("Select every other copy in this group for review.")
+                                .accessibilityLabel("Keep only \(shortPath(file.url))")
+                            }
+                            QuickLookButton(file: file, workspace: workspace, preview: $preview)
+                        }
                         RevealButton(url: file.url)
                     }.padding(.horizontal, 18).padding(.leading, 20).frame(height: 54)
                 }
             }
             .background(.primary.opacity(0.032))
         }
+    }
+}
+
+struct QuickLookButton: View {
+    let file: FileItem
+    let workspace: Workspace
+    @Binding var preview: URL?
+
+    var body: some View {
+        Button {
+            guard file.isCurrent() else {
+                workspace.error = "This file changed or is no longer accessible. Scan again."
+                return
+            }
+            preview = file.url
+        } label: { Image(systemName: "eye").frame(width: 20, height: 22) }
+            .buttonStyle(.borderless).help("Quick Look")
+            .accessibilityLabel("Preview \(file.url.lastPathComponent)")
     }
 }
 
@@ -176,7 +240,7 @@ struct ReviewFooter: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button("Clear") { workspace.picks[page] = [:] }.disabled(items.isEmpty)
+            Button(page == .duplicates ? "Clear All" : "Clear") { workspace.picks[page] = [:] }.disabled(items.isEmpty)
             Button("Review Selection…") {
                 workspace.plan = TrashPlan(report: report, selection: Set(items.keys))
                 if workspace.plan == nil { workspace.error = "Review your selection and leave one file in each matching group." }

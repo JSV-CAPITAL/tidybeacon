@@ -16,12 +16,15 @@ final class ToolItemTests: XCTestCase {
         let alias = app.appending(path: "alias")
         try fm.createSymbolicLink(at: alias, withDestinationURL: outside)
         XCTAssertNil(try ToolItem.capture(alias, label: "alias"))
+        XCTAssertNil(try ToolItem.allocatedSize(alias))
         let item = try XCTUnwrap(ToolItem.capture(app, label: "Sample"))
+        XCTAssertEqual(try ToolItem.allocatedSize(app), item.bytes)
         try Data("second".utf8).write(to: outside)
         XCTAssertTrue(item.isCurrent())
         try Data("no".utf8).write(to: hidden, options: .atomic)
         XCTAssertFalse(item.isCurrent())
         try Data().write(to: nested.appending(path: ".git"))
         XCTAssertNil(try ToolItem.capture(app, label: "Sample"))
+        XCTAssertNil(try ToolItem.allocatedSize(app))
     }
 }
