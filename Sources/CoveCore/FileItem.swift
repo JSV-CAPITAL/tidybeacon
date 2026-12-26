@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-struct Stamp: Hashable, Sendable {
+struct Stamp: Hashable, Sendable, Codable {
     let device: dev_t
     let inode: ino_t
     let time: Int

@@ -11,7 +11,7 @@ struct TrashReview: View {
             HStack {
                 Text("Trash by volume").font(.title2.bold())
                 Spacer()
-                if workspace.receipts.contains(where: { $0.recovery != nil }) {
+                if workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
                     Button("View Activity") { workspace.page = .activity }
                 }
                 if revision > 0 {
@@ -19,7 +19,7 @@ struct TrashReview: View {
                         .disabled(workspace.locked)
                 }
             }
-            Text("Review Trash on this Mac and supported external drives. Use Put Back in Activity for eligible files moved this session, or restore items in Finder. Emptying Trash in Finder permanently deletes files.")
+            Text("Review Trash on this Mac and supported external drives. Use Put Back in Activity for eligible files or restore items in Finder. Emptying Trash in Finder permanently deletes files.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if revision == 0 {
                 ContentUnavailableView {

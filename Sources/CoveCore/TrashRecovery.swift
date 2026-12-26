@@ -1,13 +1,41 @@
 import Darwin
 import Foundation
 
-/// A session-only receipt for a single regular file moved into this account's home Trash.
+/// A receipt for a single regular file moved into this account's home Trash.
 public struct TrashRecovery: Identifiable, Sendable {
-    public let id = UUID()
+    struct Ticket: Codable, Sendable {
+        let id: UUID
+        let name: String
+        let parent: Stamp
+        let file: Stamp
+        let size: Int64
+    }
+
+    public var id: UUID { ticket.id }
     public let original: URL
     public let trashed: URL
-    private let parent: Stamp
-    private let file: FileItem
+    let ticket: Ticket
+
+    // A saved record can only name a direct child of this account's Trash.
+    static func reopen(_ ticket: Ticket, path: String, home: URL) -> Self? {
+        func safe(_ name: String) -> Bool {
+            !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\0")
+        }
+        guard safe(ticket.name), ticket.size > 0, path.hasPrefix(home.path + "/") else { return nil }
+        let parts = path.dropFirst(home.path.count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts.allSatisfy(safe),
+              !parts.dropLast().contains(where: { ["applications", "node_modules", "deriveddata", "vendor"].contains($0.lowercased()) })
+        else { return nil }
+        if parts[0].lowercased() == "library" {
+            let mail = ["Library", "Containers", "com.apple.mail", "Data", "Library", "Mail Downloads"]
+            let attachment = parts.starts(with: mail) && parts.count == mail.count + 2
+                && UUID(uuidString: parts[mail.count]) != nil
+            guard attachment || (parts.count >= 3 && ["Caches", "Logs"].contains(parts[1])) else { return nil }
+        }
+        let target = home.appending(path: ".Trash", directoryHint: .isDirectory)
+            .appending(component: ticket.name, directoryHint: .notDirectory)
+        return Self(original: URL(filePath: path, directoryHint: .notDirectory), trashed: target, ticket: ticket)
+    }
 
     static func trash(_ url: URL) throws -> Self? {
         let bin = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".Trash", directoryHint: .isDirectory)
@@ -29,8 +57,10 @@ public struct TrashRecovery: Identifiable, Sendable {
               target.deletingLastPathComponent().pathComponents == bin.pathComponents,
               let trash = directoryInfo(bin), trash.st_uid == getuid(), directory.st_uid == getuid(),
               let after = metadata(target), sameObject(Stamp(before), after),
-              before.st_size == after.st_size, let item = FileItem(target, info: after) else { return nil }
-        return Self(original: source, trashed: target, parent: Stamp(directory), file: item)
+              before.st_size == after.st_size, FileItem.eligible(after) else { return nil }
+        let ticket = Ticket(id: UUID(), name: target.lastPathComponent, parent: Stamp(directory),
+                            file: Stamp(after), size: after.st_size)
+        return Self(original: source, trashed: target, ticket: ticket)
     }
 
     private static func sameObject(_ stamp: Stamp, _ current: stat) -> Bool {
@@ -39,7 +69,13 @@ public struct TrashRecovery: Identifiable, Sendable {
             && stamp.birth == now.birth && stamp.birthNanos == now.birthNanos
     }
 
-    public func restore() throws {
+    public func isAvailable() async -> Bool {
+        (try? checkAndRestore(move: false)) != nil
+    }
+
+    public func restore() throws { try checkAndRestore(move: true) }
+
+    private func checkAndRestore(move: Bool) throws {
         func openFolder(_ url: URL) throws -> Int32 {
             let fd = url.deletingLastPathComponent().withUnsafeFileSystemRepresentation {
                 $0.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY) } ?? -1
@@ -55,9 +91,15 @@ public struct TrashRecovery: Identifiable, Sendable {
         var item = stat()
         let name = trashed.lastPathComponent
         guard fstat(from, &dir) == 0, dir.st_uid == getuid(),
-              fstat(to, &dir) == 0, dir.st_uid == getuid(), Self.sameObject(parent, dir),
-              fstatat(from, name, &item, AT_SYMLINK_NOFOLLOW) == 0, file.matches(item) else {
+              fstat(to, &dir) == 0, dir.st_uid == getuid(), Self.sameObject(ticket.parent, dir),
+              fstatat(from, name, &item, AT_SYMLINK_NOFOLLOW) == 0, FileItem.eligible(item),
+              Stamp(item) == ticket.file, item.st_size == ticket.size else {
             throw RecoveryError.changed
+        }
+        guard move else {
+            guard fstatat(to, original.lastPathComponent, &item, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
+            else { throw RecoveryError.occupied }
+            return
         }
         // Both directories are pinned and the kernel refuses to overwrite any destination.
         guard renameatx_np(from, name, to, original.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {

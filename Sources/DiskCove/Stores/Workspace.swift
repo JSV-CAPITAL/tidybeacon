@@ -18,7 +18,8 @@ final class Workspace {
     var showingSummary = false
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
-    var receipts: [ActivityEntry] = []
+    private(set) var history: ActivityHistory?
+    private var loadingHistory: Task<ActivityHistory, Never>?
     private(set) var scanner: CoveCore.Scanner
     var ignored: IgnoreList { scanner.ignored }
     let applications: Applications
@@ -56,6 +57,28 @@ final class Workspace {
         self.integrity = integrity
         self.privacy = privacy ?? AppPrivacy(applications: applications)
         self.scanner.ignored = IgnoreList(defaults: .standard)
+        Task { await loadHistory() }
+    }
+
+    private func loadHistory() async {
+        guard history == nil else { return }
+        let task = loadingHistory ?? Task.detached { await ActivityHistory.load() }
+        loadingHistory = task
+        let loaded = await task.value
+        if history == nil { history = loaded }
+        loadingHistory = nil
+    }
+
+    func clearHistory() {
+        guard !locked, let history else { return }
+        moving = true
+        phase = "Clearing history"
+        count = -1
+        Task {
+            do { self.history = try await history.cleared() }
+            catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen DiskCove if the history changed." }
+            moving = false
+        }
     }
 
     var error: String?
@@ -224,9 +247,9 @@ final class Workspace {
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
                 plan.moveToTrash(ignoring: ignored) { number in
                     Task { @MainActor in if moving { count = number } }
-                }
+                }.map(ActivityRecord.file)
             }.value
-            finish(results.map(ActivityEntry.file))
+            await finish(results)
         }
     }
 
@@ -243,26 +266,26 @@ final class Workspace {
         phase = request.progress
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy] () -> [ActivityEntry] in
+                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy] () -> [ActivityRecord] in
                 switch request.action {
                 case .mail(let items):
-                    return mail.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                    return mail.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .restore(let receipt):
                     do {
                         try receipt.restore()
                         return [.restore(receipt, error: nil)]
                     } catch { return [.restore(receipt, error: error.localizedDescription)] }
                 case .ai(let items):
-                    return models.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                    return models.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .privacy(let declaration):
                     do {
                         try privacy.reset(declaration)
                         return [.privacy(declaration, error: nil)]
                     } catch { return [.privacy(declaration, error: error.localizedDescription)] }
                 case .browser(let items):
-                    return browsers.clean(items, isRunning: appIsRunning).map(ActivityEntry.tool)
+                    return browsers.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .cloud(let files):
-                    return cloud.release(files).map(ActivityEntry.cloud)
+                    return cloud.release(files).map(ActivityRecord.cloud)
                 case .startup(let item, let enabled):
                     do {
                         try startup.setEnabled(enabled, for: item)
@@ -274,22 +297,25 @@ final class Workspace {
                         return [.upgrade(update, error: nil)]
                     } catch { return [.upgrade(update, error: error.localizedDescription)] }
                 case .leftovers(let items):
-                    return leftovers.clean(items, isKnown: appIsKnown).map(ActivityEntry.tool)
+                    return leftovers.clean(items, isKnown: appIsKnown).map(ActivityRecord.tool)
                 case .uninstall(let app, let extras):
-                    return applications.uninstall(app, extras: extras, isRunning: appIsRunning).map(ActivityEntry.tool)
+                    return applications.uninstall(app, extras: extras, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .xcode(let items):
-                    return xcode.clean(items, isBusy: xcodeIsBusy).map(ActivityEntry.tool)
+                    return xcode.clean(items, isBusy: xcodeIsBusy).map(ActivityRecord.tool)
                 case .docker(let report):
                     do { return [.docker(reclaimed: try docker.prune(report), error: nil)] }
                     catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                 }
             }.value
-            finish(results)
+            await finish(results)
         }
     }
 
-    private func finish(_ results: [ActivityEntry]) {
-        receipts.insert(contentsOf: results, at: 0)
+    private func finish(_ results: [ActivityRecord]) async {
+        phase = "Saving activity"
+        count = -1
+        await loadHistory()
+        history = await history?.adding(results)
         smart = nil
         updates = nil
         cloudReport = nil

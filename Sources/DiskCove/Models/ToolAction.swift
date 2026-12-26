@@ -50,32 +50,40 @@ struct ToolRequest: Identifiable, Sendable {
     }
 }
 
-enum ActivityEntry: Sendable {
-    case file(Receipt)
-    case tool(ToolReceipt)
-    case restore(TrashRecovery, error: String?)
-    case startup(StartupItem, enabled: Bool, error: String?)
-    case cloud(CloudReceipt)
-    case privacy(PrivacyDeclaration, error: String?)
-    case upgrade(BrewUpdate, error: String?)
-    case docker(reclaimed: Int64?, error: String?)
-
-    var recovery: TrashRecovery? {
-        switch self {
-        case .file(let receipt): receipt.recovery
-        case .tool(let receipt): receipt.recovery
-        default: nil
-        }
+extension ActivityRecord {
+    static func file(_ result: Receipt) -> Self {
+        Self(.trash, title: result.file.url.lastPathComponent, detail: result.file.url.path,
+             bytes: result.file.allocated, failure: result.failure, receipt: result.recovery)
     }
 
-    var failure: String? {
-        switch self {
-        case .file(let receipt): receipt.failure
-        case .tool(let receipt): receipt.failure
-        case .cloud(let receipt): receipt.failure
-        case .docker(_, let error), .upgrade(_, let error), .startup(_, _, let error), .privacy(_, let error),
-             .restore(_, let error): error
-        }
+    static func tool(_ result: ToolReceipt) -> Self {
+        Self(.trash, title: result.item.label, detail: result.item.url.path,
+             bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
+    }
+
+    static func restore(_ receipt: TrashRecovery, error: String?) -> Self {
+        Self(.restore, title: receipt.original.lastPathComponent, failure: error, receipt: receipt)
+    }
+
+    static func startup(_ item: StartupItem, enabled: Bool, error: String?) -> Self {
+        Self(enabled ? .startupOn : .startupOff, title: item.label, detail: item.url.path, failure: error)
+    }
+
+    static func cloud(_ result: CloudReceipt) -> Self {
+        Self(.cloud, title: result.file.url.lastPathComponent, detail: result.file.url.path, failure: result.failure)
+    }
+
+    static func privacy(_ entry: PrivacyDeclaration, error: String?) -> Self {
+        Self(.privacy, title: "\(entry.app.name) · \(entry.category.rawValue) privacy reset",
+             detail: entry.app.bundleID, failure: error)
+    }
+
+    static func upgrade(_ update: BrewUpdate, error: String?) -> Self {
+        Self(.upgrade, title: "\(update.appURL.lastPathComponent)  ·  \(update.installed) → \(update.latest)", failure: error)
+    }
+
+    static func docker(reclaimed: Int64?, error: String?) -> Self {
+        Self(.docker, title: "Docker build cache", bytes: reclaimed, failure: error)
     }
 }
 

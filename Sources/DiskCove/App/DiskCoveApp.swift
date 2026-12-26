@@ -1,8 +1,24 @@
 import SwiftUI
 
 @main
+@MainActor
+enum DiskCoveMain {
+    static func main() {
+        do {
+            // Acquire ownership before SwiftUI constructs Workspace and reads saved activity.
+            guard let lock = try SingleInstance.claim() else { return }
+            withExtendedLifetime(lock) { DiskCoveApp.main() }
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "DiskCove couldn’t establish a single session."
+            alert.runModal()
+        }
+    }
+}
+
 struct DiskCoveApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.openWindow) private var openWindow
     @State private var workspace = Workspace()
     @State private var metrics = Metrics()
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
@@ -11,7 +27,10 @@ struct DiskCoveApp: App {
         WindowGroup("DiskCove", id: "main", for: String.self) { _ in
             ContentView(workspace: workspace, metrics: metrics)
                 .frame(minWidth: 930, minHeight: 650)
-                .onAppear { delegate.workspace = workspace }
+                .onAppear { [openWindow] in
+                    delegate.workspace = workspace
+                    delegate.showDashboard = { openWindow(id: "main", value: "dashboard") }
+                }
         } defaultValue: { "dashboard" }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1060, height: 734)
@@ -54,8 +73,10 @@ struct DiskCoveApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
+    var showDashboard: (() -> Void)?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace, workspace.moving else { return .terminateNow }
@@ -66,7 +87,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(showMain), name: SingleInstance.reopen, object: String(getpid())
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(checkLaunch), name: NSWorkspace.didLaunchApplicationNotification, object: nil
+        )
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+    }
+
+    @objc private func showMain(_ notification: Notification) {
+        showDashboard?()
+        NSApp.unhide(nil)
+        NSApp.activate()
+    }
+
+    // Older releases can be launched after this one and do not check the lock.
+    @objc private func checkLaunch(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              SingleInstance.isOlder(app) == true else { return }
+        _ = app.terminate()
+        showMain(notification)
     }
 }

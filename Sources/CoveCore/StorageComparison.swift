@@ -1,5 +1,4 @@
 import CryptoKit
-import Darwin
 import Foundation
 
 public struct SpaceEntry: Identifiable, Sendable {
@@ -92,8 +91,6 @@ public struct StorageComparison: Sendable {
 
     private let report: Report
     private let ignored: IgnoreList
-    private let filename = "SpaceBaseline.json"
-    private let limit = 16 * 1024 * 1024
 
     public init(report: Report, ignored: IgnoreList) {
         self.report = report
@@ -110,7 +107,9 @@ public struct StorageComparison: Sendable {
     }
 
     public func review() async throws -> Review {
-        let (stamp, saved) = try load()
+        let (stamp, data) = try baseline { try $0.read() }
+        let snapshot = data.flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+        let saved = snapshot?.valid == true ? snapshot : nil
         guard case .space(let root) = report.scope, report.skipped == 0, !ignored.contains(root),
               let identity = identity(root) else {
             return Review(message: "This scan is incomplete, ignored or no longer current. Choose a readable folder and rescan.",
@@ -152,74 +151,22 @@ public struct StorageComparison: Sendable {
         return result
     }
 
-    // Resolve the directory once. Subsequent operations only address fixed names inside that directory.
-    private func directory(create: Bool) throws -> Int32? {
-        let support = report.home.appending(path: "Library/Application Support")
-        let parent = Darwin.open(support.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
-        guard parent >= 0 else { throw Failure.storage }
-        defer { close(parent) }
-        if create, mkdirat(parent, "DiskCove", 0o700) != 0, errno != EEXIST { throw Failure.storage }
-        let fd = openat(parent, "DiskCove", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        if fd < 0 && errno == ENOENT && !create { return nil }
-        var info = stat()
-        guard fd >= 0, fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0 else {
-            if fd >= 0 { close(fd) }
-            throw Failure.storage
-        }
-        return fd
-    }
-
-    private func existing(_ fd: Int32) throws -> stat? {
-        var info = stat()
-        if fstatat(fd, filename, &info, AT_SYMLINK_NOFOLLOW) != 0 {
-            if errno == ENOENT { return nil }
-            throw Failure.storage
-        }
-        guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else { throw Failure.storage }
-        return info
-    }
-
-    private func load() throws -> (Stamp?, Snapshot?) {
-        guard let fd = try directory(create: false) else { return (nil, nil) }
-        defer { close(fd) }
-        guard let info = try existing(fd) else { return (nil, nil) }
-        let stamp = Stamp(info)
-        guard info.st_size > 0, info.st_size <= limit else { return (stamp, nil) }
-        let file = openat(fd, filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { throw Failure.storage }
-        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var opened = stat()
-        guard fstat(file, &opened) == 0, Stamp(opened) == stamp,
-              let data = try handle.read(upToCount: Int(info.st_size)), data.count == info.st_size else { throw Failure.stale }
-        let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
-        return (stamp, snapshot?.valid == true ? snapshot : nil)
+    private func baseline<T>(_ operation: (SupportFile) throws -> T) throws -> T {
+        do { return try operation(SupportFile(home: report.home, filename: "SpaceBaseline.json")) }
+        catch SupportFile.Failure.storage { throw Failure.storage }
+        catch SupportFile.Failure.stale { throw Failure.stale }
+        catch SupportFile.Failure.tooLarge { throw Failure.tooLarge }
     }
 
     public func save(_ review: Review) async throws {
         guard let current = review.current, case .space(let root) = report.scope, current.root == identity(root),
               current.date == report.date else { throw Failure.stale }
         let data = try JSONEncoder().encode(current)
-        guard data.count <= limit else { throw Failure.tooLarge }
-        guard let fd = try directory(create: true) else { throw Failure.storage }
-        defer { close(fd) }
-        let temporary = UUID().uuidString
-        let file = openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw Failure.storage }
-        defer { unlinkat(fd, temporary, 0) }
-        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-        try handle.write(contentsOf: data)
-        try handle.close()
-        try Task.checkCancellation()
-        guard try existing(fd).map(Stamp.init) == review.stamp else { throw Failure.stale }
-        let flags = review.stamp == nil ? UInt32(RENAME_EXCL) : 0
-        guard renameatx_np(fd, temporary, fd, filename, flags) == 0 else { throw Failure.storage }
+        _ = try baseline { try $0.write(data, replacing: review.stamp) }
     }
 
     public func forget(_ review: Review) async throws {
-        guard let stamp = review.stamp, let fd = try directory(create: false) else { throw Failure.stale }
-        defer { close(fd) }
-        guard try existing(fd).map(Stamp.init) == stamp else { throw Failure.stale }
-        guard unlinkat(fd, filename, 0) == 0 else { throw Failure.storage }
+        guard let stamp = review.stamp else { throw Failure.stale }
+        try baseline { try $0.forget(stamp) }
     }
 }

@@ -17,6 +17,8 @@ The script builds a release app for the current Mac, bundles its resources, sign
 
 The bundle is for local use. Public distribution requires a separate signing and notarization process. You can build from source to inspect exactly what runs.
 
+DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
+
 ## What you can do
 
 | Tool | How it works |
@@ -47,7 +49,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | Menu bar | Click the CPU percentage for the top apps by memory or CPU, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
-| Activity | Review cleanup results, restore eligible files with **Put Back**, and check permission resets, startup changes, updates and Docker prunes. The list clears when you quit. |
+| Activity | Search recent results across launches, filter failed actions or moves to Trash, and restore eligible files with **Put Back**. |
 
 Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
 
@@ -77,7 +79,15 @@ Open files in Finder to check for edits you may need. A downloaded copy can cont
 
 **Scan Trash** measures eligible items in your home Trash and your account’s Trash on supported local, writable external volumes. Search filters the visible names. Volume totals still include all measured entries. macOS permissions, ignored paths, links, other owners and cloud placeholders can limit the results. Use Finder to review inaccessible items. DiskCove never empties Trash.
 
-For individual files moved by Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, look for **Activity → Put Back** before quitting. DiskCove needs the exact location returned by macOS and access to the same file in your home Trash. It checks the original folder and the file again and refuses to overwrite another item. If a folder moved, a name is occupied or the session ended, check Trash in Finder. Restoring synced files can affect other devices.
+For individual files moved by Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, open **Activity → Moved to Trash**. Select **Put Back** and check both paths. DiskCove needs the exact location returned by macOS and access to the same file in your home Trash. It checks the original folder and file again and refuses to overwrite another item. If the file or folder changed, the name is occupied, or access is restricted, check Trash in Finder. Restoring synced files can affect other devices.
+
+### What Activity saves
+
+Starting with 0.11.0, DiskCove saves the most recent 10,000 results for up to 30 days in `~/Library/Application Support/DiskCove/Activity.json`. Entries expire on launch and when recording new activity. A larger batch shows all its results until the next operation or quit. Earlier versions kept receipts only in memory.
+
+The local, owner-only file can include action names, dates, paths, sizes, app identifiers, permission categories, update versions, outcomes and file identity metadata. Detailed errors remain in memory for the session. The history contains no file contents. **Clear History** removes the records and Put Back options after confirmation and leaves files in place.
+
+History is saved after each completed operation. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Whole-folder removals, app uninstalls, Docker prunes, cloud download removal and settings changes have no DiskCove Put Back action. Emptying Trash also removes the ability to restore those files.
 
 ## Ignore List
 
@@ -228,5 +238,7 @@ File discovery, comparison and move validation live in [CoveCore](Sources/CoveCo
 swift test -Xswiftc -warnings-as-errors
 ./script/build_and_run.sh --verify
 ```
+
+For a larger local check, run `DISKCOVE_BENCHMARK=1 swift test -c release --filter ScanPerformanceTests`. The test creates 10,000 temporary files, checks 100 duplicate pairs and excludes a partial download. It prints elapsed times for Space Explorer, Smart Scan and cancellation during enumeration and comparison. The default test uses 600 files. Timing depends on the Mac and current workload. Cancellation timings start at the scanner’s progress callback and exclude UI latency.
 
 See [artwork provenance](Resources/Artwork.md) and the [MIT license](LICENSE).
