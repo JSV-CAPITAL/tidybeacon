@@ -8,6 +8,7 @@ public struct AdvancedStorage: Sendable {
         case yarn = "Yarn cache"
         case pnpm = "pnpm metadata"
         case pip = "pip HTTP cache"
+        case go = "Go build cache"
         case installer = "Unfinished installers"
         case store = "Shared pnpm store"
         case backup = "iPhone and iPad backups"
@@ -53,12 +54,12 @@ public struct AdvancedStorage: Sendable {
         let base = home.appending(path: "Library/Caches").pathComponents
         let parts = url.pathComponents
         guard parts.starts(with: base), parts.count > base.count else { return false }
-        return ["homebrew", "yarn", "pnpm", "pip"].contains(parts[base.count].lowercased())
+        return ["homebrew", "yarn", "pnpm", "pip", "go-build"].contains(parts[base.count].lowercased())
     }
 
     private static let roots = [
         "Library/Caches/Homebrew/downloads", ".npm", "Library/Caches/Yarn", ".yarn/berry/cache",
-        "Library/Caches/pnpm", "Library/Caches/pip", "Downloads"
+        "Library/Caches/pnpm", "Library/Caches/pip", "Library/Caches/go-build", "Downloads"
     ]
 
     // The same allowlist runs at discovery and again before moving a selection.
@@ -81,6 +82,7 @@ public struct AdvancedStorage: Sendable {
         case "Library/Caches/pnpm":
             return name.wholeMatch(of: /metadata(-v[0-9]+(\.[0-9]+)*)?/) != nil ? .pnpm : nil
         case "Library/Caches/pip": return ["http", "http-v2"].contains(name) ? .pip : nil
+        case "Library/Caches/go-build": return name.wholeMatch(of: /[a-f0-9]{2}/) != nil ? .go : nil
         case "Downloads":
             return !name.hasPrefix(".") && name.lowercased().wholeMatch(of: /.+\.(dmg|pkg|xip)\.(crdownload|part|download|partial)/) != nil ? .installer : nil
         default: return nil
@@ -110,7 +112,14 @@ public struct AdvancedStorage: Sendable {
 
     private func cacheLayout(_ url: URL, kind: Kind) -> Bool {
         guard safe(url), let entries = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: []),
-              !entries.isEmpty, entries.allSatisfy({ directoryInfo($0) != nil }) else { return false }
+              !entries.isEmpty else { return false }
+        if kind == .go {
+            return entries.allSatisfy {
+                !Task.isCancelled && $0.lastPathComponent.hasPrefix(url.lastPathComponent) &&
+                $0.lastPathComponent.wholeMatch(of: /[a-f0-9]{64}-[ad]/) != nil && FileItem.capture($0) != nil
+            }
+        }
+        guard entries.allSatisfy({ directoryInfo($0) != nil }) else { return false }
         let names = Set(entries.map(\.lastPathComponent))
         switch kind {
         case .npm:

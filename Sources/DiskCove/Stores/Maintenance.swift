@@ -20,6 +20,27 @@ final class Maintenance {
         didSet { defaults.set(reminderAnchor, forKey: "reminderAnchor") }
     }
     private var retryAfter: Date?
+    var malware: Bool { didSet { defaults.set(malware, forKey: "careMalware") } }
+    private(set) var checkingMalware = false
+    private(set) var malwareProblem: String?
+    private var malwareRetry: Date?
+    private var malwareAnchor: Date { didSet { defaults.set(malwareAnchor, forKey: "malwareAnchor") } }
+    private var downloadsAnchor: Date { didSet { defaults.set(downloadsAnchor, forKey: "downloadsAnchor") } }
+    var malwareSchedule: Cadence {
+        didSet {
+            resetMalwareCheck()
+            malwareAnchor = .now
+            defaults.set(malwareSchedule.rawValue, forKey: "malwareCadence")
+        }
+    }
+    var watchDownloads: Bool {
+        didSet {
+            resetMalwareCheck()
+            downloadsAnchor = .now
+            defaults.set(watchDownloads, forKey: "malwareDownloads")
+        }
+    }
+    var nextMalware: Date? { malwareSchedule.next(after: malwareAnchor).map { max($0, malwareRetry ?? .distantPast) } }
     private var versionAnchor: Date? {
         didSet { defaults.set(versionAnchor, forKey: "versionAnchor") }
     }
@@ -63,6 +84,11 @@ final class Maintenance {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        malware = defaults.bool(forKey: "careMalware")
+        malwareAnchor = defaults.object(forKey: "malwareAnchor") as? Date ?? .now
+        downloadsAnchor = defaults.object(forKey: "downloadsAnchor") as? Date ?? .now
+        malwareSchedule = Cadence(rawValue: defaults.string(forKey: "malwareCadence") ?? "") ?? .off
+        watchDownloads = defaults.bool(forKey: "malwareDownloads")
         mail = defaults.bool(forKey: "careMail")
         updates = defaults.bool(forKey: "careUpdates")
         ignoredUpdates = Set(defaults.stringArray(forKey: "ignoredUpdates") ?? [])
@@ -77,7 +103,8 @@ final class Maintenance {
     }
 
     func options(background: Bool) -> CareOptions {
-        CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures)
+        CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures,
+                    includeMalware: !background && malware)
     }
 
     func start(workspace: Workspace, metrics: Metrics) {
@@ -90,6 +117,12 @@ final class Maintenance {
                         run(workspace: workspace, metrics: metrics)
                     } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
                         checkVersions(workspace: workspace, metrics: metrics)
+                    } else if scan == nil, Date() >= (malwareRetry ?? .distantPast) {
+                        if malwareSchedule.due(since: malwareAnchor, now: .now) {
+                            checkMalware(.quick, workspace: workspace, metrics: metrics)
+                        } else if watchDownloads {
+                            checkMalware(.downloads(since: downloadsAnchor), workspace: workspace, metrics: metrics)
+                        }
                     }
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {
@@ -175,10 +208,54 @@ final class Maintenance {
         }
     }
 
+    func resetMalwareCheck() {
+        if checkingMalware { interrupt() }
+        malwareProblem = nil
+        malwareRetry = nil
+    }
+
+    private func checkMalware(_ scope: MalwareScope, workspace: Workspace, metrics: Metrics) {
+        checkingMalware = true
+        let started = Date()
+        let ignored = workspace.ignored
+        let job = Task.detached(priority: .utility) { [engine = workspace.malware] in
+            try engine.scan(scope, ignoring: ignored)
+        }
+        scan = Task {
+            let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
+            guard !Task.isCancelled else { return }
+            checkingMalware = false
+            scan = nil
+            guard ignored == workspace.ignored else { return }
+            switch result {
+            case .success(let report):
+                malwareProblem = nil
+                malwareRetry = nil
+                if case .quick = scope { malwareAnchor = started }
+                if !report.truncated { downloadsAnchor = started }
+                if case .downloads = scope, report.checked == 0, !report.partial { return }
+                workspace.acceptMalware(report)
+                if !report.findings.isEmpty {
+                    metrics.health.notify("malware", title: "ClamAV flagged files",
+                        body: "Review Malware Scan in DiskCove. No files were moved.", since: started)
+                }
+            case .failure(let error):
+                malwareProblem = error.localizedDescription
+                malwareRetry = .now + 3600
+                metrics.health.notify("malwareUnavailable", title: "Malware scan unavailable",
+                    body: "Open Malware Scan to check the engine and signatures.", since: started)
+            }
+        }
+    }
+
     func interrupt() {
         guard scan != nil else { return }
         scan?.cancel()
         scan = nil
+        if checkingMalware {
+            checkingMalware = false
+            return
+        }
         if checkingVersions {
             checkingVersions = false
             versionRetry = .now + 3600

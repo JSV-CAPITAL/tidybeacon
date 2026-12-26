@@ -92,6 +92,11 @@ struct Activity: View {
                     if let amount { Text("· \(amount)").font(.headline).monospacedDigit() }
                 }
                 Text(detail).font(.callout).foregroundStyle(.secondary)
+                if let delta = outcome.freeSpaceChange {
+                    let change = delta == 0 ? "unchanged" : (delta > 0 ? "+" : "−") + bytes(abs(delta))
+                    Text("Mac free space · \(change) during this action, including other disk activity.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if outcome.skipped > 0 {

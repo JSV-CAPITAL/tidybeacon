@@ -71,6 +71,7 @@ struct ProgressPanel: View {
         guard workspace.busy == .overview else { return nil }
         switch workspace.phase {
         case Kind.caches.rawValue, Kind.logs.rawValue, Kind.installers.rawValue: return .cleanup
+        case "Scanning with ClamAV", "Checking scope": return .protection
         case "Reading Downloads", "Comparing file contents", "Checking Xcode build folders": return .storage
         default: return CareTool(rawValue: workspace.phase)?.category
         }
@@ -105,7 +106,7 @@ struct ProgressPanel: View {
                     if let total = workspace.moveTotal, workspace.moving && workspace.count >= 0 {
                         Text("\(workspace.count.formatted()) of \(total.formatted()) processed")
                     } else if workspace.count > 0 && !workspace.moving {
-                        Text("\(workspace.count.formatted()) checked")
+                        Text(workspace.phase == "Scanning with ClamAV" ? "\(workspace.count.formatted()) queued" : "\(workspace.count.formatted()) checked")
                     }
                 }.monospacedDigit().foregroundStyle(.secondary)
             }

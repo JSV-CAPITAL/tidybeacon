@@ -19,7 +19,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.15.0
+## Getting around in 0.16.0
 
 The first time DiskCove shows the guide, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
 
@@ -29,13 +29,13 @@ Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Do
 
 **Smart Scan** shows the current stage and elapsed time. A partial result identifies checks that were skipped. Scanning never moves files. DiskCove respects Reduce Motion for its scan animation and transitions.
 
-Check the action and selected size before confirming. **Activity** separates completed items from failures. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
+Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
 
 ## What you can do
 
 | Tool | How it works |
 | --- | --- |
-| Smart Scan · ⇧⌘R | Review 13 checks across Cleanup, Protection, Performance, Applications and Storage. Use Smart Cleanup to review eligible items together. |
+| Smart Scan · ⇧⌘R | Review 14 checks across Cleanup, Protection, Performance, Applications and Storage. Use Smart Cleanup to review eligible items together. |
 | Assistant | Review recommendations and schedule local checks and maintenance reminders. |
 | Advanced Cleanup | Inspect package caches and incomplete installers. Review protected device backups, shared package stores, simulators and Xcode data separately. |
 | Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
@@ -48,8 +48,9 @@ Check the action and selected size before confirming. **Activity** separates com
 | Cloud Cleanup | Compare four cloud providers, review likely local copies and release eligible iCloud downloads. |
 | Browser Privacy | Measure storage by browser, review profile caches, manage site data and inspect recent items. |
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
-| AI Storage | Review local Hugging Face and LM Studio models by size. See how much space Ollama uses. |
+| AI Storage | Compare local models and review old assistant caches. Shared Ollama data, logs and temporary folders stay protected. |
 | Trash Review | Measure your Trash by volume, search names and reveal individual items in Finder. |
+| Malware Scan | Check local files with optional ClamAV. Review flagged downloads and restore quarantined items. |
 | App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
@@ -58,8 +59,9 @@ Check the action and selected size before confirming. **Activity** separates com
 | Leftovers | Find old files from removed apps. Optionally watch for apps moved to Trash while DiskCove is running. |
 | Developer → Xcode | Choose old build outputs, logs, indexes and module caches to move to Trash. |
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
-| System Monitor | See a rolling minute of processor and memory estimates, thermal state, time awake, and battery information when available. |
-| System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
+| Developer → Environments | Measure local virtual disks, test runs, worktrees or build folders in one project. This view is read-only. |
+| System Monitor | Compare 1, 5 or 10 minutes of CPU, memory and swap history. Check thermal state, time awake and battery information. |
+| System Monitor → Running Apps | Search apps and background processes by name or PID. Review grouped CPU and memory usage, check app responsiveness or request a normal quit. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | System Monitor → Storage | Chart available space and opt into measuring selected folders. Click the menu bar storage meter to open this view. |
@@ -150,6 +152,21 @@ Each selection covers a whole model folder, including its revisions and weight v
 
 Stop downloads, local servers and training, quit LM Studio and rescan. [Imported models](https://lmstudio.ai/docs/app/advanced/import-model) can look like downloads. Keep a backup of any unique weights. Review paths before confirming. DiskCove rechecks the folder, checks for visible open files and skips busy or changed models. A process can still start after these checks. Use Finder’s **Put Back** before emptying Trash if you need to restore a model.
 
+**Compare Models** compares the model family and lengths of weight files. Possible copies may have different contents. DiskCove never preselects a model based on this comparison. Only recognized Ollama manifests with matching local weight sizes are included. Multiple tags can share one blob.
+
+**AI Assistants** recognizes generated caches for Codex, Claude, Cursor and Gemini. Close the app first. Only known layouts unchanged for 30 days qualify for Trash. Logs and temporary folders can contain conversation history and are for inspection only.
+
+## Malware Scan
+
+1. Install [ClamAV for macOS](https://docs.clamav.net/manual/Installing.html) or run `brew install clamav`. Reopen DiskCove. It checks the standard ClamAV and Homebrew locations.
+2. Open **Protection → Malware Scan → Update Signatures**. This contacts ClamAV’s database service and stores definitions in `~/Library/Application Support/DiskCove/Definitions`. Refresh manually before the daily database becomes seven days old. Missing, unreadable or stale definitions prevent a scan. Files stay on this Mac.
+3. Choose **Quick Scan** for Downloads and your LaunchAgents, **Full Home Scan** for visible files in your home folder plus LaunchAgents, or **Choose File or Folder** for a selection within your home folder. The separate **Scan Options** toggle adds Quick Scan to manual Smart Scan.
+4. Optional daily, weekly or 30-day Quick Scans and checks for new files directly in Downloads run while DiskCove is open and idle. New downloads are checked about once a minute. Enable notifications in **System Monitor → Health** for alerts.
+
+A scan can miss threats. DiskCove does not continuously intercept opened files or scan the whole system. Only eligible files you own on the local home volume are checked. Exclusions include ignored and hidden paths, other Library data, recognized cloud folders, common credential files, links, placeholders, unfinished downloads and files over 100 MiB. Scans stop at 100,000 files, 250,000 entries, 16 MB of paths or one hour of engine time. Encrypted and over-limit archive alerts count as skipped. Review the coverage and date of each result.
+
+**Quarantine** requires confirmation for each unchanged, eligible file directly inside Downloads. Other findings are review-only. DiskCove moves the file to a private folder in its Application Support directory, removes execute permissions and keeps a local receipt with the original name, signature and file identity. **Restore** checks the file and original folder identity and never overwrites a name. Restored files stay owner-only and may still be dangerous. Check any interrupted move before retrying. Ordinary findings stay in memory for this session.
+
 ## App Integrity
 
 Choose **Check Signatures** to run an offline macOS signature check on third-party apps directly in `/Applications` and `~/Applications`. Large apps may take time. Cancellation takes effect between app checks. **Needs review** includes unsigned apps, ad hoc builds, unverified signers, invalid signatures and checks macOS couldn’t finish. Expand a result to see the reason and path.
@@ -200,21 +217,21 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 **Background scan** and **Checkup reminder** start off. Set each independently to daily, weekly or every 30 days. DiskCove checks for due work about once a minute while running, including with the window closed. Quitting stops checks. After sleep or relaunch, overdue work waits for the next available check. Cancelling a due scan or an error delays automatic retry by an hour. **Scan in Background** checks now without enabling a schedule. Completed scans reset the scan interval. A manual checkup, opening the background result or dismissing a reminder resets the reminder interval.
 
-Background scans skip Mail and online updates even when enabled for manual scans. They never move files, quit apps or change settings. macOS may request folder access. Background results wait in Assistant without overwriting a manual selection. Foreground checks take priority. Open **System Monitor → Health** to opt into notifications.
+Background Smart Scans skip Mail, ClamAV and online updates even when enabled for manual scans. Malware Scan has its own schedule. They never move files, quit apps or change settings. macOS may request folder access. Background results wait in Assistant without overwriting a manual selection. Foreground checks take priority. Open **System Monitor → Health** to opt into notifications.
 
-**System Monitor → Storage** shows 7, 30 or 90 days of free space on the home volume. DiskCove records hourly totals by default and detects a configurable drop from the highest reading in the last 24 hours. The default is 10 GB. Folder tracking starts off. **Choose Folders** supports Downloads, Movies, Xcode DerivedData and Docker Desktop VM data. Selected folders are measured every six hours, after background scans and on eligible rapid drops. **Measure Now** refreshes the comparison. Protected, ignored, replaced or incomplete folders may lack a comparable reading. Deltas are estimates.
+**System Monitor → Storage** shows 7, 30 or 90 days of free space on the home volume. DiskCove records hourly totals by default and detects a configurable drop from the highest reading in the last 24 hours. The default is 10 GB. Folder tracking starts off. **Choose Folders** supports Downloads, Movies, Xcode DerivedData, Docker Desktop, Lima, Colima, Codex worktrees and runs, local model stores and selected app caches. The largest measured increases appear first. Selected folders are measured every six hours, after background scans and on eligible rapid drops. **Measure Now** refreshes the comparison. Protected, ignored, replaced or incomplete folders may lack a comparable reading. Deltas are estimates.
 
 Local history in `~/Library/Application Support/DiskCove/StorageTrends.json` contains timestamps, capacities and optional folder identifiers, identity metadata and allocated totals. No individual filenames or contents are saved there. Turn off **Record history** to pause. **Clear History** removes these readings, forgets folder choices and pauses recording. Activity history is separate.
 
 ## Advanced Cleanup
 
-Start **Scan Advanced Storage** manually. DiskCove checks known user locations for Homebrew downloads, npm, Yarn, pnpm metadata, pip HTTP caches and unfinished DMG, PKG and XIP downloads. Only recognized data unchanged for at least 30 days is offered. Files may need downloading again. Close package managers, stop builds and finish downloads first. DiskCove rechecks ownership, age, open files, the Ignore List and selected contents before moving anything to Trash. Restore hidden caches through Finder.
+Start **Scan Advanced Storage** manually. DiskCove checks known user locations for Homebrew downloads, npm, Yarn, pnpm metadata, pip HTTP caches, Go build caches and unfinished DMG, PKG and XIP downloads. Only recognized data unchanged for at least 30 days is offered. Files may need downloading again. Close package managers, stop builds and finish downloads first. DiskCove rechecks ownership, age, open files, the Ignore List and selected contents before moving anything to Trash. Restore hidden caches through Finder.
 
 **Protected** lists local iPhone and iPad backups, Xcode archives, device support, shared pnpm stores, unavailable simulators and older simulator runtimes when detected. These can contain the only copy of important data or be shared across projects. They cannot be selected for cleanup. Use Finder’s Manage Backups or Xcode’s Organizer, Devices and Simulators or Settings as indicated. Simulator inventory depends on the selected Xcode installation.
 
 ## Smart Scan and file review
 
-**Protection** reviews offline app signatures and enabled user agents with configuration concerns. It cannot rule out malware. **Performance** highlights other enabled user helpers and visible apps using at least 1 GiB of resident memory or 80% of a single core during the sample. A high reading can reflect useful work. **Applications** covers apps last used at least 90 days ago, possible leftovers and optional catalog updates. **Cleanup** and **Storage** cover files, browser caches and developer build output. Mail and online updates are off by default. Enable them under **Scan Options** before a manual scan. Off, unavailable and partial checks are identified separately.
+**Protection** reviews offline app signatures, optional ClamAV findings and enabled user agents with configuration concerns. **Performance** highlights other enabled user helpers and visible apps using at least 1 GiB of resident memory or 80% of a single core during the sample. A high reading can reflect useful work. **Applications** covers apps last used at least 90 days ago, possible leftovers and optional catalog updates. **Cleanup** and **Storage** cover files, browser caches and developer build output. Mail and online updates are off by default. Enable them under **Scan Options** before a manual scan. Off, unavailable and partial checks are identified separately.
 
 **Smart Cleanup** starts with nothing selected. **Select Recommended** adds eligible app caches and logs at least 30 days old and extra exact copies in Downloads. It keeps the copy with the earliest modification date and excludes duplicate groups containing recognized installers. Browser caches, installer files, generated Xcode data and optional Mail downloads require a separate choice in that same review. Expand each section to select or exclude individual items. Check the paths and any retained copies under **Review Selection**, then choose **Clean Selected**.
 
@@ -244,9 +261,11 @@ File checks and the macOS Trash call are separate operations. Avoid changing or 
 
 ### Running Apps
 
-Open the menu bar panel to see the three highest readings by **Memory** or **CPU**. Samples update about every two seconds while the panel is visible. CPU needs two samples. Hover over the rows to pause the ranking, click another app to switch to it or choose **Running Apps** for the full list.
+Open the menu bar panel to see the three highest readings by **Memory** or **CPU**. Process samples update about every four seconds while DiskCove is running. CPU needs two samples. Hover over the rows to pause the ranking, click another app to switch to it or choose **Running Apps** for the full list.
 
-Running Apps samples regular GUI apps every three seconds while the view is open. Each row covers the main process only. A CPU reading of 100% means one full core. Resident memory can include shared pages. Helpers, background services and the differences between memory measures explain why these rows need not add up to system totals.
+DiskCove groups helpers when the parent chain and executable location both match an app. Other readable processes for your account appear under **Background**. A CPU reading of 100% means one full core. Shared memory can appear in more than one process. A minute at or above 80% of a core can trigger an app recommendation. Short-lived or inaccessible processes may have incomplete readings.
+
+**Check response** uses existing Accessibility permission and requests only the app role. Two timeouts suggest an app may be unresponsive. Unsupported checks and missing permission are shown separately. DiskCove never force-quits an app.
 
 Save your work before requesting a quit. DiskCove checks the process identity again after confirmation and sends an ordinary quit request to eligible third-party apps directly in Applications. Apps can decline. macOS handles login and background item changes in System Settings.
 
@@ -269,6 +288,10 @@ Enable **Watch for apps moved to Trash** to check for removals about every 20 se
 ### Xcode
 
 Quit Xcode and finish builds first. Under `~/Library/Developer/Xcode/DerivedData`, DiskCove checks project folders for `Build/Products`, `Build/Intermediates.noindex`, `Index.noindex` and `Logs`, plus the shared `ModuleCache.noindex`. The newest modification in each offered tree must be at least seven days old. Cleanup skips changed folders and stops moving items while Xcode or a recognized build process is detected. Custom build locations, source checkouts, archives and simulators are outside this scan. Subsequent builds can take longer.
+
+### Developer environments
+
+**Developer → Environments** measures allocated disk space for Docker Desktop, Colima and Lima disks, Codex test runs and worktrees. Choose a project to inspect top-level build products, dependencies, virtual environments and test results. A missing owner process does not mean work is safe to delete. This inventory never starts a VM, prunes a disk or removes a worktree.
 
 ### Docker Desktop
 

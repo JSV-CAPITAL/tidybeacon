@@ -1,4 +1,5 @@
 import SwiftUI
+import CoveCore
 
 @main
 @MainActor
@@ -89,9 +90,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var showDashboard: (() -> Void)?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let workspace, workspace.moving else { return .terminateNow }
-        workspace.error = "An operation is still running. Quit again once Activity shows the result."
-        return .terminateCancel
+        guard let workspace else { return .terminateNow }
+        if workspace.moving {
+            workspace.error = "An operation is still running. Quit again once it finishes."
+            return .terminateCancel
+        }
+        workspace.cancel()
+        workspace.maintenance.interrupt()
+        // Allow the scanner to reap its child and remove its private file list before quitting.
+        guard MalwareScanner.running else { return .terminateNow }
+        Task {
+            while MalwareScanner.running { try? await Task.sleep(for: .milliseconds(50)) }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

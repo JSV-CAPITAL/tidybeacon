@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import CoveCore
@@ -60,6 +61,8 @@ final class StorageTrendTests: XCTestCase {
         let second = try XCTUnwrap(folder.measure(home: home, ignoring: .init()))
         XCTAssertTrue(history.record(nil, watching: [folder], measured: [second], now: .now))
         XCTAssertEqual(history.measurements.count, 2)
+        XCTAssertEqual(history.changes(since: first.date, until: second.date)[folder], second.bytes - first.bytes)
+        XCTAssertNil(history.changes(since: second.date, until: second.date)[folder])
         XCTAssertEqual(second.bytes - first.bytes, try XCTUnwrap(FileItem.capture(next)).allocated)
         let old = home.appending(path: "Previous")
         try fm.moveItem(at: downloads, to: old)
@@ -70,8 +73,27 @@ final class StorageTrendTests: XCTestCase {
         let replacement = try XCTUnwrap(folder.measure(home: home, ignoring: .init()))
         XCTAssertTrue(history.record(nil, watching: [folder], measured: [replacement], now: .now))
         XCTAssertEqual(history.measurements.map(\.bytes), [0])
+        XCTAssertTrue(history.changes(since: first.date, until: .now).isEmpty)
         XCTAssertTrue(history.record(nil, watching: [], measured: [], now: .now))
         XCTAssertTrue(history.measurements.isEmpty)
+    }
+
+    func testOptedInEnvironmentsSkipPipesAndAllowGitMarkersWithoutFollowingLinks() throws {
+        let home = try setupHome()
+        for folder in [TrackedFolder.lima, .colima, .docker, .worktrees, .runs, .gemini] {
+            let root = folder.location(in: home)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let file = root.appending(path: folder == .gemini ? "Cache.db" : "sample")
+            try Data(repeating: 7, count: 8192).write(to: file)
+            if folder != .gemini {
+                XCTAssertEqual(mkfifo(root.appending(path: "pipe").path, 0o600), 0)
+                try fm.createDirectory(at: root.appending(path: ".git"), withIntermediateDirectories: false)
+                try fm.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: home)
+            }
+            let sample = try XCTUnwrap(folder.measure(home: home, ignoring: .init()))
+            XCTAssertEqual(sample.bytes, try XCTUnwrap(FileItem.capture(file)).allocated)
+            XCTAssertNil(try folder.measure(home: home, ignoring: IgnoreList(paths: [file.path])))
+        }
     }
 
     func testStorageHistoryPersistsNoNamesAndRejectsStaleOrCorruptArchives() async throws {

@@ -64,9 +64,10 @@ extension CareCheck {
                         "Other enabled user agents. Some may be idle or required by your apps.")
     }
 
-    static func running(_ apps: [CareApp], skipped: Int) -> Self {
+    static func running(_ apps: [CareApp], skipped: Int, incomplete: Bool) -> Self {
         findings(.running, count: apps.count, skipped: skipped,
-                 "Visible apps using at least 1 GiB of memory or 80% of one CPU core in a one-second sample.")
+                 warning: incomplete ? "Some processes couldn’t be measured." : nil,
+                 "Visible apps and matched helpers using at least 1 GiB of memory or 80% of one core in a one-second sample.")
     }
 
     public static func updates(_ report: UpdateCheck?, enabled: Bool) -> Self {

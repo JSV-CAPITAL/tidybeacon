@@ -5,7 +5,9 @@ import Network
 import CoveCore
 
 struct MacSample: Sendable {
+    let date = Date()
     let cpu: Double?
+    let swapUsed: Int64?
     let memoryUsed: Int64?
     let memoryTotal: Int64
     let uptime: TimeInterval
@@ -19,6 +21,7 @@ struct MacSample: Sendable {
 
 final class MacVitals {
     private var previous: host_cpu_load_info?
+    private var lastSample: Date?
     private let chip: String
     private let path = NWPathMonitor()
     private var network = NetworkUsage()
@@ -41,12 +44,22 @@ final class MacVitals {
         defer { mach_port_deallocate(mach_task_self_, host) }
         let info = ProcessInfo.processInfo
         let power = powerSource()
+        if let lastSample, !(0...10).contains(Date.now.timeIntervalSince(lastSample)) { previous = nil }
+        lastSample = .now
         network.sample(path.currentPath)
         return MacSample(
-            cpu: cpuUsage(host), memoryUsed: memoryUsage(host), memoryTotal: Int64(info.physicalMemory),
+            cpu: cpuUsage(host), swapUsed: swapUsage(), memoryUsed: memoryUsage(host), memoryTotal: Int64(info.physicalMemory),
             uptime: info.systemUptime, thermal: info.thermalState, battery: power.battery,
             onAC: power.onAC, chip: chip, cores: info.processorCount, network: network
         )
+    }
+
+    private func swapUsage() -> Int64? {
+        var info = xsw_usage()
+        var size = MemoryLayout.size(ofValue: info)
+        guard sysctlbyname("vm.swapusage", &info, &size, nil, 0) == 0,
+              size == MemoryLayout.size(ofValue: info), info.xsu_used <= info.xsu_total else { return nil }
+        return Int64(exactly: info.xsu_used)
     }
 
     private func cpuUsage(_ host: host_t) -> Double? {

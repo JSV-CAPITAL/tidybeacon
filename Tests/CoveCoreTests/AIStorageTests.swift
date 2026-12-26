@@ -97,4 +97,75 @@ final class AIStorageTests: XCTestCase {
         try write(model.deletingLastPathComponent(), ".git")
         XCTAssertTrue(try storage.scan { _ in false }.items.isEmpty)
     }
+
+    func testModelComparisonsMatchWeightSizesAndNeverTreatSharedOllamaTagsAsCopies() throws {
+        let root = try fixture()
+        let storage = AIStorage(home: root)
+        let model = try cache(root)
+        let other = try write(root, ".lmstudio/models/bartowski/Example-GGUF/test.gguf", "GGUF1234")
+        let weight = try write(root, studio + "/file.gguf", "GGUFabcd")
+        try write(root, ".lmstudio/models/TheBloke/Example-GGUF/test.gguf", "GGUFdifferent")
+        try write(root, ".lmstudio/models/TheBloke/Different-GGUF/test.gguf", "GGUF1234")
+        let manifests = ".ollama/models/manifests/registry.ollama.ai/library/sample/"
+        let manifest = #"{"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"sha256:\#(blobID)","size":4}]}"#
+        try write(root, ".ollama/models/blobs/sha256-" + blobID)
+        try write(root, manifests + "latest", manifest)
+        try write(root, manifests + "v1", manifest)
+        try write(root, manifests + "broken", manifest.replacingOccurrences(of: blobID, with: "../../other"))
+        try write(root, manifests + "partial", manifest.replacingOccurrences(of: ":4", with: ":5"))
+        let report = try storage.scan { _ in false }
+        XCTAssertEqual(report.possibleCopies, [weight.deletingLastPathComponent(), other.deletingLastPathComponent()])
+        XCTAssertEqual(report.comparisons.filter(\.shared).count, 2)
+        XCTAssertEqual(report.comparisons.first { $0.url == model }?.weightBytes, 4)
+        XCTAssertEqual(report.comparisons.count, report.items.count + 2)
+        XCTAssertFalse(report.items.contains { $0.url.path.contains("/.ollama/") })
+    }
+
+    func testOnlyIdleStaleGeneratedAssistantCachesCanMove() throws {
+        let root = try fixture()
+        let storage = AIStorage(home: root, now: { Date().addingTimeInterval(31 * 86_400) })
+        let web = "Library/Application Support/Cursor/Code Cache/js"
+        let index = try write(root, web + "/index")
+        try write(root, web + "/0123456789abcdef_0")
+        let network = try write(root, "Library/Caches/com.google.GeminiMacOS/Cache.db")
+        try write(root, "Library/Caches/com.google.GeminiMacOS/fsCachedData/" + UUID().uuidString)
+        try write(root, "Library/Application Support/Claude/GPUCache/index")
+        try write(root, "Library/Application Support/Claude/GPUCache/credentials.json")
+        let log = try write(root, "Library/Logs/Codex/session.log")
+        try write(root, ".gemini/tmp/sample/chats/session.json")
+        try write(root, ".codex/evidence/keep")
+        try write(root, ".codex/sessions/chat")
+        try write(root, ".claude/projects/repository/chat")
+        try write(root, "Library/Application Support/Cursor/User/workspaceStorage/session")
+        XCTAssertTrue(try AIStorage(home: root).assistantFiles { _ in false }.items.isEmpty)
+        XCTAssertTrue(try storage.assistantFiles { _ in true }.items.isEmpty)
+        let ignored = IgnoreList(paths: [index.path, network.path])
+        XCTAssertTrue(try storage.assistantFiles(ignoring: ignored) { _ in false }.items.isEmpty)
+        let scanner = CoveCore.Scanner(home: root)
+        XCTAssertFalse(scanner.permitsMove(from: network.deletingLastPathComponent(), scope: .cleanup))
+        XCTAssertFalse(scanner.permitsMove(from: log.deletingLastPathComponent(), scope: .cleanup))
+        let report = try storage.assistantFiles { _ in false }
+        XCTAssertEqual(Set(report.items.map(\.url)), [index.deletingLastPathComponent(), network.deletingLastPathComponent()])
+        XCTAssertEqual(Set(report.protected.map { $0.url.lastPathComponent }), ["Codex", "tmp", "GPUCache"])
+        let refuse: (URL) -> Void = { _ in XCTFail("Protected data must never move") }
+        XCTAssertEqual(storage.clean(report.protected, isRunning: { _ in false }, move: refuse).compactMap(\.failure).count, 3)
+        XCTAssertEqual(storage.clean(report.items, isRunning: { _ in true }, move: refuse).compactMap(\.failure).count, 2)
+        let selected = try XCTUnwrap(report.items.first { $0.url == index.deletingLastPathComponent() })
+        let handle = try FileHandle(forReadingFrom: index)
+        defer { try? handle.close() }
+        XCTAssertNotNil(storage.clean([selected], isRunning: { _ in false }, move: refuse).first?.failure)
+        try handle.close()
+        try write(root, web + "/fedcba9876543210_1")
+        XCTAssertNotNil(storage.clean([selected], isRunning: { _ in false }, move: refuse).first?.failure)
+        let link = index.deletingLastPathComponent().appending(path: "1000000000000000_0")
+        try fm.createSymbolicLink(at: link, withDestinationURL: log)
+        let clean = try storage.assistantFiles { _ in false }.items
+        XCTAssertEqual(clean.map(\.url), [network.deletingLastPathComponent()])
+        let destination = root.appending(path: "simulated-bin")
+        let result = storage.clean(clean, isRunning: { _ in false }) { try fm.moveItem(at: $0, to: destination) }
+        XCTAssertNil(try XCTUnwrap(result.first).failure)
+        XCTAssertTrue(fm.fileExists(atPath: log.path))
+        XCTAssertTrue(fm.fileExists(atPath: index.path))
+        XCTAssertTrue(fm.fileExists(atPath: destination.appending(path: "Cache.db").path))
+    }
 }

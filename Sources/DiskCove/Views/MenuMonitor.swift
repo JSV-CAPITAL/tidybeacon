@@ -36,6 +36,10 @@ struct MenuMonitor: View {
             if let s = metrics.latest {
                 meter("CPU load", s.cpuText, s.cpu, .ocean)
                 meter("Memory in use", s.memoryText, s.memory, .purple)
+                Button { open(.system) } label: {
+                    reading("Swap · pressure", "\(s.swapText) · \(metrics.health.pressureText)")
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(workspace.locked).help("View memory and swap history")
                 if let disk = metrics.disk {
                     Button { open(.storage) } label: {
                         meter("Storage", "\(bytes(disk.available)) free",
@@ -66,7 +70,19 @@ struct MenuMonitor: View {
             Button { open(.health) } label: { HealthBadge(health: metrics.health) }
                 .buttonStyle(.plain).disabled(workspace.locked).help("View health monitoring")
             Divider()
-            TopApps(locked: workspace.locked) { open(.apps) }
+            if !workspace.detections.isEmpty {
+                Button { open(nil) } label: {
+                    Label("Review \(workspace.detections.count) flagged by ClamAV", systemImage: "exclamationmark.shield")
+                        .foregroundStyle(.orange)
+                }.buttonStyle(.plain).disabled(workspace.locked)
+            }
+            if let advice = metrics.health.processAdvice {
+                Button { open(.apps) } label: {
+                    Label(advice, systemImage: "cpu").font(.callout).foregroundStyle(.orange)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }.buttonStyle(.plain).disabled(workspace.locked).help("Review sustained CPU usage")
+            }
+            TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()
             HStack {
                 Button("Open Monitor") { open(.system) }.buttonStyle(.borderedProminent)
@@ -78,8 +94,10 @@ struct MenuMonitor: View {
         .onAppear { metrics.start(); metrics.refresh() }
     }
 
-    private func open(_ tab: MonitorTab) {
-        if !workspace.locked { workspace.monitorTab = tab; workspace.page = .monitor }
+    private func open(_ tab: MonitorTab?) {
+        guard !workspace.locked else { return }
+        if let tab { workspace.monitorTab = tab; workspace.page = .monitor }
+        else { workspace.page = .malware }
         dismiss()
         openWindow(id: "main", value: "dashboard")
         NSApp.activate()
@@ -107,18 +125,17 @@ struct MenuMonitor: View {
 }
 
 private struct TopApps: View {
+    let health: HealthMonitor
     let locked: Bool
     let showAll: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var metric = AppUsage.Metric.memory
-    @State private var rows: [RunningApp]?
-    @State private var hovering = false
+    @State private var paused: [ProcessLoad]?
     @State private var switchFailed = false
-    @State private var anchor = NSView()
-
-    private var leaders: [RunningApp] {
-        let measured = (rows ?? []).filter { metric.value(for: $0.sample, cpu: $0.cpu) != nil }
-        return Array(RunningApp.ranked(measured, by: metric).prefix(3))
+    private var rows: [ProcessLoad]? { paused ?? health.processes?.apps }
+    private var leaders: [ProcessLoad] {
+        let measured = (rows ?? []).filter { $0.reading(metric) != nil }
+        return Array(ProcessLoad.ranked(measured, by: metric).prefix(3))
     }
 
     var body: some View {
@@ -135,7 +152,7 @@ private struct TopApps: View {
                 if rows == nil {
                     ProgressView("Sampling apps…").controlSize(.small)
                 } else if apps.isEmpty {
-                    Text(metric == .cpu && rows?.contains(where: { $0.sample != nil }) == true
+                    Text(metric == .cpu && rows?.isEmpty == false
                          ? "Waiting for CPU samples…" : "No app readings available")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -144,10 +161,10 @@ private struct TopApps: View {
             }
             .frame(maxWidth: .infinity, minHeight: 84)
             .contentShape(Rectangle())
-            .onHover { hovering = $0 }
+            .onHover { paused = $0 && !apps.isEmpty ? health.processes?.apps : nil }
             HStack {
-                let hint = metric == .cpu ? "100% = one core" : "Main processes only"
-                Text(hovering && !apps.isEmpty ? "Paused while hovering" : hint)
+                let hint = metric == .cpu ? "100% = one core" : "Includes matched helpers"
+                Text(paused != nil ? "Paused while hovering" : hint)
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Running Apps", action: showAll).buttonStyle(.link).disabled(locked)
@@ -156,25 +173,12 @@ private struct TopApps: View {
                 Text("Couldn’t switch apps. Try again in Running Apps.").font(.caption).foregroundStyle(.orange)
             }
         }
-        .background(MenuAnchor(view: anchor))
-        .task {
-            while !Task.isCancelled {
-                if anchor.window?.isVisible == true {
-                    if !hovering || leaders.isEmpty { rows = RunningApp.snapshot(previous: rows ?? []) }
-                } else if rows != nil {
-                    rows = nil
-                    hovering = false
-                    switchFailed = false
-                }
-                try? await Task.sleep(for: .seconds(rows == nil ? 1 : 2))
-            }
-        }
-        .onDisappear { rows = nil; hovering = false; switchFailed = false }
+        .onDisappear { paused = nil; switchFailed = false }
     }
 
-    private func row(_ app: RunningApp) -> some View {
-        let value = app.reading(metric)
-        let selfApp = app.id == NSRunningApplication.current
+    private func row(_ app: ProcessLoad) -> some View {
+        let value = app.formatted(metric)
+        let selfApp = app.id == getpid()
         return Button {
             guard let current = app.current, current.activate(options: []) else {
                 switchFailed = true
@@ -184,7 +188,7 @@ private struct TopApps: View {
             dismiss()
         } label: {
             HStack(spacing: 8) {
-                if let icon = app.id.icon {
+                if let icon = app.current?.icon {
                     Image(nsImage: icon).resizable().frame(width: 20, height: 20)
                 }
                 Text(app.name).lineLimit(1).truncationMode(.middle)
@@ -197,11 +201,4 @@ private struct TopApps: View {
         .accessibilityHint("Switch to this app")
         .help(selfApp ? app.name : "Switch to \(app.name)")
     }
-}
-
-// The menu panel can retain its SwiftUI content while hidden.
-private struct MenuAnchor: NSViewRepresentable {
-    let view: NSView
-    func makeNSView(context: Context) -> NSView { view }
-    func updateNSView(_ nsView: NSView, context: Context) {}
 }

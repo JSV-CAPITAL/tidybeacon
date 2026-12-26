@@ -5,8 +5,10 @@ public struct CleanupOutcome {
     public let failed: Int
     public let skipped: Int
     public let amount: Int64?
+    public let freeSpaceChange: Int64?
 
-    public init?(_ records: [ActivityRecord], skipped: Int = 0) {
+    public init?(_ records: [ActivityRecord], skipped: Int = 0,
+                 before: StorageTrend.Point? = nil, after: StorageTrend.Point? = nil) {
         guard skipped >= 0, let kind = records.first?.kind ?? (skipped > 0 ? .trash : nil),
               [.trash, .restore, .cloud, .docker, .upgrade].contains(kind),
               records.allSatisfy({ $0.kind == kind }) else { return nil }
@@ -18,6 +20,11 @@ public struct CleanupOutcome {
         completed = sizes.count
         failed = records.count - completed - omitted
         amount = Self.total(sizes)
+        if kind != .upgrade, let before, let after, before.total == after.total, after.date >= before.date {
+            freeSpaceChange = after.free - before.free
+        } else {
+            freeSpaceChange = nil
+        }
     }
 
     public static func total(_ sizes: some Sequence<Int64?>) -> Int64? {

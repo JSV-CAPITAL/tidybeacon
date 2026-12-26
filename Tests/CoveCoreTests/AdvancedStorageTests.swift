@@ -159,4 +159,73 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertTrue(results.compactMap(\.failure).isEmpty)
         XCTAssertEqual(results.compactMap(\.recovery?.original), [installer])
     }
+
+    func testGoBuildCachesRequireGeneratedEntriesWithMatchingShardAndAge() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let prefix = "Library/Caches/go-build/"
+        let valid = try write(home, prefix + "aa/" + String(repeating: "a", count: 64) + "-d")
+        try write(home, prefix + "bb/" + String(repeating: "b", count: 64) + "-a")
+        try write(home, prefix + "bb/source.go")
+        try write(home, prefix + "cc/" + String(repeating: "d", count: 64) + "-d")
+        XCTAssertTrue(try AdvancedStorage(home: home).scan().entries.isEmpty)
+        let entries = try store.scan().entries
+        XCTAssertEqual(entries.map(\.kind), [.go])
+        let selection = try XCTUnwrap(entries.first?.selection)
+        XCTAssertEqual(selection.url, valid.deletingLastPathComponent())
+        XCTAssertFalse(CoveCore.Scanner(home: home).permitsMove(from: selection.url, scope: .cleanup))
+        try write(home, prefix + "aa/private")
+        let result = store.clean([selection], ignoring: .init()) { _, _ in XCTFail("Mixed cache"); return nil }
+        XCTAssertNotNil(result.first?.failure)
+    }
+
+    func testVirtualDisksRunsAndWorktreesAreMeasuredWithoutOfferingCleanup() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let docker = try write(home, "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+        let lima = try write(home, ".lima/_disks/project/datadisk")
+        let colima = try write(home, ".colima/_lima/default/diffdisk")
+        let worktree = try write(home, ".codex/worktrees/demo/project/.git")
+        let marker = try write(home, ".codex/runs/test/.harness-run.json")
+        let data = try JSONSerialization.data(withJSONObject: [
+            "owner": "codex-harness", "schema": "harness-run-v1", "runId": "test",
+            "host": ProcessInfo.processInfo.hostName, "pid": ProcessInfo.processInfo.processIdentifier
+        ])
+        try data.write(to: marker)
+        try write(home, ".codex/runs/test/output/file")
+        try write(home, ".codex/runs/other/unmarked")
+        try write(home, ".codex/evidence/keep")
+        let linked = colima.deletingLastPathComponent().appending(path: "basedisk")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: docker)
+        let report = try store.environments()
+        XCTAssertEqual(report.items.count, 6)
+        XCTAssertTrue(Set(report.items.map(\.url)).isSuperset(of: [docker, lima, colima]))
+        XCTAssertEqual(report.items.first { $0.url.lastPathComponent == "test" }?.detail, "Owner PID in use")
+        XCTAssertEqual(report.items.first { $0.url.lastPathComponent == "other" }?.detail, "Run status unknown")
+        XCTAssertEqual(report.items.first { $0.url == lima }?.bytes, FileItem.capture(lima)?.allocated)
+        let ignored = IgnoreList(paths: [docker.path, worktree.path, marker.path])
+        let remaining = try store.environments(ignoring: ignored)
+        XCTAssertEqual(Set(remaining.items.map { $0.url.lastPathComponent }), ["diffdisk", "datadisk", "other"])
+        let forged = try XCTUnwrap(ToolItem.capture(lima, label: "Disk"))
+        let result = store.clean([forged], ignoring: .init()) { _, _ in XCTFail("Virtual disk"); return nil }
+        XCTAssertNotNil(result.first?.failure)
+    }
+
+    func testManualProjectMeasurementExcludesSourceAndRejectsLinks() throws {
+        let home = try fixture()
+        let project = home.appending(path: "code", directoryHint: .isDirectory)
+        try write(project, ".git/HEAD")
+        try write(project, "source.swift")
+        try write(project, ".build/output")
+        try write(project, "node_modules/package/index.js")
+        try write(project, ".worktrees/app/.git")
+        try fm.createSymbolicLink(at: project.appending(path: "dist"), withDestinationURL: home)
+        let store = storage(home)
+        let report = try store.environments(project: project)
+        XCTAssertEqual(Set(report.items.map(\.name)), [".build", "node_modules", ".worktrees"])
+        XCTAssertEqual(report.skipped, 1)
+        XCTAssertThrowsError(try store.environments(project: home))
+        XCTAssertThrowsError(try store.environments(project: project.appending(path: ".git")))
+        XCTAssertNotNil(try AdvancedStorage.environmentBytes(project, home: home, ignoring: .init()))
+    }
 }

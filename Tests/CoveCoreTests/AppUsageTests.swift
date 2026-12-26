@@ -43,4 +43,67 @@ final class AppUsageTests: XCTestCase {
         XCTAssertFalse(AppUsage.allowsQuit(bundleID: "org.example.helper",
                                            location: location.appending(path: "Contents/Helper.app")))
     }
+
+    func testOnlyConfirmedBundleHelpersRollUpIntoTheApp() throws {
+        let apps: ProcessReport.Applications = [42: ("Editor", "/Applications/Editor.app")]
+        func report(_ tick: UInt64, after previous: ProcessReport?) -> ProcessReport {
+            func item(_ pid: Int32, _ parent: Int32, start: UInt64) -> AppUsage {
+                AppUsage(pid: pid, startSeconds: start, startMicros: 0, sampled: 10 * tick,
+                         busy: tick, residentBytes: 100, parent: parent)
+            }
+            let samples = [
+                item(42, 1, start: 10), item(43, 42, start: 11), item(44, 43, start: 12),
+                item(45, 42, start: 12), item(46, 42, start: 9), item(47, 1, start: 12),
+                item(48, 42, start: 12)
+            ]
+            return ProcessReport(apps: apps, samples: Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, $0) }),
+                                 previous: previous, date: Date(timeIntervalSince1970: Double(tick))) { pid in
+                switch pid {
+                case 45: "/Applications/Editor.app2/Contents/Helper"
+                case 48: nil
+                default: "/Applications/Editor.app/Contents/Helper"
+                }
+            }
+        }
+        let baseline = report(1, after: nil)
+        XCTAssertNil(baseline.apps.first?.cpu)
+        let current = report(2, after: baseline)
+        let editor = try XCTUnwrap(current.apps.first)
+        XCTAssertEqual(editor.helperCount, 2)
+        XCTAssertEqual(editor.reading(.memory), 300)
+        XCTAssertEqual(try XCTUnwrap(editor.reading(.cpu)), 0.3, accuracy: 0.0001)
+        XCTAssertEqual(current.background.map(\.id).sorted(), [45, 46, 47, 48])
+    }
+
+    func testSustainedLoadRequiresContinuousSamplesAndSameAppInstance() {
+        func report(_ second: UInt64, previous: ProcessReport?, start: UInt64 = 10, busy: UInt64? = nil) -> ProcessReport {
+            let sample = AppUsage(pid: 42, startSeconds: start, startMicros: 0, sampled: second * 10,
+                                  busy: busy ?? second * 8, residentBytes: 100)
+            return ProcessReport(apps: [42: ("Busy", nil)], samples: [42: sample], previous: previous,
+                                 date: Date(timeIntervalSince1970: Double(second))) { _ in nil }
+        }
+        var previous = report(0, previous: nil)
+        for second in stride(from: 4, through: 60, by: 4) {
+            previous = report(UInt64(second), previous: previous)
+            XCTAssertEqual(previous.apps.first?.sustained, false)
+        }
+        let loaded = report(64, previous: previous)
+        XCTAssertEqual(loaded.apps.first?.sustained, true)
+        let recovered = report(68, previous: loaded, busy: 512)
+        XCTAssertEqual(recovered.apps.first?.sustained, false)
+        XCTAssertEqual(report(72, previous: recovered).apps.first?.sustained, false)
+        XCTAssertNil(report(68, previous: loaded, start: 11).apps.first?.cpu)
+        XCTAssertNil(report(80, previous: loaded).apps.first?.cpu)
+        XCTAssertNil(report(60, previous: loaded).apps.first?.cpu)
+    }
+
+    func testResponseCheckConfirmsTimeoutAndDoesNotRetryUnsupportedChecks() {
+        var probes = 0
+        XCTAssertEqual(AppUsage.checkResponse { probes += 1; return .unavailable }, .unavailable)
+        XCTAssertEqual(probes, 1)
+        XCTAssertEqual(AppUsage.checkResponse { probes += 1; return probes == 2 ? .timeout : .responded }, .responded)
+        XCTAssertEqual(probes, 3)
+        XCTAssertEqual(AppUsage.checkResponse { probes += 1; return .timeout }, .timeout)
+        XCTAssertEqual(probes, 5)
+    }
 }

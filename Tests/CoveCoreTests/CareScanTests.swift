@@ -58,6 +58,7 @@ final class CareScanTests: XCTestCase {
         let checks = Dictionary(uniqueKeysWithValues: care.checks.map { ($0.id, $0) })
         XCTAssertNil(care.updates)
         XCTAssertNil(care.mail)
+        XCTAssertEqual(checks[.malware]?.status, .off)
         XCTAssertEqual(checks[.updates]?.status, .off)
         XCTAssertEqual(checks[.mail]?.status, .off)
         XCTAssertEqual(checks[.browser]?.count, 1)
@@ -73,13 +74,14 @@ final class CareScanTests: XCTestCase {
 
     func testOptionalChecksDistinguishUnavailableSkippedAndOff() async throws {
         let home = try prepare()
-        let options = CareOptions(includeMail: true, includeUpdates: true, includeIntegrity: false)
+        let options = CareOptions(includeMail: true, includeUpdates: true, includeIntegrity: false, includeMalware: true)
         let care = try await Self.scan(home, options: options, catalog: AppCatalog { throw URLError(.notConnectedToInternet) },
                                        running: ["com.apple.mail", "com.google.Chrome"])
         let checks = Dictionary(uniqueKeysWithValues: care.checks.map { ($0.id, $0) })
         XCTAssertTrue(care.isPartial)
         XCTAssertEqual(checks[.updates]?.status, .unavailable)
         XCTAssertEqual(checks[.integrity]?.status, .off)
+        XCTAssertEqual(checks[.malware]?.status, .unavailable)
         XCTAssertEqual(checks[.mail]?.status, .unavailable)
         XCTAssertEqual(checks[.browser]?.status, .partial)
         XCTAssertEqual(checks[.browser]?.count, 0)
@@ -134,13 +136,26 @@ final class CareScanTests: XCTestCase {
     }
 
     func testHeavyAppThresholdsRequireComparableCPUSamples() {
-        func reading(_ time: UInt64, _ ticks: UInt64, memory: Int64 = 0, start: UInt64 = 1) -> AppUsage {
-            AppUsage(pid: 123, startSeconds: start, startMicros: 1, sampled: time, busy: ticks, residentBytes: memory)
+        func review(_ ticks: UInt64, memory: Int64 = 0, start: UInt64 = 1, helper: Int64? = nil) -> CareApp? {
+            let apps: ProcessReport.Applications = [123: ("Editor", "/Applications/Editor.app")]
+            let old = AppUsage(pid: 123, startSeconds: 1, startMicros: 1, sampled: 100, busy: 100, residentBytes: 0)
+            let first = ProcessReport(apps: apps, samples: [123: old], previous: nil, date: .now) { _ in nil }
+            let main = AppUsage(pid: 123, startSeconds: start, startMicros: 1, sampled: 200, busy: ticks, residentBytes: memory)
+            var samples = [main.pid: main]
+            if let helper {
+                samples[124] = AppUsage(pid: 124, startSeconds: 2, startMicros: 1, sampled: 200,
+                                        busy: 0, residentBytes: helper, parent: 123)
+            }
+            let report = ProcessReport(apps: apps, samples: samples, previous: first, date: first.date + 1) { _ in
+                "/Applications/Editor.app/Contents/Helper"
+            }
+            return report.apps.first.flatMap(CareApp.review)
         }
-        let previous = reading(100, 100)
-        XCTAssertNil(CareApp.review(name: "Idle", previous: previous, current: reading(200, 179)))
-        XCTAssertNil(CareApp.review(name: "Relaunched", previous: previous, current: reading(200, 180, start: 2)))
-        XCTAssertEqual(CareApp.review(name: "Busy", previous: previous, current: reading(200, 180))?.cpu, 0.8)
-        XCTAssertNotNil(CareApp.review(name: "Large", previous: nil, current: reading(200, 101, memory: 1_073_741_824)))
+        XCTAssertNil(review(179))
+        XCTAssertNil(review(180, start: 2))
+        XCTAssertEqual(review(180)?.cpu, 0.8)
+        XCTAssertNotNil(review(101, memory: 1_073_741_824, start: 2))
+        XCTAssertEqual(review(100, memory: 1_073_741_823, helper: 1)?.residentBytes, 1_073_741_824)
+        XCTAssertEqual(CareCheck.running([], skipped: 0, incomplete: true).status, .partial)
     }
 }

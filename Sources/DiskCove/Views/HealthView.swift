@@ -12,6 +12,7 @@ struct HealthBadge: View {
 
 struct HealthView: View {
     let metrics: Metrics
+    let reviewApps: () -> Void
     private var health: HealthMonitor { metrics.health }
     @Environment(\.scenePhase) private var phase
 
@@ -28,6 +29,14 @@ struct HealthView: View {
                 }
                 if let sample = metrics.latest {
                     VStack(spacing: 12) {
+                        if let advice = health.processAdvice {
+                            HStack {
+                                Label(advice, systemImage: "cpu").foregroundStyle(.orange)
+                                Spacer()
+                                Button("Running Apps", action: reviewApps)
+                            }
+                            Divider()
+                        }
                         if let growth = health.growth {
                             Label("\(growth). Review the Storage tab for changes.", systemImage: "chart.line.uptrend.xyaxis")
                                 .foregroundStyle(.orange)

@@ -35,6 +35,7 @@ struct ContentView: View {
                     case .startup: StartupReview(workspace: workspace)
                     case .cloud: CloudReview(workspace: workspace)
                     case .ai: AIReview(workspace: workspace)
+                    case .malware: MalwareReview(workspace: workspace)
                     case .integrity: IntegrityReview(workspace: workspace)
                     case .privacy: PrivacyReview(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)

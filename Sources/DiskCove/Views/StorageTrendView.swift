@@ -9,6 +9,20 @@ extension TrackedFolder {
         case .xcode: "Xcode DerivedData"
         case .docker: "Docker Desktop VM data"
         case .movies: "Movies"
+        case .colima: "Colima VMs"
+        case .lima: "Lima VMs"
+        case .runs: "Codex test runs"
+        case .worktrees: "Codex worktrees"
+        case .ollama: "Ollama models"
+        case .lmStudio: "LM Studio models"
+        case .huggingFace: "Hugging Face models"
+        case .codex: "Codex cache"
+        case .cursor: "Cursor cache"
+        case .claude: "Claude cache"
+        case .gemini: "Gemini cache"
+        case .chrome: "Chrome cache"
+        case .slack: "Slack cache"
+        case .vscode: "VS Code cache"
         }
     }
 }
@@ -109,9 +123,13 @@ struct StorageTrendView: View {
     }
 
     private var folders: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let changes = trends.history.changes(since: start, until: .now)
+        let ranked = TrackedFolder.allCases.filter(trends.watching.contains).sorted {
+            (changes[$0] ?? .min) > (changes[$1] ?? .min)
+        }
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Folder growth").font(.headline)
+                Text("App and folder growth").font(.headline)
                 Spacer()
                 if trends.measuring { ProgressView().controlSize(.small) }
                 Button("Measure Now") { trends.measureFolders() }
@@ -125,7 +143,12 @@ struct StorageTrendView: View {
             }.disabled(!trends.recording)
             Text("Selected folders are measured locally every six hours while DiskCove runs. macOS may ask for access. Deselect a folder to forget its readings.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(TrackedFolder.allCases.filter(trends.watching.contains), id: \.self) { folder in
+            if let largest = ranked.first(where: { !trends.unavailable.contains($0) }),
+               let change = changes[largest], change > 0 {
+                Label("Largest measured increase · \(largest.name) +\(bytes(change))",
+                      systemImage: "chart.line.uptrend.xyaxis").foregroundStyle(Color.ocean)
+            }
+            ForEach(ranked, id: \.self) { folder in
                 Divider()
                 folderRow(folder)
             }

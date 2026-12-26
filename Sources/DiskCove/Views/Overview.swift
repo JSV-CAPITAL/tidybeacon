@@ -83,6 +83,9 @@ struct Overview: View {
             items.append(Recommendation(page: page, title: title, detail: detail, amount: amount, report: report))
         }
 
+        if !workspace.detections.isEmpty {
+            add(.malware, "Review flagged files", "Flagged by ClamAV · \(workspace.detections.count) to review · No automatic changes")
+        }
         if let growth = metrics.trends.alert {
             add(.monitor, "Review storage growth", growth)
         }

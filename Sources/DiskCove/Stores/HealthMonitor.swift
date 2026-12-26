@@ -14,6 +14,10 @@ final class HealthMonitor {
     private(set) var pressure: DispatchSource.MemoryPressureEvent = []
     private(set) var active: [HealthSignal: Date] = [:]
     private(set) var checked: Date?
+    private(set) var processes: ProcessReport?
+    private(set) var processAdvice: String?
+    @ObservationIgnored private var processSince: Date?
+    @ObservationIgnored private var sampling = false
     private(set) var asking = false
     private(set) var problem: String?
     private(set) var notifications: Bool {
@@ -33,9 +37,10 @@ final class HealthMonitor {
         }
     }
     private var growthSince: Date?
-    var alertCount: Int { active.count + (growth == nil ? 0 : 1) }
+    var alertCount: Int { active.count + (growth == nil ? 0 : 1) + (processAdvice == nil ? 0 : 1) }
     var summary: String {
-        if growth != nil && active.isEmpty { return "Rapid storage growth" }
+        if growth != nil && alertCount == 1 { return "Rapid storage growth" }
+        if processAdvice != nil && alertCount == 1 { return "Sustained app load" }
         if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
         if alertCount > 1 { return "\(alertCount) active alerts" }
         return checked == nil ? "Checking…" : "No active alerts"
@@ -68,6 +73,7 @@ final class HealthMonitor {
                      memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
         checked = now
         if watch.active != active { active = watch.active }
+        if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
         if let growth, let growthSince {
             notify("growth", title: "Storage alert", body: "\(growth). Open System Monitor → Storage.", since: growthSince)
         }
@@ -76,6 +82,31 @@ final class HealthMonitor {
         guard !pending.isEmpty else { return }
         posting = true
         Task { await post(pending) }
+    }
+
+    func refreshProcesses() {
+        guard !sampling else { return }
+        sampling = true
+        let apps = ProcessReport.visibleApps()
+        let job = Task.detached(priority: .utility) { [apps, previous = processes] in
+            ProcessReport.read(apps: apps, previous: previous)
+        }
+        Task {
+            let report = await job.value
+            processes = report
+            sampling = false
+            let heavy = report.apps.filter(\.sustained).max { ($0.cpu ?? 0) < ($1.cpu ?? 0) }
+            if let heavy {
+                processAdvice = "\(heavy.name) has used at least 80% of one CPU core for a minute. Check for work you can pause."
+                let since = processSince ?? report.date
+                processSince = since
+                notify("appLoad", title: "Sustained app load",
+                       body: "Review CPU usage in System Monitor → Running Apps.", since: since)
+            } else {
+                processAdvice = nil
+                processSince = nil
+            }
+        }
     }
 
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }

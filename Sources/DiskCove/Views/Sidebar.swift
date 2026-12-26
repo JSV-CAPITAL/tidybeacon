@@ -10,13 +10,15 @@ struct Sidebar: View {
     private enum Group: String, CaseIterable {
         case storage = "Storage"
         case applications = "Applications"
+        case protection = "Protection"
         case online = "Cloud, web & mail"
         case development = "Development"
 
         var pages: [Page] {
             switch self {
             case .storage: [.cleanup, .advanced, .space, .downloads, .files, .duplicates, .similar, .trash]
-            case .applications: [.uninstaller, .leftovers, .updates, .startup, .integrity, .privacy]
+            case .applications: [.uninstaller, .leftovers, .updates, .startup]
+            case .protection: [.malware, .integrity, .privacy]
             case .online: [.cloud, .browser, .mail]
             case .development: [.developer, .ai]
             }

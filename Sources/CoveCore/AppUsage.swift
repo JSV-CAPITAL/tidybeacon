@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ApplicationServices
 
 public struct AppUsage: Sendable {
     public enum Metric: String, CaseIterable, Sendable {
@@ -12,12 +13,14 @@ public struct AppUsage: Sendable {
         }
     }
 
-    let pid: pid_t
+    public let pid: pid_t
     let startSeconds: UInt64
     let startMicros: UInt64
     let sampled: UInt64
     let busy: UInt64
     public let residentBytes: Int64
+    var parent: pid_t = 0
+    var name = ""
 
     public static func read(pid: pid_t) -> Self? {
         guard pid > 1 else { return nil }
@@ -30,8 +33,10 @@ public struct AppUsage: Sendable {
         guard process.pbi_pid == UInt32(pid), process.pbi_uid == getuid(), process.pbi_start_tvsec > 0,
               process.pbi_flags & UInt32(PROC_FLAG_SYSTEM | PROC_FLAG_INEXIT) == 0,
               let memory = Int64(exactly: task.pti_resident_size), !overflow else { return nil }
+        let name = withUnsafeBytes(of: process.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return Self(pid: pid, startSeconds: process.pbi_start_tvsec, startMicros: process.pbi_start_tvusec,
-                    sampled: mach_absolute_time(), busy: busy, residentBytes: memory)
+                    sampled: mach_absolute_time(), busy: busy, residentBytes: memory,
+                    parent: pid_t(exactly: process.pbi_ppid) ?? 0, name: name)
     }
 
     public func sameProcess(as other: Self) -> Bool {
@@ -42,6 +47,28 @@ public struct AppUsage: Sendable {
         guard let old, sameProcess(as: old), sampled > old.sampled, busy >= old.busy else { return nil }
         // Both counters use Mach absolute time. A whole core is 1.0.
         return Double(busy - old.busy) / Double(sampled - old.sampled)
+    }
+
+    public enum Response: Sendable { case responded, timeout, unavailable, permission }
+
+    public func response() -> Response {
+        guard AXIsProcessTrusted() else { return .permission }
+        let app = AXUIElementCreateApplication(pid)
+        guard AXUIElementSetMessagingTimeout(app, 1) == .success else { return .unavailable }
+        return Self.checkResponse {
+            guard let live = Self.read(pid: pid), live.sameProcess(as: self) else { return .unavailable }
+            var role: CFTypeRef?
+            let start = ContinuousClock.now
+            let reply = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role)
+            if reply == .success { return .responded }
+            // An immediate messaging error can indicate unsupported Accessibility, not a hung app.
+            return reply == .cannotComplete && ContinuousClock.now - start >= .seconds(1) ? .timeout : .unavailable
+        }
+    }
+
+    static func checkResponse(probe: () -> Response) -> Response {
+        let first = probe()
+        return first == .timeout ? probe() : first
     }
 
     public static func allowsQuit(bundleID: String?, location: URL?) -> Bool {

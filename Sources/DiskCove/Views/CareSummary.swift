@@ -30,6 +30,7 @@ extension CareTool {
         case .browser: .browser
         case .mail: .mail
         case .integrity: .integrity
+        case .malware: .malware
         case .startup, .agents: .startup
         case .running: .monitor
         case .updates: .updates

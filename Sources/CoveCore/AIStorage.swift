@@ -6,19 +6,55 @@ public struct AIReport: Sendable {
     public let ollama: ToolItem?
     public let running: Bool
     public let skipped: Int
+    public let comparisons: [AIModel]
+
+    // Ollama tags can point to shared blobs. Two tags alone never count as copies.
+    public var possibleCopies: Set<URL> {
+        let groups = Dictionary(grouping: comparisons, by: \.match)
+        return Set(groups.values.filter { $0.count > 1 && $0.contains { !$0.shared } }
+            .flatMap { $0.map(\.url) })
+    }
+}
+
+public struct AIModel: Identifiable, Sendable {
+    public var id: URL { url }
+    public let url: URL
+    public let label: String
+    public let shared: Bool
+    public var weightCount: Int { match.sizes.count }
+    public var weightBytes: Int64? { CleanupOutcome.total(match.sizes.map(Optional.some)) }
+
+    fileprivate struct Match: Hashable {
+        let family: String
+        let sizes: [Int64]
+    }
+    fileprivate let match: Match
+
+    init(url: URL, label: String, name: String, sizes: [Int64], shared: Bool = false) {
+        self.url = url
+        self.label = label
+        self.shared = shared
+        let lower = name.lowercased()
+        let family = lower.hasSuffix("-gguf") ? String(lower.dropLast(5)) : lower
+        match = Match(family: family, sizes: sizes.sorted())
+    }
 }
 
 public struct AIStorage: Sendable {
-    private let home: URL
+    let home: URL
+    let now: @Sendable () -> Date
     private var hub: URL { home.appending(path: ".cache/huggingface/hub", directoryHint: .isDirectory) }
     private var studio: URL { home.appending(path: ".lmstudio/models", directoryHint: .isDirectory) }
     private static let publishers = ["lmstudio-community", "bartowski", "TheBloke"]
     private static let studioIDs = ["ai.elementlabs.lmstudio", "ai.elementlabs.lmstudio.helper"]
 
     public init() { self.init(home: FileManager.default.homeDirectoryForCurrentUser) }
-    init(home: URL) { self.home = home }
+    init(home: URL, now: @escaping @Sendable () -> Date = { .now }) {
+        self.home = home
+        self.now = now
+    }
 
-    private func safe(_ dir: URL) -> Bool {
+    func safe(_ dir: URL) -> Bool {
         guard dir.isFileURL, dir.pathComponents.starts(with: home.pathComponents),
               let base = directoryInfo(home) else { return false }
         var current = dir
@@ -31,13 +67,13 @@ public struct AIStorage: Sendable {
         return true
     }
 
-    private func children(_ dir: URL) -> [URL]? {
+    func children(_ dir: URL) -> [URL]? {
         guard safe(dir) else { return nil }
         return try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [])
     }
 
     // Imported models may be unique. Exclude unknown publishers, mixed folders and split downloads.
-    private func studioModel(_ dir: URL) throws -> Bool {
+    private func studioModel(_ dir: URL, sizes: inout [Int64]) throws -> Bool {
         let author = dir.deletingLastPathComponent()
         guard author.deletingLastPathComponent().pathComponents == studio.pathComponents,
               Self.publishers.contains(author.lastPathComponent),
@@ -50,25 +86,27 @@ public struct AIStorage: Sendable {
                   let file = FileItem.capture(url), file.size > 4,
                   try Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: 4) }) == Data("GGUF".utf8)
             else { return false }
+            sizes.append(file.size)
         }
         return true
     }
 
-    private func hubModel(_ dir: URL) throws -> Bool {
+    private func hubModel(_ dir: URL, sizes: inout [Int64]) throws -> Bool {
         guard dir.deletingLastPathComponent().pathComponents == hub.pathComponents,
               dir.lastPathComponent.wholeMatch(of: /models--[A-Za-z0-9][A-Za-z0-9._-]*/) != nil,
               let parts = children(dir), parts.allSatisfy({ ["blobs", "snapshots", "refs", ".no_exist"].contains($0.lastPathComponent) }),
               let blobs = children(dir.appending(path: "blobs")), !blobs.isEmpty,
               let revisions = children(dir.appending(path: "snapshots")), !revisions.isEmpty else { return false }
-        let ids = Set(blobs.map(\.lastPathComponent))
+        var lengths = [String: Int64]()
         for blob in blobs {
             try Task.checkCancellation()
             guard blob.lastPathComponent.wholeMatch(of: /[0-9a-f]{40}([0-9a-f]{24})?/) != nil,
-                  FileItem.capture(blob) != nil else { return false }
+                  let file = FileItem.capture(blob) else { return false }
+            lengths[blob.lastPathComponent] = file.size
         }
         // Snapshot links must point to blobs in this very cache. Never open their targets.
         var used = Set<String>()
-        var weights = false
+        var weights = Set<String>()
         for revision in revisions {
             guard revision.lastPathComponent.wholeMatch(of: /[0-9a-f]{40}/) != nil else { return false }
             var stack = [revision]
@@ -81,15 +119,16 @@ public struct AIStorage: Sendable {
                     if info.st_mode & S_IFMT == S_IFDIR { stack.append(entry); continue }
                     guard info.st_mode & S_IFMT == S_IFLNK,
                           let link = try? FileManager.default.destinationOfSymbolicLink(atPath: entry.path),
-                          link.hasPrefix(prefix), ids.contains(String(link.dropFirst(prefix.count))) else { return false }
+                          link.hasPrefix(prefix), lengths[String(link.dropFirst(prefix.count))] != nil else { return false }
                     used.insert(String(link.dropFirst(prefix.count)))
                     if ["safetensors", "gguf", "bin", "onnx", "pt", "pth", "ckpt", "h5"].contains(entry.pathExtension.lowercased()) {
-                        weights = true
+                        weights.insert(String(link.dropFirst(prefix.count)))
                     }
                 }
             }
         }
-        guard weights, used == ids else { return false }
+        guard !weights.isEmpty, used.count == lengths.count else { return false }
+        sizes = weights.compactMap { lengths[$0] }
         for part in parts where ["refs", ".no_exist"].contains(part.lastPathComponent) {
             var stack = [part]
             while let folder = stack.popLast() {
@@ -111,21 +150,27 @@ public struct AIStorage: Sendable {
         return true
     }
 
-    private func inspect(_ dir: URL) throws -> ToolItem? {
+    private func inspect(_ dir: URL) throws -> (item: ToolItem, model: AIModel)? {
         guard FileManager.default.isDeletableFile(atPath: dir.path) else { return nil }
+        var sizes = [Int64]()
         let label: String
-        if try hubModel(dir) {
-            let name = dir.lastPathComponent.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
+        let name: String
+        if try hubModel(dir, sizes: &sizes) {
+            name = dir.lastPathComponent.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
             label = "Hugging Face · \(name)"
-        } else if try studioModel(dir) {
+        } else if try studioModel(dir, sizes: &sizes) {
+            name = dir.lastPathComponent
             label = "LM Studio · \(dir.deletingLastPathComponent().lastPathComponent)/\(dir.lastPathComponent)"
         } else { return nil }
-        return try ToolItem.capture(dir, label: label)
+        guard let item = try ToolItem.capture(dir, label: label) else { return nil }
+        let family = name.split(separator: "/").last.map(String.init) ?? name
+        return (item, AIModel(url: dir, label: label, name: family, sizes: sizes))
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> AIReport {
         try Task.checkCancellation()
         var items = [ToolItem]()
+        var comparisons = [AIModel]()
         var skipped = 0
         let running = Self.studioIDs.contains(where: isRunning)
         var roots = [hub]
@@ -140,8 +185,9 @@ public struct AIStorage: Sendable {
                 try Task.checkCancellation()
                 if root == hub && !dir.lastPathComponent.hasPrefix("models--") { continue }
                 if ignored.overlaps(dir) { continue }
-                guard let item = try? inspect(dir), (item.bytes ?? 0) > 0 else { skipped += 1; continue }
-                items.append(item)
+                guard let result = try? inspect(dir), (result.item.bytes ?? 0) > 0 else { skipped += 1; continue }
+                items.append(result.item)
+                comparisons.append(result.model)
             }
         }
         let models = home.appending(path: ".ollama/models", directoryHint: .isDirectory)
@@ -149,10 +195,16 @@ public struct AIStorage: Sendable {
         if !ignored.overlaps(models), metadata(models) != nil || errno != ENOENT {
             if safe(models) { ollama = try ToolItem.capture(models, label: "Ollama · Shared model store") }
             if ollama == nil { skipped += 1 }
+            else { comparisons += try ollamaModels(models) }
         }
         try Task.checkCancellation()
         return AIReport(items: items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) },
-                        ollama: ollama, running: running, skipped: skipped)
+                        ollama: ollama, running: running, skipped: skipped,
+                        comparisons: comparisons.sorted {
+                            if $0.match.family != $1.match.family { return $0.match.family < $1.match.family }
+                            if $0.match.sizes != $1.match.sizes { return $0.match.sizes.lexicographicallyPrecedes($1.match.sizes) }
+                            return $0.label < $1.label
+                        })
     }
 
     private func idle(_ dir: URL) -> Bool {
@@ -168,8 +220,19 @@ public struct AIStorage: Sendable {
     func clean(_ items: [ToolItem], isRunning: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
         items.map { item in
             let dir = item.url
+            if let cache = assistantCache(at: dir) {
+                guard !Task.isCancelled, !cache.running(isRunning), (try? inspectCache(cache)) == item,
+                      idle(dir), !cache.running(isRunning),
+                      safe(dir), item.isCurrent() else {
+                    return ToolReceipt(item: item, failure: "Cache changed, busy or unavailable. Quit the assistant and scan again.")
+                }
+                do {
+                    try move(dir)
+                    return ToolReceipt(item: item, failure: nil)
+                } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
+            }
             let failure = ToolReceipt(item: item, failure: "Model changed, busy or unavailable. Quit model tools and scan again.")
-            guard (try? inspect(dir)) == item else { return failure }
+            guard let result = try? inspect(dir), result.item == item else { return failure }
             let isHub = dir.deletingLastPathComponent().pathComponents == hub.pathComponents
             if isHub {
                 let locks = hub.appending(path: ".locks").appending(component: dir.lastPathComponent)

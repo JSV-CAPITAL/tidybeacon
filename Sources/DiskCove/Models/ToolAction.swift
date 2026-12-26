@@ -45,7 +45,7 @@ struct ToolRequest: Identifiable, Sendable {
         case .browser: "Rechecking browsers and moving selected caches to Trash"
         case .startup: "Verifying and changing the startup setting"
         case .cloud: "Checking sync status and removing local downloads"
-        case .ai: "Checking model files and moving the selection to Trash"
+        case .ai: "Checking AI files and moving the selection to Trash"
         case .mail: "Checking Mail downloads and moving the selection to Trash"
         case .restore: "Checking files and their original folders"
         case .manageApps(let plan):

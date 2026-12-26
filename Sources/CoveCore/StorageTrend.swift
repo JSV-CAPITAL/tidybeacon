@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 
 public enum TrackedFolder: String, CaseIterable, Codable, Sendable {
-    case downloads, xcode, docker, movies
+    case downloads, xcode, docker, movies, colima, lima, runs, worktrees, ollama, lmStudio, huggingFace
+    case codex, cursor, claude, gemini, chrome, slack, vscode
 
     public func location(in home: URL) -> URL {
         let path = switch self {
@@ -10,16 +11,35 @@ public enum TrackedFolder: String, CaseIterable, Codable, Sendable {
         case .xcode: "Library/Developer/Xcode/DerivedData"
         case .docker: "Library/Containers/com.docker.docker/Data/vms/0/data"
         case .movies: "Movies"
+        case .colima: ".colima/_lima"
+        case .lima: ".lima"
+        case .runs: ".codex/runs"
+        case .worktrees: ".codex/worktrees"
+        case .ollama: ".ollama/models"
+        case .lmStudio: ".lmstudio/models"
+        case .huggingFace: ".cache/huggingface/hub"
+        case .codex: "Library/Application Support/Codex/Cache"
+        case .cursor: "Library/Application Support/Cursor/Cache"
+        case .claude: "Library/Application Support/Claude/Cache"
+        case .gemini: "Library/Caches/com.google.GeminiMacOS"
+        case .chrome: "Library/Caches/Google/Chrome"
+        case .slack: "Library/Application Support/Slack/Cache"
+        case .vscode: "Library/Application Support/Code/Cache"
         }
         return home.appending(path: path, directoryHint: .isDirectory)
     }
 
     public func measure(home: URL, ignoring rules: IgnoreList) throws -> StorageTrend.Measurement? {
         let folder = location(in: home)
+        // Active VMs can contain sockets or FIFOs. Worktrees contain Git markers.
+        // Measure regular files only, with no cleanup eligibility for any of these roots.
+        let environment = [Self.docker, .colima, .lima, .runs, .worktrees].contains(self)
         guard !rules.overlaps(folder), let root = directoryInfo(folder), root.st_uid == getuid(),
               root.st_dev == directoryInfo(home)?.st_dev,
               root.st_flags & UInt32(SF_DATALESS) == 0,
-              let size = try ToolItem.allocatedSize(folder),
+              let size = try (environment
+                  ? AdvancedStorage.environmentBytes(folder, home: home, ignoring: rules)
+                  : ToolItem.allocatedSize(folder)),
               let end = directoryInfo(folder), Stamp(end) == Stamp(root) else { return nil }
         return StorageTrend.Measurement(folder: self, date: Date(), bytes: size, root: Stamp(root))
     }
@@ -85,6 +105,20 @@ public struct StorageTrend: Codable, Sendable {
         let peak = points.reversed().prefix { $0.date >= since }
             .filter { $0.date <= point.date && $0.total == point.total }.map(\.free).max() ?? point.free
         return max(0, peak - point.free)
+    }
+
+    public func changes(since start: Date, until end: Date) -> [TrackedFolder: Int64] {
+        var first: [TrackedFolder: Measurement] = [:]
+        var result: [TrackedFolder: Int64] = [:]
+        for item in measurements where item.date >= start && item.date <= end {
+            if let base = first[item.folder], base.sameFolder(as: item) {
+                result[item.folder] = item.bytes - base.bytes
+            } else {
+                first[item.folder] = item
+                result[item.folder] = nil
+            }
+        }
+        return result
     }
 
     mutating func record(_ point: Point?, watching: Set<TrackedFolder>, measured: [Measurement], now: Date) -> Bool {

@@ -10,6 +10,8 @@ extension MacSample {
     var cpuText: String { cpu?.formatted(.percent.precision(.fractionLength(0))) ?? "—" }
     var memory: Double? { memoryUsed.map { Double($0) / Double(max(1, memoryTotal)) } }
     var memoryText: String { memory?.formatted(.percent.precision(.fractionLength(0))) ?? "—" }
+    var swapText: String { swapUsed.map(memoryBytes) ?? "—" }
+    var swapGiB: Double? { swapUsed.map { Double($0) / 1_073_741_824 } }
     var batteryIcon: String {
         let level = Int((min(1, max(0, battery ?? 0)) * 4).rounded()) * 25
         return "battery.\(level)percent"
@@ -74,6 +76,7 @@ struct Monitor: View {
     let metrics: Metrics
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
     @Binding var tab: MonitorTab
+    @State private var minutes = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -82,9 +85,9 @@ struct Monitor: View {
             }.labelsHidden().pickerStyle(.segmented).frame(width: 500)
             switch tab {
             case .system: system
-            case .apps: AppUsageView()
+            case .apps: AppUsageView(health: metrics.health)
             case .network: NetworkView(metrics: metrics)
-            case .health: HealthView(metrics: metrics)
+            case .health: HealthView(metrics: metrics) { tab = .apps }
             case .storage: StorageTrendView(metrics: metrics)
             }
         }
@@ -94,14 +97,30 @@ struct Monitor: View {
         if let s = metrics.latest {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("\(s.chip)  ·  \(s.cores) CPU cores  ·  \(memoryBytes(s.memoryTotal)) memory")
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 16) {
+                    HStack {
+                        Text("\(s.chip)  ·  \(s.cores) CPU cores  ·  \(memoryBytes(s.memoryTotal)) memory")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("History", selection: $minutes) {
+                            ForEach([1, 5, 10], id: \.self) { Text("\($0) min") }
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    }
+                    HStack(spacing: 12) {
                         graph("CPU load", s.cpuText, .ocean, \.cpu)
                         graph("Memory in use", s.memoryText, .purple, \.memory)
+                        graph("Swap in GiB", s.swapText, .teal, \.swapGiB, percent: false)
                     }
-                    Text("Samples every two seconds. Memory estimates include wired and compressed pages and exclude file caches.")
+                    Text("Recorded every two seconds while awake. Swap is disk space used for memory. A high reading alone can persist after pressure subsides.")
                         .foregroundStyle(.secondary).font(.callout)
+                    HStack {
+                        if let advice = metrics.health.processAdvice {
+                            Label(advice, systemImage: "cpu").foregroundStyle(.orange)
+                        } else {
+                            Label("Memory pressure · \(metrics.health.pressureText)", systemImage: "memorychip")
+                        }
+                        Spacer()
+                        Button("Review Running Apps") { tab = .apps }
+                    }
                     VStack(spacing: 14) {
                         stat("Physical memory in use", "memorychip", s.memoryUsed.map(memoryBytes) ?? "Unavailable")
                         Divider()
@@ -132,27 +151,40 @@ struct Monitor: View {
         }
     }
 
-    private func graph(_ name: String, _ text: String, _ color: Color, _ key: KeyPath<MacSample, Double?>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func graph(_ name: String, _ text: String, _ color: Color, _ key: KeyPath<MacSample, Double?>,
+                       percent: Bool = true) -> some View {
+        let now = metrics.samples.last?.date ?? .now
+        let seconds = Double(minutes * 60)
+        var end = now
+        let history = metrics.samples.reversed().prefix { sample in
+            defer { end = sample.date }
+            return now.timeIntervalSince(sample.date) <= seconds && (0...10).contains(end.timeIntervalSince(sample.date))
+                && sample[keyPath: key] != nil
+        }.reversed()
+        let upper = percent ? 100.0 : max(1, (history.compactMap(\.swapGiB).max() ?? 0).rounded(.up))
+        let unit: LocalizedStringKey = percent ? "Percent" : "GiB"
+        return VStack(alignment: .leading, spacing: 8) {
             Text(name).font(.headline).foregroundStyle(.secondary)
-            Text(text).font(.system(size: 28, weight: .bold, design: .rounded)).monospacedDigit()
-            Chart(Array(metrics.samples.enumerated()), id: \.offset) { offset, sample in
+            Text(text).font(.system(size: 24, weight: .bold, design: .rounded)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Chart(history, id: \.date) { sample in
                 if let value = sample[keyPath: key] {
-                    let x = (offset + 1 - metrics.samples.count) * 2
-                    AreaMark(x: .value("Seconds", x), y: .value("Percent", value * 100))
+                    let x = sample.date.timeIntervalSince(now)
+                    let y = value * (percent ? 100 : 1)
+                    AreaMark(x: .value("Seconds", x), y: .value(unit, y))
                         .foregroundStyle(LinearGradient(colors: [color.opacity(0.25), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Seconds", x), y: .value("Percent", value * 100)).foregroundStyle(color)
+                    LineMark(x: .value("Seconds", x), y: .value(unit, y)).foregroundStyle(color)
                     if x == 0 {
-                        PointMark(x: .value("Seconds", x), y: .value("Percent", value * 100)).foregroundStyle(color)
+                        PointMark(x: .value("Seconds", x), y: .value(unit, y)).foregroundStyle(color)
                     }
                 }
             }
-            .chartXScale(domain: -60...0).chartYScale(domain: 0...100)
+            .chartXScale(domain: -seconds...0).chartYScale(domain: 0...upper)
             .chartXAxis(.hidden)
-            .chartYAxis { AxisMarks(values: [0, 50, 100]) }
+            .chartYAxis { AxisMarks(values: [0, upper / 2, upper]) }
             .frame(height: 108)
-            HStack { Text("1 min ago"); Spacer(); Text("Now") }.font(.caption).foregroundStyle(.secondary)
-        }.padding(18).panel()
+            HStack { Text("\(minutes) min ago"); Spacer(); Text("Now") }.font(.caption).foregroundStyle(.secondary)
+        }.padding(14).panel()
     }
 }
 

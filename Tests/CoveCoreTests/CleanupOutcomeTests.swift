@@ -2,6 +2,16 @@ import XCTest
 import CoveCore
 
 final class CleanupOutcomeTests: XCTestCase {
+    func testObservedCapacityIsSeparateFromTrashBytesAndMayDecrease() throws {
+        let records = [ActivityRecord(.trash, title: "Cache", bytes: 800)]
+        let before = StorageTrend.Point(available: 200, total: 1000)
+        let outcome = CleanupOutcome(records, before: before, after: .init(available: 190, total: 1000))
+        XCTAssertEqual(outcome?.freeSpaceChange, -10)
+        XCTAssertEqual(outcome?.amount, 800)
+        XCTAssertNil(CleanupOutcome(records, before: before, after: .init(available: 500, total: 2000))?.freeSpaceChange)
+        XCTAssertNil(CleanupOutcome(records, before: nil, after: before)?.freeSpaceChange)
+    }
+
     func testPartialFailureOnlyCountsConfirmedMoves() throws {
         let result = try XCTUnwrap(CleanupOutcome([
             ActivityRecord(.trash, title: "A", bytes: 12),

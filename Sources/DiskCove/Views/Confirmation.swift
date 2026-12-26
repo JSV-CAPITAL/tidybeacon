@@ -135,8 +135,8 @@ struct ToolConfirmation: View {
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. DiskCove leaves mailboxes alone.")
                 trash(items)
             case .ai(let items):
-                Text("Move selected models to Trash?").font(.title.bold())
-                Text("Quit model servers and stop training first. These folders can include imported weights and multiple revisions. Keep backups of anything you can’t download again.")
+                Text("Move selected AI data to Trash?").font(.title.bold())
+                Text("Quit assistants and model servers and stop training first. Caches may need rebuilding. Model folders can include imported weights and several revisions. Keep a backup of unique files.")
                 trash(items)
             case .privacy(let entry):
                 Text("Reset \(entry.category.rawValue) access?").font(.title.bold())

@@ -1,0 +1,108 @@
+import Darwin
+import Foundation
+
+extension AdvancedStorage {
+    public struct Environment: Identifiable, Sendable {
+        public var id: URL { url }
+        public let url: URL
+        public let name: String
+        public let bytes: Int64
+        public let detail: String
+    }
+
+    // Read-only inventories can measure worktrees. They must never produce ToolItems.
+    public static func environmentBytes(_ folder: URL, home: URL, ignoring ignored: IgnoreList) throws -> Int64? {
+        try Task.checkCancellation()
+        guard folder.pathComponents.starts(with: home.pathComponents), folder != home,
+              !folder.pathComponents.contains(".."), !ignored.contains(folder),
+              let info = directoryInfo(folder), info.st_uid == getuid(),
+              info.st_dev == directoryInfo(home)?.st_dev, info.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+        let inventory = try? SpaceInventory(folder, home: home, rules: ignored, detailBudget: 0) { _, _ in }
+        try Task.checkCancellation()
+        guard let inventory, inventory.skipped == 0, inventory.ignored == 0,
+              inventory.protected == 0, inventory.stamp == Stamp(info) else { return nil }
+        return inventory.measured
+    }
+
+    private func runDetail(_ folder: URL, ignoring ignored: IgnoreList) -> String {
+        let marker = folder.appending(path: ".harness-run.json")
+        guard !ignored.contains(marker), let file = FileItem.capture(marker), file.size <= 65_536,
+              let data = try? Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: Int(file.size)) }),
+              let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              values["schema"] as? String == "harness-run-v1", values["owner"] as? String == "codex-harness",
+              values["host"] as? String == ProcessInfo.processInfo.hostName,
+              values["runId"] as? String == folder.lastPathComponent,
+              let pid = values["pid"] as? Int32, pid > 1 else { return "Run status unknown" }
+        if kill(pid, 0) == 0 { return "Owner PID in use" }
+        return errno == ESRCH ? "Owner process exited · Check the harness" : "Run status unknown"
+    }
+
+    public func environments(project: URL? = nil, ignoring ignored: IgnoreList = .init()) throws
+        -> (items: [Environment], skipped: Int) {
+        var items = [Environment]()
+        var skipped = 0
+        func children(_ folder: URL) throws -> [URL] {
+            try Task.checkCancellation()
+            guard !ignored.contains(folder) else { return [] }
+            if metadata(folder) == nil, errno == ENOENT { return [] }
+            guard safe(folder), let list = try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [], options: .skipsHiddenFiles
+            ) else { skipped += 1; return [] }
+            return list
+        }
+        func addFolder(_ folder: URL, name: String, detail: String) throws {
+            if ignored.contains(folder) { return }
+            guard let size = try Self.environmentBytes(folder, home: home, ignoring: ignored)
+            else { skipped += 1; return }
+            if size > 0 { items.append(Environment(url: folder, name: name, bytes: size, detail: detail)) }
+        }
+        if let project {
+            let parts = project.pathComponents.dropFirst(home.pathComponents.count)
+            guard project.pathComponents.starts(with: home.pathComponents), !parts.isEmpty,
+                  parts.allSatisfy({ !$0.hasPrefix(".") && $0 != "Library" }), !ignored.contains(project),
+                  let info = directoryInfo(project), info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0
+            else { throw ScanError.unsupportedFolder }
+            for name in [".build", ".gradle", ".next", "build", "dist", "target", "node_modules", ".venv",
+                         ".worktrees", "coverage", "test-results"] {
+                try Task.checkCancellation()
+                let dir = project.appending(component: name, directoryHint: .isDirectory)
+                if ignored.contains(dir) || (metadata(dir) == nil && errno == ENOENT) { continue }
+                try addFolder(dir, name: name, detail: "Project data · Review with the project’s tools")
+            }
+        } else {
+            for (path, label) in [("Library/Containers/com.docker.docker/Data/vms", "Docker Desktop"),
+                                  (".colima/_lima", "Colima"), (".lima", "Lima")] {
+                let base = home.appending(path: path, directoryHint: .isDirectory)
+                for dir in try children(base) {
+                    try Task.checkCancellation()
+                    if ignored.contains(dir) || !safe(dir) { continue }
+                    let shared = dir.lastPathComponent == "_disks"
+                    let profiles = shared ? try children(dir) : [dir]
+                    for profile in profiles where !ignored.contains(profile) && safe(profile) {
+                        let names = shared ? ["datadisk"] : label == "Docker Desktop"
+                            ? ["data/Docker.raw", "data/Docker.qcow2"] : ["diffdisk", "basedisk"]
+                        for name in names {
+                            try Task.checkCancellation()
+                            let disk = profile.appending(path: name, directoryHint: .notDirectory)
+                            if ignored.contains(disk) || (metadata(disk) == nil && errno == ENOENT) { continue }
+                            guard safe(disk.deletingLastPathComponent()), let file = FileItem.capture(disk)
+                            else { skipped += 1; continue }
+                            let logical = file.size.formatted(.byteCount(style: .file))
+                            items.append(Environment(url: disk, name: "\(label) · \(profile.lastPathComponent)",
+                                bytes: file.allocated, detail: "\(logical) file size · Managed virtual disk"))
+                        }
+                    }
+                }
+            }
+            for (path, label) in [(".codex/worktrees", "Worktree"), (".codex/runs", "Test run")] {
+                for dir in try children(home.appending(path: path, directoryHint: .isDirectory)) {
+                    try Task.checkCancellation()
+                    guard !ignored.contains(dir), directoryInfo(dir)?.st_uid == getuid() else { continue }
+                    try addFolder(dir, name: "\(label) · \(dir.lastPathComponent)",
+                        detail: path == ".codex/runs" ? runDetail(dir, ignoring: ignored) : "May contain unpublished changes")
+                }
+            }
+        }
+        return (items.sorted { $0.bytes > $1.bytes }, skipped)
+    }
+}

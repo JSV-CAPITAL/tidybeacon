@@ -2,20 +2,31 @@ import SwiftUI
 import CoveCore
 
 struct DeveloperStorage: View {
+    private enum Tab { case xcode, docker, environments }
     @Bindable var workspace: Workspace
     @State private var revision = 0
+    @State private var environments = false
+    @State private var project: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             HStack {
-                Picker("Developer storage", selection: $workspace.showingDocker) {
-                    Text("Xcode").tag(false)
-                    Text("Docker").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
+                Picker("Developer storage", selection: Binding<Tab>(get: {
+                    environments ? .environments : workspace.showingDocker ? .docker : .xcode
+                }, set: { tab in
+                    environments = tab == .environments
+                    workspace.showingDocker = tab == .docker
+                })) {
+                    Text("Xcode").tag(Tab.xcode)
+                    Text("Docker").tag(Tab.docker)
+                    Text("Environments").tag(Tab.environments)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
                 Button { revision += 1 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
-            if workspace.showingDocker {
+            if environments {
+                environmentReview
+            } else if workspace.showingDocker {
                 description("shippingbox.fill", "Docker build cache",
                     "Local Docker Desktop only. Review unused build cache older than seven days. Images, volumes and containers stay in place.")
                 Inspection(title: "Reading local build cache…", load: { [engine = workspace.docker] in
@@ -44,6 +55,63 @@ struct DeveloperStorage: View {
                     }
                 }.id(revision)
             }
+        }
+    }
+
+    private var environmentReview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(project?.lastPathComponent ?? "Local environments", systemImage: "lock")
+                    .font(.title3.bold()).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if project != nil { Button("All Environments") { project = nil; revision += 1 } }
+                Button("Choose Project…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.message = "Choose a project folder in your home directory to measure build outputs, dependencies and test results."
+                    if panel.runModal() == .OK, let url = panel.url { project = url; revision += 1 }
+                }
+            }
+            Text(project == nil
+                 ? "Review Docker Desktop, Colima and Lima disks, Codex worktrees and test runs. DiskCove shows allocated space. A stopped owner doesn’t prove a run is safe to remove."
+                 : "Review build outputs, worktrees and dependency folders at the top of this project. Manage them with the project’s own tools.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Inspection(title: "Measuring protected storage…", load: { [advanced = workspace.advanced, ignored = workspace.ignored, project] in
+                try advanced.environments(project: project, ignoring: ignored)
+            }) { report in
+                if report.skipped > 0 {
+                    Label("\(report.skipped) inaccessible or incomplete locations skipped.", systemImage: "info.circle")
+                        .foregroundStyle(.secondary)
+                }
+                if report.items.isEmpty {
+                    ContentUnavailableView("No measured environments", systemImage: "externaldrive",
+                        description: Text("Only known locations with allocated data are included."))
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(report.items) { entry in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.name).font(.headline)
+                                        Text(entry.detail).foregroundStyle(.secondary)
+                                        Text(shortPath(entry.url)).font(.callout).foregroundStyle(.secondary).help(entry.url.path)
+                                    }.lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text(bytes(entry.bytes)).monospacedDigit().fixedSize()
+                                    RevealButton(url: entry.url)
+                                }.padding(.vertical, 12)
+                                Divider()
+                            }
+                        }.padding(.horizontal, 16)
+                    }.panel()
+                }
+                HStack {
+                    Text("Read-only · No files moved or environments started.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Review Build Caches") { workspace.page = .advanced }
+                }
+            }.id(revision)
         }
     }
 

@@ -11,7 +11,7 @@ struct AdvancedCleanup: View {
                 Image(systemName: "shippingbox").font(.system(size: 40)).foregroundStyle(Color.ocean)
                     .frame(width: 86, height: 86).background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
                 Text("Review package caches and device data").font(.title.bold())
-                Text("Find older Homebrew, npm, Yarn, pnpm and pip caches and unfinished installers. Backups, archives, shared stores and Xcode device data are protected.")
+                Text("Find older Homebrew, npm, Yarn, pnpm, pip and Go build caches and unfinished installers. Backups, archives, shared stores and Xcode device data are protected.")
                     .font(.system(size: 14)).foregroundStyle(.secondary)
                 Text("This local scan may ask for access to Downloads or backups. It queries Xcode for simulators and runtimes when available.")
                     .foregroundStyle(.secondary)
@@ -146,6 +146,7 @@ private extension AdvancedStorage.Kind {
         case .yarn: "Global package downloads. Yarn may need to fetch dependencies again."
         case .pnpm: "Registry metadata only. Later package lookups may need internet access."
         case .pip: "pip rebuilds these cached responses. The next install may download packages again."
+        case .go: "Generated cache entries only. Finish Go builds first. The next build may be slower."
         case .installer: "Partial downloads may still be resumable. Moving one can force a fresh download."
         case .store: "Projects can share these files. Use pnpm’s store management tools to prune unused packages."
         case .backup: "A backup may be the only copy. Connect the device and use Manage Backups in Finder."

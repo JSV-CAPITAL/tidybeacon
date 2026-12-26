@@ -182,6 +182,7 @@ public struct Scanner: Sendable {
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 guard dir.pathComponents.starts(with: root.pathComponents) else { continue }
                 if kind == .caches && managedCache(dir) { return false }
+                if AIStorage.reserved(dir, home: home) { return false }
                 var current = dir
                 while true {
                     guard readableDirectory(current) != nil, !excluded(current) else { return false }
@@ -244,6 +245,7 @@ public struct Scanner: Sendable {
                 guard info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { continue }
                 if (info.st_mode & S_IFMT) == S_IFDIR {
                     if kind == .caches && managedCache(url) { continue }
+                    if (kind == .caches || kind == .logs) && AIStorage.reserved(url, home: home) { continue }
                     if kind != .installers && !excluded(url) { stack.append(url) }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
                           !downloads || Downloads.isComplete(file) {

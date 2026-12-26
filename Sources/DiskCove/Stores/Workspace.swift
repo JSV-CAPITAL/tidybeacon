@@ -32,6 +32,11 @@ final class Workspace {
     }
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?
+    let malware = MalwareScanner()
+    let quarantine = Quarantine()
+    private(set) var malwareReport: MalwareReport?
+    private(set) var detections: [MalwareFinding] = []
+    private(set) var protectionNotice: String?
     var privacySearch = ""
     var includeBrew = false {
         didSet {
@@ -44,6 +49,7 @@ final class Workspace {
     var showingSummary = false
     var showingGuide = !UserDefaults.standard.bool(forKey: "hasSeenGuide")
     var lastOutcome: CleanupOutcome?
+    private var diskBefore: Disk?
     var pendingReview: Report?
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
@@ -149,6 +155,8 @@ final class Workspace {
         next.save(to: .standard)
         scanNotice = nil
         scanner.ignored = next
+        detections.removeAll { next.contains($0.file.url) }
+        malwareReport = nil
         exploration = nil
         care = nil
         maintenance.invalidate()
@@ -174,6 +182,8 @@ final class Workspace {
         let saved = IgnoreList(defaults: .standard)
         guard ignored != saved else { return true }
         scanner.ignored = saved
+        detections.removeAll { saved.contains($0.file.url) }
+        malwareReport = nil
         exploration = nil
         reports.removeAll()
         picks.removeAll()
@@ -220,10 +230,10 @@ final class Workspace {
     func careOperation(background: Bool) -> CareOperation {
         let options = maintenance.options(background: background)
         let source = options.includeUpdates && includeBrew ? brew : nil
-        return { [applications, browsers, mail, integrity, startup, leftovers, catalog] scanner, progress in
+        return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware] scanner, progress in
             try await scanner.careScan(options: options, applications: applications, browsers: browsers,
                 mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
-                isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
+                malware: malware, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
     }
 
@@ -247,6 +257,7 @@ final class Workspace {
             updates = check
             maintenance.checkedVersions(check)
         }
+        if let report = result.malware { acceptMalware(report) }
         if let report = result.integrity, report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
         showingSummary = true
     }
@@ -277,6 +288,69 @@ final class Workspace {
         runScan(.cloud) { [cloud] scanner, progress in
             try cloud.scan(folder, ignoring: scanner.ignored, progress: progress)
         } receive: { self.cloudReport = $0 }
+    }
+
+    func scanMalware(_ scope: MalwareScope) {
+        protectionNotice = nil
+        runScan(.malware) { [malware] scanner, progress in
+            try malware.scan(scope, ignoring: scanner.ignored, progress: progress)
+        } receive: { self.acceptMalware($0) }
+    }
+
+    func acceptMalware(_ report: MalwareReport) {
+        guard report.date > (malwareReport?.date ?? .distantPast) else { return }
+        malwareReport = report
+        let seen = Set(report.findings.map(\.id))
+        detections.removeAll { seen.contains($0.id) }
+        detections.insert(contentsOf: report.findings, at: 0)
+    }
+
+    enum ProtectionAction: Sendable {
+        case refresh, isolate(MalwareFinding), restore(Quarantine.Entry)
+    }
+
+    func protect(_ action: ProtectionAction) {
+        guard !locked, rulesAreCurrent() else { return }
+        protectionNotice = nil
+        if case .refresh = action {
+            maintenance.interrupt()
+            moving = true
+            startedAt = .now
+            phase = "Updating ClamAV signatures"
+            count = -1
+        } else {
+            beginOperation("Updating quarantine")
+        }
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { [malware, quarantine, ignored] in
+                switch action {
+                case .refresh: try malware.update()
+                case .isolate(let finding):
+                    _ = try quarantine.isolate(finding.file, threat: finding.threat, ignoring: ignored)
+                case .restore(let entry): try quarantine.restore(entry, ignoring: ignored)
+                }
+            }.result
+            moving = false
+            startedAt = nil
+            diskBefore = nil
+            if case .failure(let error) = result { self.error = error.localizedDescription; return }
+            switch action {
+            case .refresh:
+                protectionNotice = "Signature update completed."
+                maintenance.resetMalwareCheck()
+                return
+            case .isolate(let finding):
+                detections.removeAll { $0.id == finding.id }
+                protectionNotice = "Moved to quarantine. You can restore this file below."
+            case .restore:
+                protectionNotice = "Restored to Downloads with owner-only access. Rescan before opening."
+            }
+            care = nil
+            reports.removeAll()
+            picks.removeAll()
+            exploration = nil
+            showingSummary = false
+        }
     }
 
     func verifySignatures() {
@@ -348,6 +422,7 @@ final class Workspace {
         moving = true
         startedAt = .now
         scanNotice = nil
+        diskBefore = Disk()
         moveTotal = total
         count = total == nil ? -1 : 0
         phase = message
@@ -468,7 +543,8 @@ final class Workspace {
         count = -1
         await loadHistory()
         history = await history?.adding(results)
-        lastOutcome = CleanupOutcome(results, skipped: skipped)
+        lastOutcome = CleanupOutcome(results, skipped: skipped, before: diskBefore?.reading, after: Disk()?.reading)
+        diskBefore = nil
         care = nil
         maintenance.invalidate()
         updates = nil
@@ -498,6 +574,7 @@ final class Workspace {
 struct Disk {
     let total: Int64
     let available: Int64
+    var reading: StorageTrend.Point? { StorageTrend.Point(available: available, total: total) }
 
     init?() {
         guard let values = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(
@@ -535,7 +612,7 @@ final class Metrics {
     private func run() async {
         while !Task.isCancelled {
             samples.append(source.sample())
-            if samples.count > 30 { samples.removeFirst() }
+            if samples.count > 300 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
             health.growth = trends.alert
             if let latest { health.check(latest, freeBytes: disk?.available) }

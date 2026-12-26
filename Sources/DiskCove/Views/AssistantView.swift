@@ -17,6 +17,8 @@ struct ScanOptions: View {
                         .foregroundStyle(.secondary)
                     Divider()
                     Text("Manual scans only").font(.headline)
+                    Toggle("Include ClamAV Quick Scan", isOn: $maintenance.malware)
+                    Text("Set up local signatures in Malware Scan first.").foregroundStyle(.secondary)
                     Toggle("Include Mail downloads", isOn: $maintenance.mail)
                     Text("macOS may request access to local attachments. Quit Mail before scanning.")
                         .foregroundStyle(.secondary)
@@ -59,10 +61,20 @@ struct AssistantView: View {
                 if let alert = metrics.trends.alert {
                     alertRow(alert, tab: .storage)
                 }
+                if let advice = metrics.health.processAdvice { alertRow(advice, tab: .apps) }
+                if !workspace.detections.isEmpty || maintenance.malwareProblem != nil {
+                    HStack {
+                        Label(workspace.detections.isEmpty ? "Background malware scan needs attention" :
+                            "\(workspace.detections.count) flagged by ClamAV", systemImage: "exclamationmark.shield")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Review Malware Scan") { workspace.page = .malware }
+                    }.padding(14).panel(12)
+                }
                 healthAlerts
                 if let report = workspace.care {
                     let checks = workspace.checks(for: report).filter {
-                        $0.id != .updates && ($0.count > 0 || $0.status == .partial || $0.status == .unavailable)
+                        $0.id != .updates && ($0.id != .malware || workspace.detections.isEmpty) && ($0.count > 0 || $0.status == .partial || $0.status == .unavailable)
                     }
                     if checks.isEmpty {
                         Label("No other findings from the enabled checks.", systemImage: "checkmark.circle")
