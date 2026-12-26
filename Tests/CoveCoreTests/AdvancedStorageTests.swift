@@ -1,0 +1,162 @@
+import Foundation
+import XCTest
+@testable import CoveCore
+
+final class AdvancedStorageTests: XCTestCase {
+    private let fm = FileManager.default
+    private let brew = "Library/Caches/Homebrew/downloads/" + String(repeating: "a", count: 64) + "--sample.tar.gz"
+    private let partial = "Downloads/Setup.pkg.crdownload"
+    private let archive = "Library/Developer/Xcode/Archives/2026-03-02/Release.xcarchive"
+
+    @discardableResult
+    private func write(_ home: URL, _ path: String) throws -> URL {
+        let url = home.appending(path: path, directoryHint: .notDirectory)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 42, count: 8192).write(to: url)
+        return url
+    }
+
+    private func storage(_ home: URL, inventory: Data? = nil) -> AdvancedStorage {
+        AdvancedStorage(home: home, now: { Date().addingTimeInterval(31 * 86_400) }, simulatorData: { inventory })
+    }
+
+    func testOnlyOldRecognizedCachesAndPartialInstallersAreSelectable() throws {
+        let home = try fixture()
+        let download = try write(home, brew)
+        try write(home, ".npm/_cacache/content-v2/sha512/11/pkg")
+        try write(home, ".npm/_cacache/index-v5/key")
+        try write(home, "Library/Caches/Yarn/v6/npm-test-1.0/node_modules/test/package.json")
+        try write(home, ".yarn/berry/cache/tool-npm-0.1.1-12345678aa.zip")
+        try write(home, "Library/Caches/pnpm/metadata-v1.3/registry.npmjs.org/test.json")
+        try write(home, "Library/Caches/pip/http-v2/5/1/2/0/0/a1")
+        try write(home, partial)
+        try write(home, "Downloads/Personal.part")
+        try write(home, "Downloads/Test.pkg")
+        try write(home, "Library/Caches/Homebrew/downloads/Personal.tar.gz")
+        try write(home, ".npm/token")
+        try write(home, "Library/Caches/pnpm/metadata-local/data")
+        // The creation date protects freshly downloaded items with old modification dates.
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-42 * 86_400)], ofItemAtPath: download.path)
+        XCTAssertTrue(try AdvancedStorage(home: home).scan().entries.isEmpty)
+        let entries = try storage(home).scan().entries
+        XCTAssertEqual(entries.count, 7)
+        XCTAssertEqual(Set(entries.map(\.kind)), [.npm, .homebrew, .yarn, .pnpm, .pip, .installer])
+        XCTAssertEqual(entries.compactMap(\.selection).count, 7)
+        let scanner = CoveCore.Scanner(home: home)
+        XCTAssertFalse(scanner.permitsMove(from: download.deletingLastPathComponent(), scope: .cleanup))
+        XCTAssertFalse(try scanner.scan(.cleanup).groups.flatMap(\.files).contains { $0.url == download })
+    }
+
+    func testSharedStoresBackupsAndXcodeDataAlwaysStayProtected() throws {
+        let home = try fixture()
+        let id = UUID().uuidString
+        let runtime = "com.apple.CoreSimulator.SimRuntime."
+        let inventory = try JSONSerialization.data(withJSONObject: [
+            "devices": ["old": [["name": "Old phone", "isAvailable": false, "udid": id, "dataPathSize": 8192],
+                                ["name": "Available", "isAvailable": true, "udid": id]]],
+            "runtimes": ["iOS-17", "iOS-18", "watchOS-10"].map { name in
+                ["name": name, "version": String(name.suffix(2)), "identifier": runtime + name,
+                 "bundlePath": "/mock", "isAvailable": true] as [String: Any]
+            }
+        ])
+        let archiveFile = try write(home, archive + "/Info.plist")
+        try write(home, "Library/Developer/CoreSimulator/Devices/\(id)/device.plist")
+        try write(home, "Library/Application Support/MobileSync/Backup/Device000/Manifest.plist")
+        try write(home, "Library/Developer/Xcode/iOS DeviceSupport/iOS 17/Symbols/Sample")
+        try write(home, "Library/pnpm/store/v3/files/shared")
+        let store = storage(home, inventory: inventory)
+        let report = try store.scan()
+        XCTAssertFalse(report.simulatorUnavailable)
+        XCTAssertEqual(report.entries.count, 6)
+        XCTAssertEqual(Set(report.entries.map(\.kind)), [.backup, .archive, .support, .store, .simulator, .runtime])
+        XCTAssertTrue(report.entries.compactMap(\.selection).isEmpty)
+        XCTAssertEqual(report.entries.first { $0.kind == .runtime }?.name, "iOS-17")
+        let injected = try XCTUnwrap(ToolItem.capture(archiveFile.deletingLastPathComponent(), label: "Archive"))
+        let result = store.clean([injected], ignoring: .init()) { _, _ in XCTFail("Protected archive"); return nil }
+        XCTAssertNotNil(result.first?.failure)
+        XCTAssertTrue(try storage(home, inventory: Data()).scan().simulatorUnavailable)
+    }
+
+    func testIgnoreStaleBusyAndReplacedParentsCannotMove() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let file = try write(home, partial)
+        let cache = try write(home, "Library/Caches/pip/http-v2/a/response")
+        let items = try store.scan().entries.compactMap(\.selection)
+        XCTAssertEqual(items.count, 2)
+        let rules = IgnoreList(paths: [file.path, cache.path])
+        XCTAssertTrue(try store.scan(ignoring: rules).entries.isEmpty)
+        let refuse: (URL, Bool) -> TrashRecovery? = { _, _ in XCTFail("Unexpected move"); return nil }
+        XCTAssertEqual(store.clean(items, ignoring: rules, move: refuse).compactMap(\.failure).count, 2)
+        let held = try FileHandle(forReadingFrom: file)
+        defer { try? held.close() }
+        let fragment = try XCTUnwrap(items.first { $0.url == file })
+        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), move: refuse).first?.failure)
+        try held.close()
+        try write(home, "Library/Caches/pip/http-v2/a/response")
+        try write(home, partial)
+        XCTAssertEqual(store.clean(items, ignoring: .init(), move: refuse).compactMap(\.failure).count, 2)
+        let parent = home.appending(path: "Downloads")
+        let moved = home.appending(path: "elsewhere")
+        try fm.moveItem(at: parent, to: moved)
+        try fm.createSymbolicLink(at: parent, withDestinationURL: moved)
+        try write(home, "Library/Caches/pip/http-v2/.git")
+        XCTAssertTrue(try store.scan().entries.isEmpty)
+        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), move: refuse).first?.failure)
+    }
+
+    func testOnlyConfirmedSelectionMovesToInjectedDestination() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let file = try write(home, partial)
+        let kept = try write(home, brew)
+        let selected = try XCTUnwrap(store.scan().entries.first { $0.kind == .installer }?.selection)
+        let destination = home.appending(path: "simulated-bin")
+        let result = store.clean([selected], ignoring: .init()) { source, regular in
+            XCTAssertEqual(source, file)
+            XCTAssertTrue(regular)
+            try fm.moveItem(at: source, to: destination)
+            return nil
+        }
+        XCTAssertNil(try XCTUnwrap(result.first).failure)
+        XCTAssertTrue(fm.fileExists(atPath: destination.path))
+        XCTAssertTrue(fm.fileExists(atPath: kept.path))
+    }
+
+    func testNestedLinksAndNewlyModifiedEntriesExcludeWholeCache() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let cache = try write(home, "Library/Caches/pip/http-v2/a/response")
+        let reviewed = try XCTUnwrap(store.scan().entries.first?.selection)
+        let link = cache.deletingLastPathComponent().appending(path: "linked")
+        let other = try write(home, "keep")
+        try fm.createSymbolicLink(at: link, withDestinationURL: other)
+        XCTAssertTrue(try store.scan().entries.isEmpty)
+        try fm.removeItem(at: link)
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(3 * 86_400)], ofItemAtPath: cache.path)
+        XCTAssertTrue(try store.scan().entries.isEmpty)
+        let result = store.clean([reviewed], ignoring: .init()) { _, _ in XCTFail("Changed cache"); return nil }
+        XCTAssertNotNil(result.first?.failure)
+    }
+
+    func testCacheReceiptsOnlyOfferPutBackForReopenablePaths() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        try write(home, ".yarn/berry/cache/demo-npm-1.0-12345678-10c0.zip")
+        let installer = try write(home, partial)
+        let items = try store.scan().entries.compactMap(\.selection)
+        XCTAssertEqual(items.count, 2)
+        let results = store.clean(items, ignoring: .init()) { url, file in
+            XCTAssertTrue(file)
+            return try TrashRecovery.record(url, bin: bin) { source in
+                let target = bin.appending(component: source.lastPathComponent)
+                try fm.moveItem(at: source, to: target)
+                return target
+            }
+        }
+        XCTAssertTrue(results.compactMap(\.failure).isEmpty)
+        XCTAssertEqual(results.compactMap(\.recovery?.original), [installer])
+    }
+}

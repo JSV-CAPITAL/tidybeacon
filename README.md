@@ -19,9 +19,9 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.12.0
+## Getting around in 0.13.0
 
-On your first launch after installing or upgrading, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
+The first time DiskCove shows the guide, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
 
 Press **⌘1** for Overview. **Recommended next** prioritizes active health alerts, unfinished selections and findings from your latest scans. Each row opens a review. Storage amounts describe files on disk, and different reviews can include the same file.
 
@@ -35,7 +35,9 @@ Check the action and selected size before confirming. **Activity** separates com
 
 | Tool | How it works |
 | --- | --- |
-| Smart Scan · ⇧⌘R | Combine selected caches, logs and extra copies in one review. Open the individual reports for installers, Downloads, large or old files, duplicates and Xcode build folders. |
+| Smart Scan · ⇧⌘R | Review 13 checks across Cleanup, Protection, Performance, Applications and Storage. Adjust Scan Options before starting. |
+| Assistant | Review recommendations and schedule local checks and maintenance reminders. |
+| Advanced Cleanup | Inspect package caches and incomplete installers. Review protected device backups, shared package stores, simulators and Xcode data separately. |
 | Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
 | Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
@@ -59,7 +61,8 @@ Check the action and selected size before confirming. **Activity** separates com
 | System Monitor | See a rolling minute of processor and memory estimates, thermal state, time awake, and battery information when available. |
 | System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
-| System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
+| System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
+| System Monitor → Storage | Chart available space and opt into measuring selected folders. Click the menu bar storage meter to open this view. |
 | Menu bar | Click the CPU percentage for the top apps by memory or CPU, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Search recent results across launches, filter failed actions or moves to Trash, and restore eligible files with **Put Back**. |
 
@@ -105,7 +108,7 @@ History is saved after each completed operation. Check Finder if an operation wa
 
 Choose **Add Files or Folders** to protect paths inside your home folder or app bundles in Applications. You can also ignore a result or its parent folder from a review. Ignored paths stay in local app preferences, match without regard to capitalization and cover descendants. A file moved or renamed elsewhere needs a new rule. A replacement at the same path stays protected.
 
-Rules apply to Smart Scan, file scans, browser caches, Mail Downloads, Trash Review, Put Back, iCloud download removal, AI models, Xcode, Leftovers and Uninstaller. An ignored child protects its entire folder from a whole-folder move. Uninstaller still shows protected apps with a restriction. Ignoring an app bundle does not automatically protect separate files in your Library. Add rules for those paths too. App updates, integrity and privacy checks, startup changes and Docker operations run separately.
+Rules apply to cleanup in Smart Scan, Advanced Cleanup, file scans, browser caches, Mail Downloads, Trash Review, Put Back, iCloud download removal, AI models, Xcode, Leftovers and Uninstaller. An ignored child protects its entire folder from a whole-folder move. Uninstaller still shows protected apps with a restriction. Ignoring an app bundle does not automatically protect separate files in your Library. Add rules for those paths too. App updates, integrity and privacy checks, startup changes and Docker operations run separately.
 
 Changing the list invalidates affected reviews and can clear selections, including groups that lose their retained copy. **Stop Ignoring** removes just that rule. Rescan to see eligible items again. A rule on a parent folder still applies until you remove it.
 
@@ -157,7 +160,7 @@ Shared services, protected labels, ambiguous or unverified items and managed Mac
 
 ## App Updates
 
-**Check for Updates** downloads the full [Homebrew cask catalog](https://formulae.brew.sh/docs/api/) over HTTPS. DiskCove compares apps directly in `/Applications` and `~/Applications` locally. The request sends no app names or bundle IDs. Checking is manual and separate from Smart Scan and Health.
+**Check for Updates** downloads the full [Homebrew cask catalog](https://formulae.brew.sh/docs/api/) over HTTPS. DiskCove compares apps directly in `/Applications` and `~/Applications` locally. The request sends no app names or bundle IDs. Smart Scan can check this catalog if you enable online updates in **Scan Options**. Background scans never request it.
 
 A catalog match requires the app filename and bundle identifier to agree with a single listing. DiskCove compares numeric release versions. Catalog versions are advisory and can differ by platform, release channel or rollout. **Not compared** means there wasn't a reliable match. Use the app's own updater, the publisher or **App Store Updates** to confirm and install those releases.
 
@@ -173,11 +176,31 @@ Free space is refreshed about every 20 seconds. The default warning is below 20 
 
 macOS notifications are off by default. Enable them under **System Monitor → Health**. Snooze for one hour or switch them off at any time. Each issue is announced once per continuous episode while running, and at most once an hour across launches. Settings and notification times stay on this Mac. Quitting stops all checks until the next launch.
 
+## Assistant and storage history
+
+**Assistant** brings together active alerts and findings from your last Smart Scan. A fresh tool check can differ from the original snapshot. Detailed scan results stay in memory during the session. Preferences and the last scan time are saved locally.
+
+**Background scan** and **Checkup reminder** start off. Set each independently to daily, weekly or every 30 days. DiskCove checks for due work about once a minute while running, including with the window closed. Quitting stops checks. After sleep or relaunch, overdue work waits for the next available check. Cancelling a due scan or an error delays automatic retry by an hour. **Scan in Background** checks now without enabling a schedule. Completed scans reset the scan interval. A manual checkup, opening the background result or dismissing a reminder resets the reminder interval.
+
+Background scans skip Mail and online updates even when enabled for manual scans. They never move files, quit apps or change settings. macOS may request folder access. Background results wait in Assistant without overwriting a manual selection. Foreground checks take priority. Open **System Monitor → Health** to opt into notifications.
+
+**System Monitor → Storage** shows 7, 30 or 90 days of free space on the home volume. DiskCove records hourly totals by default and detects a configurable drop from the highest reading in the last 24 hours. The default is 10 GB. Folder tracking starts off. **Choose Folders** supports Downloads, Movies, Xcode DerivedData and Docker Desktop VM data. Selected folders are measured every six hours, after background scans and on eligible rapid drops. **Measure Now** refreshes the comparison. Protected, ignored, replaced or incomplete folders may lack a comparable reading. Deltas are estimates.
+
+Local history in `~/Library/Application Support/DiskCove/StorageTrends.json` contains timestamps, capacities and optional folder identifiers, identity metadata and allocated totals. No individual filenames or contents are saved there. Turn off **Record history** to pause. **Clear History** removes these readings, forgets folder choices and pauses recording. Activity history is separate.
+
+## Advanced Cleanup
+
+Start **Scan Advanced Storage** manually. DiskCove checks known user locations for Homebrew downloads, npm, Yarn, pnpm metadata, pip HTTP caches and unfinished DMG, PKG and XIP downloads. Only recognized data unchanged for at least 30 days is offered. Files may need downloading again. Close package managers, stop builds and finish downloads first. DiskCove rechecks ownership, age, open files, the Ignore List and selected contents before moving anything to Trash. Restore hidden caches through Finder.
+
+**Protected** lists local iPhone and iPad backups, Xcode archives, device support, shared pnpm stores, unavailable simulators and older simulator runtimes when detected. These can contain the only copy of important data or be shared across projects. They cannot be selected for cleanup. Use Finder’s Manage Backups or Xcode’s Organizer, Devices and Simulators or Settings as indicated. Simulator inventory depends on the selected Xcode installation.
+
 ## Smart Scan and file review
+
+**Protection** reviews offline app signatures and enabled user agents with configuration concerns. It cannot rule out malware. **Performance** highlights other enabled user helpers and visible apps using at least 1 GiB of resident memory or 80% of a single core during the sample. A high reading can reflect useful work. **Applications** covers apps last used at least 90 days ago, possible leftovers and optional catalog updates. **Cleanup** and **Storage** cover files, browser caches and developer build output. Mail and online updates are off by default. Enable them under **Scan Options** before a manual scan. Off, unavailable and partial checks are identified separately.
 
 **Smart Scan** starts with nothing selected. **Suggested cleanup** counts each suggested file once. It includes eligible app caches and logs at least 30 days old, plus extra exact copies in Downloads. It keeps the copy with the earliest modification date in each group and skips groups containing recognized installers. Expand a row to review individual paths. Choose the files or categories you want, or use **Select All Suggestions**, then check **Review Selection**. The total measures allocated storage. Actual space recovered can differ.
 
-**All scan results** keeps separate selections for each tool. The same download can appear under several tools, so avoid adding their totals together. Use these reports to review installers, choose different copies to keep, inspect large or old files and review Xcode build folders. Click Overview to revisit the summary. A new Smart Scan clears the previous suggestions and selections. Scanning stays local and does not check for malware or prune Docker.
+**All scan results** keeps separate selections for each tool. The same download can appear under several tools, so avoid adding their totals together. Use these reports to review installers, choose different copies to keep, inspect large or old files and review Xcode build folders. Click Overview to revisit the summary. A new Smart Scan clears the previous suggestions and selections. Smart Scan stays local unless you enable online updates. It does not check for malware or prune Docker.
 
 **Duplicates** offers **Smart Selection → Keep Oldest** or **Keep Newest** by modification date. These actions select the extra copies in visible groups and leave groups with existing selections alone. A search matches whole groups, including copies whose names differ. Ties use the first path in alphabetical order. Open a group to preview a file with Quick Look. **Keep Only** retains that file and selects every other member of its group. **Clear All** also clears hidden selections. The estimate excludes the retained copy.
 

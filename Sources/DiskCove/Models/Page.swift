@@ -24,11 +24,15 @@ enum Page: String, Identifiable, CaseIterable {
     case ignored = "Ignore List"
     case mail = "Mail Downloads"
     case trash = "Trash Review"
+    case assistant = "Assistant"
+    case advanced = "Advanced Cleanup"
 
     var id: Self { self }
     var icon: String {
         switch self {
         case .overview: "square.grid.2x2.fill"
+        case .assistant: "list.bullet.clipboard"
+        case .advanced: "shippingbox.fill"
         case .cleanup: "sparkles"
         case .files: "doc.badge.clock.fill"
         case .similar: "photo.stack.fill"
@@ -58,6 +62,8 @@ enum Page: String, Identifiable, CaseIterable {
         case .space: .teal
         case .files: .orange
         case .similar: .pink
+        case .assistant: .indigo
+        case .advanced: .orange
         case .developer: .indigo
         default: .ocean
         }
@@ -65,13 +71,15 @@ enum Page: String, Identifiable, CaseIterable {
     var searchTerms: String {
         switch self {
         case .overview: "dashboard smart scan home"
+        case .assistant: "recommendations schedule reminders automation maintenance background smart scan options"
+        case .advanced: "device backups iphone ipad ios simulator runtime archives xcode support installer package cache npm pnpm yarn homebrew pip python"
         case .cleanup: "cache logs installers clutter junk"
         case .space: "disk map storage folder what grew"
         case .downloads: "installers archives documents"
         case .files: "big files unused last used"
         case .duplicates: "identical files copies"
         case .similar: "photos pictures"
-        case .monitor: "cpu ram memory battery health alerts network running apps"
+        case .monitor: "cpu ram memory battery cycles health alerts network running apps trends storage growth history"
         case .activity: "history undo restore put back recovery"
         case .uninstaller: "remove delete apps"
         case .leftovers: "orphaned files app remnants"

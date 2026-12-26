@@ -133,6 +133,10 @@ struct ToolConfirmation: View {
                 Text("Uninstall \(app.name)?").font(.title.bold())
                 Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
                 trash(app.extras.filter { extras.contains($0.url) }, app: app)
+            case .advanced(let items):
+                Text("Move selected items to Trash?").font(.title.bold())
+                Text("Finish builds and downloads first. Package managers may need to download files again. A partial installer you remove may no longer resume. Backups, archives and simulator data stay in place.")
+                trash(items)
             case .xcode(let items):
                 Text("Move Xcode data to Trash?").font(.title.bold())
                 Text("Quit Xcode and finish builds first. Later builds may take longer. Restore any logs you need before emptying Trash.")

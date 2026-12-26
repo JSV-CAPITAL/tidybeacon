@@ -44,6 +44,7 @@ struct IntegrityReview: View {
                     }.panel()
                 }
             }
+            .onAppear { if workspace.reviewTool == .integrity { reviewOnly = true } }
         } else {
             VStack(spacing: 16) {
                 Image(systemName: "checkmark.shield").font(.system(size: 40, weight: .medium))

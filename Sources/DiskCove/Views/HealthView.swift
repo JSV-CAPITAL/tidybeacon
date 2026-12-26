@@ -28,6 +28,11 @@ struct HealthView: View {
                 }
                 if let sample = metrics.latest {
                     VStack(spacing: 12) {
+                        if let growth = health.growth {
+                            Label("\(growth). Review the Storage tab for changes.", systemImage: "chart.line.uptrend.xyaxis")
+                                .foregroundStyle(.orange)
+                            Divider()
+                        }
                         row(.storage, "internaldrive", "Free space", metrics.disk.map { bytes($0.available) } ?? "Unavailable",
                             "Warn below \(health.limitGB) GB. Clears at \(health.limitGB + 2) GB.",
                             "Review large files in Smart Scan. Check Trash before emptying it.")
@@ -44,6 +49,7 @@ struct HealthView: View {
                             "Listens for macOS memory pressure warnings.",
                             "Save your work and close unused tabs or memory-intensive apps.")
                     }.padding(16).panel()
+                    if sample.battery != nil { BatteryPanel() }
                 }
                 HStack {
                     Picker("Warn below", selection: Binding(get: { health.limitGB }, set: { value in

@@ -37,8 +37,11 @@ struct MenuMonitor: View {
                 meter("CPU load", s.cpuText, s.cpu, .ocean)
                 meter("Memory in use", s.memoryText, s.memory, .purple)
                 if let disk = metrics.disk {
-                    meter("Storage", "\(bytes(disk.available)) free",
-                          1 - Double(disk.available) / Double(disk.total), .teal)
+                    Button { open(.storage) } label: {
+                        meter("Storage", "\(bytes(disk.available)) free",
+                              1 - Double(disk.available) / Double(disk.total), .teal)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Open storage history").disabled(workspace.locked)
                 } else { Text("Storage unavailable").foregroundStyle(.secondary) }
                 reading("Thermal state", s.state)
                 Button { open(.network) } label: {

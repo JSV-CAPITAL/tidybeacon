@@ -1,0 +1,169 @@
+import SwiftUI
+import CoveCore
+
+struct ScanOptions: View {
+    @Bindable var maintenance: Maintenance
+    var title = "Scan Options"
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: { Label(title, systemImage: "slider.horizontal.3") }
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Smart Scan options").font(.title2.bold())
+                    Toggle("Check installed app signatures", isOn: $maintenance.signatures)
+                    Text("This local check can take several minutes. It doesn’t detect malware.")
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    Text("Manual scans only").font(.headline)
+                    Toggle("Include Mail downloads", isOn: $maintenance.mail)
+                    Text("macOS may request access to local attachments. Quit Mail before scanning.")
+                        .foregroundStyle(.secondary)
+                    Toggle("Check for app updates online", isOn: $maintenance.updates)
+                    Text("Downloads the public Homebrew catalog. App names stay on this Mac.")
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    HStack {
+                        Text("Applies to your next scan.").font(.callout)
+                        Spacer()
+                        Button("Done") { open = false }.keyboardShortcut(.defaultAction)
+                    }
+                }.fixedSize(horizontal: false, vertical: true).padding(20).frame(width: 350)
+            }
+    }
+}
+
+struct AssistantView: View {
+    let workspace: Workspace
+    let metrics: Metrics
+    private var maintenance: Maintenance { workspace.maintenance }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                nextSteps
+                schedule
+                HStack {
+                    Text("Recommendations").font(.title2.bold())
+                    Spacer()
+                    Button("Storage History") { workspace.monitorTab = .storage; workspace.page = .monitor }
+                    Button("Advanced Cleanup") { workspace.page = .advanced }
+                }
+                if let alert = metrics.trends.alert {
+                    alertRow(alert, tab: .storage)
+                }
+                healthAlerts
+                if let report = workspace.care {
+                    let checks = report.checks.filter { $0.count > 0 || $0.status == .partial || $0.status == .unavailable }
+                    if checks.isEmpty {
+                        Label("No findings from the enabled checks.", systemImage: "checkmark.circle")
+                    } else {
+                        Text("From Smart Scan · \(report.date.formatted()). Storage estimates can overlap. Open a review to decide what to keep.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(checks) { check in CheckRow(workspace: workspace, check: check) }
+                    }
+                } else if maintenance.pending == nil {
+                    Text("Run Smart Scan for recommendations about files, apps and startup items. Detailed findings stay in memory until you quit or make changes.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }.padding(1)
+        }
+    }
+
+    private var healthAlerts: some View {
+        ForEach(HealthSignal.allCases.filter { metrics.health.active[$0] != nil }, id: \.self) { signal in
+            alertRow(signal.rawValue, tab: signal == .cpu || signal == .memory ? .apps : .health)
+        }
+    }
+
+    private func alertRow(_ title: String, tab: MonitorTab) -> some View {
+        HStack {
+            Label(title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            Spacer()
+            Button("View \(tab.rawValue)") { workspace.monitorTab = tab; workspace.page = .monitor }
+        }.padding(14).panel(12)
+    }
+
+    private var nextSteps: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                TileIcon(page: .assistant)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(maintenance.reminderDue ? "Your checkup is due" : "Mac checkup").font(.title2.bold())
+                    Text(maintenance.lastScan.map { "Last scan · \($0.formatted())" } ?? "No completed checkups yet")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                ScanOptions(maintenance: maintenance)
+                Button("Run Smart Scan") { workspace.startSmartScan() }
+                    .buttonStyle(.borderedProminent).disabled(workspace.locked)
+            }
+            if maintenance.reminderDue {
+                Button("Dismiss until next reminder") { maintenance.dismissReminder() }.buttonStyle(.link)
+            }
+            if let report = maintenance.pending {
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Background results ready · \(report.date.formatted())").font(.headline)
+                        Text(report.isPartial ? "Some checks were skipped. No files changed." : "No files changed.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if workspace.picks[.overview]?.isEmpty == false {
+                        Button("Finish Current Selection") { workspace.showResults(.overview) }
+                    } else {
+                        Button("Review Results") { maintenance.review(in: workspace) }
+                            .buttonStyle(.borderedProminent).disabled(workspace.locked)
+                    }
+                }
+            }
+        }.padding(16).panel()
+    }
+
+    private var schedule: some View {
+        @Bindable var settings = maintenance
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Maintenance", systemImage: "calendar").font(.headline)
+                Spacer()
+                if maintenance.running {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel Background Scan") { maintenance.interrupt() }
+                } else {
+                    Button("Scan in Background") { maintenance.run(workspace: workspace, metrics: metrics) }
+                        .disabled(workspace.locked)
+                }
+            }
+            Text("Local checks run while DiskCove is open. Background scans skip Mail and online updates. They never remove files or quit apps.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack(alignment: .top, spacing: 18) {
+                cadence("Background scan", $settings.schedule, date: maintenance.nextScan)
+                cadence("Checkup reminder", $settings.reminders, date: maintenance.nextReminder)
+            }
+            if let problem = maintenance.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            Divider()
+            HStack {
+                Text(metrics.health.notifications ? "Notifications enabled" : "Reminders appear in DiskCove.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Notification Settings") { workspace.monitorTab = .health; workspace.page = .monitor }
+            }
+        }.padding(16).panel()
+    }
+
+    private func cadence(_ title: String, _ choice: Binding<Cadence>, date: Date?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(title, selection: choice) {
+                ForEach(Cadence.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
+            }
+            if let date {
+                Text(date <= Date.now ? "Due now" : "Next · \(date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

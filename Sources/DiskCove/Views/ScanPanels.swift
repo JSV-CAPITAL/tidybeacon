@@ -67,14 +67,12 @@ struct ProgressPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rotating = false
 
-    private var activeStep: Page? {
+    private var activeStep: CareCategory? {
         guard workspace.busy == .overview else { return nil }
         switch workspace.phase {
         case Kind.caches.rawValue, Kind.logs.rawValue, Kind.installers.rawValue: return .cleanup
-        case "Reading Downloads": return .downloads
-        case "Comparing file contents": return .duplicates
-        case "Checking Xcode build folders": return .developer
-        default: return nil
+        case "Reading Downloads", "Comparing file contents", "Checking Xcode build folders": return .storage
+        default: return CareTool(rawValue: workspace.phase)?.category
         }
     }
 
@@ -93,7 +91,7 @@ struct ProgressPanel: View {
                         .onAppear { rotating = true }
                         .onDisappear { rotating = false }
                 }
-                Image(systemName: activeStep?.icon ?? workspace.busy?.icon ?? "gearshape")
+                Image(systemName: activeStep?.symbol ?? workspace.busy?.icon ?? "gearshape")
                     .font(.system(size: 38, weight: .medium)).foregroundStyle(Color.ocean)
             }.frame(width: 104, height: 104).accessibilityHidden(true)
             VStack(spacing: 9) {
@@ -112,9 +110,9 @@ struct ProgressPanel: View {
                 }.monospacedDigit().foregroundStyle(.secondary)
             }
             if let activeStep {
-                HStack(spacing: 18) {
-                    ForEach([Page.cleanup, .downloads, .duplicates, .developer]) { step in
-                        Label(step == .developer ? "Xcode" : step.rawValue, systemImage: step.icon)
+                HStack(spacing: 16) {
+                    ForEach(CareCategory.allCases) { step in
+                        Label(step.rawValue, systemImage: step.symbol)
                             .foregroundStyle(activeStep == step ? Color.ocean : .secondary)
                             .accessibilityAddTraits(activeStep == step ? .isSelected : [])
                     }

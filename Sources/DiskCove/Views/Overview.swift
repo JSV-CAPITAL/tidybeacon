@@ -19,7 +19,8 @@ struct Overview: View {
                     ForEach(items, id: \.page) { item in
                         if item.page != items.first?.page { Divider().padding(.leading, 66) }
                         Button {
-                            if item.page == .monitor { workspace.monitorTab = .health }
+                            if item.page == .monitor { workspace.monitorTab = metrics.trends.alert == nil ? .health : .storage }
+                            if item.page == .overview { workspace.showingSuggestions = workspace.smart?.suggestedFileCount ?? 0 > 0 }
                             if let report = item.report { workspace.review(report) }
                             else { workspace.showResults(item.page) }
                         } label: {
@@ -82,6 +83,16 @@ struct Overview: View {
             items.append(Recommendation(page: page, title: title, detail: detail, amount: amount, report: report))
         }
 
+        if let growth = metrics.trends.alert {
+            add(.monitor, "Review storage growth", growth)
+        }
+        if workspace.maintenance.pending != nil {
+            add(.assistant, "Background scan ready", "Review the latest local checks. No files have been changed.")
+        } else if workspace.maintenance.running {
+            add(.assistant, "Background scan in progress", "View the schedule or stop the current scan.")
+        } else if workspace.maintenance.reminderDue {
+            add(.assistant, "Time for a Mac checkup", "Open Assistant for your maintenance reminder.")
+        }
         if metrics.health.alertCount > 0 {
             add(.monitor, metrics.health.summary, "Check current readings and review your alert settings.")
         }
@@ -110,8 +121,11 @@ struct Overview: View {
         if let count = workspace.updates?.rows.filter(\.available).count, count > 0 {
             add(.updates, "Review possible app updates", "\(count.formatted()) found in your last update check")
         }
+        if let report = workspace.care, report.checks.contains(where: { $0.count > 0 && $0.category != .storage }) {
+            add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")
+        }
         add(.space, "See what’s taking up space", "Explore a folder by size and track what grew.")
-        add(.downloads, "Sort through Downloads", "Filter by age and type, then preview files before you decide.")
+        add(.advanced, "Check developer caches and backups", "Inspect package caches, old installers and device storage.")
         add(.duplicates, "Find exact duplicates", "Compare matching files and choose which copies to keep.")
         return items
     }
@@ -159,7 +173,7 @@ struct Overview: View {
                         .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 20).frame(height: 39).background(Color.ocean, in: Capsule())
                 }.buttonStyle(.plain)
-                    .help("Review old caches, logs, installers, Downloads, exact duplicates in Downloads and Xcode output.")
+                    .help("Review files, app signatures, startup items, resource use and storage. Adjust optional checks in Scan Options.")
             }
             .foregroundStyle(Color.ink)
             .padding(.vertical, 17).padding(.leading, 26)

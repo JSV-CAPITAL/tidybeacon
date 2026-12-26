@@ -26,8 +26,16 @@ final class HealthMonitor {
         didSet { defaults.set(pausedUntil, forKey: "healthPausedUntil") }
     }
 
-    var alertCount: Int { active.count }
+    var growth: String? {
+        didSet {
+            if oldValue == nil && growth != nil { growthSince = .now }
+            if growth == nil { growthSince = nil }
+        }
+    }
+    private var growthSince: Date?
+    var alertCount: Int { active.count + (growth == nil ? 0 : 1) }
     var summary: String {
+        if growth != nil && active.isEmpty { return "Rapid storage growth" }
         if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
         if alertCount > 1 { return "\(alertCount) active alerts" }
         return checked == nil ? "Checking…" : "No active alerts"
@@ -60,6 +68,9 @@ final class HealthMonitor {
                      memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
         checked = now
         if watch.active != active { active = watch.active }
+        if let growth, let growthSince {
+            notify("growth", title: "Storage alert", body: "\(growth). Open System Monitor → Storage.", since: growthSince)
+        }
         guard notifications, !posting, !active.isEmpty else { return }
         let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent)
         guard !pending.isEmpty else { return }
@@ -68,6 +79,28 @@ final class HealthMonitor {
     }
 
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
+
+    func notify(_ key: String, title: String, body: String, since: Date) {
+        guard notifications, !paused else { return }
+        if let last = lastSent[key], last >= since || Date.now.timeIntervalSince(last) < 3600 { return }
+        lastSent[key] = .now
+        Task {
+            await verifyPermission()
+            guard notifications, !paused else { lastSent[key] = nil; return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            do {
+                let request = UNNotificationRequest(identifier: "diskcove.\(key)", content: content, trigger: nil)
+                try await UNUserNotificationCenter.current().add(request)
+                defaults.set(lastSent, forKey: "lastHealthNotifications")
+            } catch {
+                notifications = false
+                lastSent[key] = nil
+                problem = "Couldn’t send a notification. \(error.localizedDescription)"
+            }
+        }
+    }
 
     func setNotifications(_ enabled: Bool) {
         problem = nil

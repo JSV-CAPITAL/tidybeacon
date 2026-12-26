@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import CoveCore
 
 private func memoryBytes(_ count: Int64) -> String {
     count.formatted(.byteCount(style: .memory, allowedUnits: .all, spellsOutZero: false))
@@ -66,6 +67,7 @@ enum MonitorTab: String, CaseIterable {
     case apps = "Running Apps"
     case network = "Network"
     case health = "Health"
+    case storage = "Storage"
 }
 
 struct Monitor: View {
@@ -77,12 +79,13 @@ struct Monitor: View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("System Monitor", selection: $tab) {
                 ForEach(MonitorTab.allCases, id: \.self) { Text($0.rawValue) }
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 420)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 500)
             switch tab {
             case .system: system
             case .apps: AppUsageView()
             case .network: NetworkView(metrics: metrics)
             case .health: HealthView(metrics: metrics)
+            case .storage: StorageTrendView(metrics: metrics)
             }
         }
     }
@@ -111,6 +114,7 @@ struct Monitor: View {
                             stat(source, s.batteryIcon, battery.formatted(.percent.precision(.fractionLength(0))))
                         }
                     }.padding(20).panel()
+                    if s.battery != nil { BatteryPanel() }
                     Toggle("Show CPU load in the menu bar", isOn: $showMenuMonitor)
                         .toggleStyle(.switch).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(1)
@@ -149,5 +153,28 @@ struct Monitor: View {
             .frame(height: 108)
             HStack { Text("1 min ago"); Spacer(); Text("Now") }.font(.caption).foregroundStyle(.secondary)
         }.padding(18).panel()
+    }
+}
+
+struct BatteryPanel: View {
+    @State private var health: BatteryHealth?
+    @State private var loading = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Label("Battery health", systemImage: "battery.100percent").font(.headline)
+            Spacer()
+            if loading {
+                ProgressView().controlSize(.small)
+            } else if let health {
+                if let condition = health.condition { Text(condition).fontWeight(.medium) }
+                if let capacity = health.capacity { Text("\(capacity)% maximum capacity") }
+                if let cycles = health.cycles { Text("\(cycles.formatted()) cycles") }
+            } else { Text("Unavailable").foregroundStyle(.secondary) }
+        }.monospacedDigit().padding(16).panel()
+        .task {
+            health = await Task.detached(priority: .utility) { BatteryHealth.read() }.value
+            loading = false
+        }
     }
 }

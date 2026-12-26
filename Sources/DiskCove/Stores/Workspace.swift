@@ -4,13 +4,19 @@ import CoveCore
 @MainActor @Observable
 final class Workspace {
     var page = Page.overview {
-        didSet { if oldValue == .developer && page != .developer { showingDocker = false } }
+        didSet {
+            if oldValue == .developer && page != .developer { showingDocker = false }
+            if oldValue != page { reviewTool = nil }
+        }
     }
     var showingDocker = false
     var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
-    var smart: SmartReport? {
+    let maintenance = Maintenance()
+    var reviewTool: CareTool?
+    var smart: SmartReport? { care?.smart }
+    var care: CareReport? {
         didSet { picks[.overview] = nil }
     }
     var updates: UpdateCheck?
@@ -18,6 +24,9 @@ final class Workspace {
     var integrityReport: IntegrityReport?
     var privacySearch = ""
     var includeBrew = false
+    var careCategory = CareCategory.cleanup
+    var showingSuggestions = false
+    var confirmingRescan = false
     var showingSummary = false
     var showingGuide = !UserDefaults.standard.bool(forKey: "hasSeenGuide")
     var lastOutcome: CleanupOutcome?
@@ -32,6 +41,7 @@ final class Workspace {
     let leftovers: Leftovers
     let brew: BrewUpdates
     let catalog: AppCatalog
+    let advanced = AdvancedStorage()
     let xcode: XcodeStorage
     let docker: DockerStorage
     let cloud: CloudStorage
@@ -123,7 +133,8 @@ final class Workspace {
         next.save(to: .standard)
         scanNotice = nil
         scanner.ignored = next
-        smart = nil
+        care = nil
+        maintenance.invalidate()
         showingSummary = false
         cloudReport = nil
         if remove {
@@ -148,7 +159,8 @@ final class Workspace {
         scanner.ignored = saved
         reports.removeAll()
         picks.removeAll()
-        smart = nil
+        care = nil
+        maintenance.invalidate()
         showingSummary = false
         cloudReport = nil
         error = "The Ignore List changed in another session. No changes were made. Review the updated list and try again."
@@ -184,13 +196,36 @@ final class Workspace {
         }
     }
 
-    func startSmartScan() {
-        runScan(.overview) { scanner, progress in
-            try scanner.smartScan(progress: progress)
-        } receive: { result in
-            self.smart = result
-            self.showingSummary = true
+    typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
+
+    func careOperation(background: Bool) -> CareOperation {
+        let options = maintenance.options(background: background)
+        return { [applications, browsers, mail, integrity, startup, leftovers, catalog] scanner, progress in
+            try await scanner.careScan(options: options, applications: applications, browsers: browsers,
+                mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog,
+                isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
+    }
+
+    func startSmartScan(replacingSelection: Bool = false) {
+        guard !locked else { return }
+        if !replacingSelection && picks[.overview]?.isEmpty == false {
+            confirmingRescan = true
+            return
+        }
+        runScan(.overview, operation: careOperation(background: false)) { result in
+            self.maintenance.completed(result, background: false)
+            self.accept(result)
+        }
+    }
+
+    func accept(_ result: CareReport) {
+        care = result
+        careCategory = .cleanup
+        showingSuggestions = false
+        if let check = result.updates, check.date > (updates?.date ?? .distantPast) { updates = check }
+        if let report = result.integrity, report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
+        showingSummary = true
     }
 
     func showResults(_ page: Page) {
@@ -210,7 +245,9 @@ final class Workspace {
             reports[destination] = report
             picks[destination] = [:]
         }
+        let fromSummary = page == .overview && showingSummary
         page = destination
+        if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
     }
 
     func scanCloud(_ folder: URL) {
@@ -236,6 +273,7 @@ final class Workspace {
         operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> T,
         receive: @escaping (T) -> Void) {
         guard !locked else { return }
+        maintenance.interrupt()
         page = destination
         busy = destination
         startedAt = .now
@@ -279,6 +317,7 @@ final class Workspace {
     }
 
     private func beginOperation(_ message: String, total: Int? = nil) {
+        maintenance.invalidate()
         moving = true
         startedAt = .now
         scanNotice = nil
@@ -314,8 +353,10 @@ final class Workspace {
         beginOperation(request.progress)
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy] () -> [ActivityRecord] in
+                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
                 switch request.action {
+                case .advanced(let items):
+                    return advanced.clean(items, ignoring: ignored).map(ActivityRecord.tool)
                 case .mail(let items):
                     return mail.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .restore(let receipt):
@@ -366,7 +407,8 @@ final class Workspace {
         await loadHistory()
         history = await history?.adding(results)
         lastOutcome = CleanupOutcome(results)
-        smart = nil
+        care = nil
+        maintenance.invalidate()
         updates = nil
         cloudReport = nil
         integrityReport = nil
@@ -407,6 +449,7 @@ struct Disk {
 final class Metrics {
     private var source = MacVitals()
     let health = HealthMonitor()
+    let trends = StorageTrends()
     var disk = Disk()
     var updated = Date()
     var samples: [MacSample] = []
@@ -414,6 +457,7 @@ final class Metrics {
 
     func refresh() {
         disk = Disk()
+        trends.observe(available: disk?.available, total: disk?.total)
         updated = Date()
     }
 
@@ -421,6 +465,7 @@ final class Metrics {
 
     func start() {
         guard sampler == nil else { return }
+        refresh()
         sampler = Task { await run() }
     }
 
@@ -429,6 +474,7 @@ final class Metrics {
             samples.append(source.sample())
             if samples.count > 30 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
+            health.growth = trends.alert
             if let latest { health.check(latest, freeBytes: disk?.available) }
             try? await Task.sleep(for: .seconds(2))
         }

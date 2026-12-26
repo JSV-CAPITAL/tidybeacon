@@ -17,6 +17,7 @@ struct ToolRequest: Identifiable, Sendable {
         case privacy(PrivacyDeclaration)
         case upgrade(BrewUpdate)
         case xcode([ToolItem])
+        case advanced([ToolItem])
         case docker(DockerReport)
     }
 
@@ -24,7 +25,7 @@ struct ToolRequest: Identifiable, Sendable {
         switch action {
         case .uninstall(let app, let extras):
             ignored.overlaps(app.url) || extras.contains(where: ignored.overlaps)
-        case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items), .mail(let items):
+        case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items), .mail(let items), .advanced(let items):
             items.contains { ignored.overlaps($0.url) }
         case .cloud(let files): files.contains { ignored.contains($0.url) }
         case .restore(let file): ignored.overlaps(file.original) || ignored.overlaps(file.trashed)
@@ -45,6 +46,7 @@ struct ToolRequest: Identifiable, Sendable {
         case .privacy(let declaration): "Rechecking \(declaration.app.name) and requesting the reset"
         case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
+        case .advanced: "Rechecking package caches and installer downloads before moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
         }
     }

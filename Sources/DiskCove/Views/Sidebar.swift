@@ -15,7 +15,7 @@ struct Sidebar: View {
 
         var pages: [Page] {
             switch self {
-            case .storage: [.cleanup, .space, .downloads, .files, .duplicates, .similar, .trash]
+            case .storage: [.cleanup, .advanced, .space, .downloads, .files, .duplicates, .similar, .trash]
             case .applications: [.uninstaller, .leftovers, .updates, .startup, .integrity, .privacy]
             case .online: [.cloud, .browser, .mail]
             case .development: [.developer, .ai]
@@ -24,10 +24,12 @@ struct Sidebar: View {
     }
 
     private static let destinations: [Page] = {
-        let pages: [Page] = [.overview, .monitor] + Group.allCases.flatMap(\.pages) + [.activity, .ignored]
+        let pages: [Page] = [.overview, .assistant, .monitor] + Group.allCases.flatMap(\.pages) + [.activity, .ignored]
         assert(pages.count == Page.allCases.count && Set(pages) == Set(Page.allCases))
         return pages
     }()
+
+    private var searching: Bool { query.contains { !$0.isWhitespace } }
 
     private var matches: [Page] {
         let words = query.split(whereSeparator: \.isWhitespace)
@@ -56,8 +58,9 @@ struct Sidebar: View {
                         .background(Color.ocean.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).help(workspace.phase)
             }
-            if query.isEmpty {
+            if !searching {
                 row(.overview)
+                row(.assistant)
                 row(.monitor)
                 Divider().padding(.vertical, 6)
                 ScrollView {
@@ -104,9 +107,9 @@ struct Sidebar: View {
                 .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Find a tool")
                 .keyboardShortcut("f")
             TextField("Find a tool", text: $query).textFieldStyle(.plain).focused($finding)
-                .onSubmit { if !query.isEmpty, let first = matches.first { select(first) } }
+                .onSubmit { if searching, let first = matches.first { select(first) } }
                 .onExitCommand { resetSearch() }
-            if query.isEmpty {
+            if !searching {
                 Text("⌘F").foregroundStyle(.secondary).font(.caption).accessibilityHidden(true)
             } else {
                 Button { resetSearch() } label: { Image(systemName: "xmark.circle.fill") }
@@ -130,10 +133,11 @@ struct Sidebar: View {
 
     private func select(_ page: Page) {
         if page == .overview { workspace.showingSummary = false }
-        if !query.isEmpty {
+        if searching {
             if page == .developer { workspace.showingDocker = query.localizedStandardContains("docker") }
             if page == .monitor {
-                if query.localizedStandardContains("network") { workspace.monitorTab = .network }
+                if ["storage", "trend", "growth", "history"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .storage }
+                else if query.localizedStandardContains("network") { workspace.monitorTab = .network }
                 else if query.localizedStandardContains("health") || query.localizedStandardContains("alert") { workspace.monitorTab = .health }
                 else if query.localizedStandardContains("apps") { workspace.monitorTab = .apps }
                 else { workspace.monitorTab = .system }

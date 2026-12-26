@@ -21,8 +21,9 @@ struct BrowserReview: View {
             }
             Text("Review web and code caches for Chrome, Chromium, Brave, Edge, Vivaldi and Firefox. Sign-ins, history and saved passwords stay in place.")
                 .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Checking browser cache folders…", load: { [storage = workspace.browsers, ignored = workspace.ignored] in
-                try storage.scan(ignoring: ignored, isRunning: appIsRunning)
+            Inspection(title: "Checking browser cache folders…", load: { [storage = workspace.browsers, ignored = workspace.ignored, snapshot = workspace.reviewTool == .browser ? workspace.care?.browsers : nil, revision] in
+                if revision == 0, let snapshot { return snapshot }
+                return try storage.scan(ignoring: ignored, isRunning: appIsRunning)
             }) { report in
                 if !report.running.isEmpty {
                     Label("Quit \(report.running.formatted(.list(type: .and))) and rescan to include open browsers.",

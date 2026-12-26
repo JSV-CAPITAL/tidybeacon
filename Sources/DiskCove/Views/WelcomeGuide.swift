@@ -22,11 +22,11 @@ struct WelcomeGuide: View {
                     switch step {
                     case 0:
                         Text("Welcome to DiskCove").font(.largeTitle.bold())
-                        tip("sparkles", "Start with Overview", "See free space, live health alerts and what to review next. You decide when to start a scan.")
+                        tip("sparkles", "Start with Overview", "See free space and health alerts. Open Assistant to review findings, schedule scans or set reminders.")
                         tip("magnifyingglass", "Find a tool", "Press ⌘F to search for a task like “duplicates” or “Xcode”. Press ⌘1 to return to Overview.")
                     case 1:
                         Text("Your first Smart Scan").font(.largeTitle.bold())
-                        tip("internaldrive", "Scan on your Mac", "Check older caches and logs, Downloads and Xcode build data. The scan reads files locally and leaves everything unselected.")
+                        tip("internaldrive", "Scan on your Mac", "Review cleanup, protection, performance, apps and storage together. Online updates and Mail are off by default.")
                         tip("folder.badge.questionmark", "Choose which folders to allow", "macOS may ask for folder access. You can decline and review any skipped areas when the scan finishes.")
                     default:
                         Text("Review before you clean").font(.largeTitle.bold())

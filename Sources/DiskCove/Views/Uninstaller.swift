@@ -53,6 +53,7 @@ struct Uninstaller: View {
                 }
             }.id(measure).id(revision)
         }
+        .onAppear { if workspace.reviewTool == .unused { inactiveOnly = true } }
         .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
             let identifiers = Set(apps.compactMap(\.bundleIdentifier))
             if running != identifiers { running = identifiers }

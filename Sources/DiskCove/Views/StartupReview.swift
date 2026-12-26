@@ -7,6 +7,7 @@ struct StartupReview: View {
     @State private var revision = 0
     @State private var query = ""
     @State private var editableOnly = false
+    @State private var filter: CareTool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -31,11 +32,17 @@ struct StartupReview: View {
                 } else {
                     let editable = report.items.filter { $0.blocked == nil }
                     let visible = (editableOnly ? editable : report.items).filter { item in
-                        query.isEmpty || item.label.localizedCaseInsensitiveContains(query)
+                        if let filter, !(item.enabled == true && item.source == .userAgent && item.needsReview == (filter == .startup)) { return false }
+                        return query.isEmpty || item.label.localizedCaseInsensitiveContains(query)
                             || item.program?.localizedCaseInsensitiveContains(query) == true
                     }
                     HStack(spacing: 16) {
                         TextField("Search helpers or programs", text: $query)
+                        Picker("Review", selection: $filter) {
+                            Text("All helpers").tag(CareTool?.none)
+                            Text("Needs review").tag(CareTool?.some(.startup))
+                            Text("Other enabled user agents").tag(CareTool?.some(.agents))
+                        }.labelsHidden().fixedSize()
                         Toggle("Editable only (\(editable.count))", isOn: $editableOnly)
                     }
                     if visible.isEmpty {
@@ -55,6 +62,7 @@ struct StartupReview: View {
                 Text("\(report.items.count) helpers · \(report.skipped) skipped · Changes apply to future launches.")
                     .font(.callout).foregroundStyle(.secondary)
             }.id(revision)
+            .onAppear { filter = workspace.reviewTool }
         }
     }
 
@@ -69,6 +77,9 @@ struct StartupReview: View {
                 let path = item.program ?? shortPath(item.url)
                 Text(path).font(.callout).lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
                 Text("\(item.source.rawValue) · \(status)").font(.caption).foregroundStyle(.secondary)
+                if item.needsReview {
+                    Text("Check this helper’s identity and permissions.").font(.caption).foregroundStyle(.orange)
+                }
             }
             Spacer()
             if let reason = item.blocked {

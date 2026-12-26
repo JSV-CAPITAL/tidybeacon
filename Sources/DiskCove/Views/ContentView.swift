@@ -21,9 +21,11 @@ struct ContentView: View {
                 } else {
                     switch workspace.page {
                     case .overview:
-                        if let report = workspace.smart, workspace.showingSummary {
-                            SmartSummary(workspace: workspace, report: report)
+                        if let report = workspace.care, workspace.showingSummary {
+                            CareSummary(workspace: workspace, report: report).id(report.date)
                         } else { Overview(workspace: workspace, metrics: metrics) }
+                    case .assistant: AssistantView(workspace: workspace, metrics: metrics)
+                    case .advanced: AdvancedCleanup(workspace: workspace)
                     case .monitor: Monitor(metrics: metrics, tab: $workspace.monitorTab)
                     case .leftovers: LeftoverReview(workspace: workspace)
                     case .updates: AppUpdates(workspace: workspace)
@@ -63,7 +65,10 @@ struct ContentView: View {
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
         }
         .tint(.ocean)
-        .onAppear { metrics.start() }
+        .onAppear {
+            metrics.start()
+            workspace.maintenance.start(workspace: workspace, metrics: metrics)
+        }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .onChange(of: workspace.page) { workspace.scanNotice = nil }
@@ -75,6 +80,12 @@ struct ContentView: View {
         }
         .sheet(item: $workspace.toolRequest) { request in
             ToolConfirmation(request: request) { workspace.confirm(request) }
+        }
+        .confirmationDialog("Run a new Smart Scan?", isPresented: $workspace.confirmingRescan, titleVisibility: .visible) {
+            Button("Rescan", role: .destructive) { workspace.startSmartScan(replacingSelection: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A completed scan replaces your Smart Scan selection. Your files stay in place.")
         }
         .confirmationDialog("Replace your current selection?", isPresented: Binding(
             get: { workspace.pendingReview != nil },
@@ -123,8 +134,10 @@ struct ContentView: View {
                 scanNotice(notice)
             } else if workspace.page == .overview && summary && !workspace.locked {
                 Button("Back to Overview") { workspace.showingSummary = false }
+                ScanOptions(maintenance: workspace.maintenance)
                 Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             } else if workspace.page == .overview && !summary {
+                ScanOptions(maintenance: workspace.maintenance).disabled(workspace.locked)
                 Text("Updated \(metrics.updated.formatted(date: .omitted, time: .shortened))")
                     .foregroundStyle(.secondary).font(.callout)
                 Button { metrics.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }
@@ -132,9 +145,14 @@ struct ContentView: View {
                 Button { workspace.showingGuide = true } label: { Image(systemName: "questionmark.circle").frame(width: 22, height: 22) }
                     .buttonStyle(.borderless).disabled(workspace.locked)
                     .accessibilityLabel("DiskCove Guide").help("Open DiskCove Guide")
+            } else if workspace.reviewTool != nil && workspace.care != nil && !workspace.locked && workspace.reports[workspace.page] == nil {
+                Button("Back to Smart Scan") { workspace.showResults(.overview) }
             } else if workspace.page == .monitor {
                 Label("Live", systemImage: "circle.fill").font(.callout.weight(.medium)).foregroundStyle(.green)
             } else if let report = workspace.reports[workspace.page], !workspace.moving && !workspace.scanning {
+                if workspace.reviewTool != nil && workspace.care != nil {
+                    Button("Smart Scan") { workspace.showResults(.overview) }
+                }
                 if report.scope != .cleanup && report.scope != .downloads {
                     Button("Change Folder…") { workspace.chooseFolder(workspace.page) }
                 }

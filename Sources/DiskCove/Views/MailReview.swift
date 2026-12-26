@@ -6,7 +6,7 @@ struct MailReview: View {
     @State private var revision = 0
 
     var body: some View {
-        if revision == 0 {
+        if revision == 0 && workspace.reviewTool != .mail {
             VStack(spacing: 16) {
                 Image(systemName: "envelope.open").font(.system(size: 40, weight: .medium))
                     .foregroundStyle(Color.ocean).frame(width: 88, height: 88)
@@ -26,8 +26,9 @@ struct MailReview: View {
                     Button { revision += 1 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
                         .disabled(workspace.locked)
                 }
-                Inspection(title: "Checking downloaded copies…", load: { [mail = workspace.mail, ignored = workspace.ignored] in
-                    try mail.scan(ignoring: ignored, isRunning: appIsRunning)
+                Inspection(title: "Checking downloaded copies…", load: { [mail = workspace.mail, ignored = workspace.ignored, snapshot = workspace.care?.mail, revision] in
+                    if revision == 0, let snapshot { return snapshot }
+                    return try mail.scan(ignoring: ignored, isRunning: appIsRunning)
                 }) { report in
                     if report.running {
                         ContentUnavailableView("Mail is running", systemImage: "pause.circle",

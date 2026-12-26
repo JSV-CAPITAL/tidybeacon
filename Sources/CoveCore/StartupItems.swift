@@ -15,6 +15,8 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
     public let source: Source
     public let enabled: Bool?
     public fileprivate(set) var blocked: String?
+    // A read-only item can be entirely normal, e.g. an administrator-managed daemon.
+    public fileprivate(set) var needsReview = false
     fileprivate let stamp: Stamp
     fileprivate let override: Bool?
     fileprivate let executable: Stamp?
@@ -117,6 +119,7 @@ public struct StartupItems: Sendable {
                 items[i].blocked = "Read-only"
             } else if labels[items[i].label.lowercased()]?.count != 1 {
                 items[i].blocked = "Multiple items use this label."
+                items[i].needsReview = true
             }
         }
         try Task.checkCancellation()
@@ -179,6 +182,7 @@ public struct StartupItems: Sendable {
         let enabled = settings == nil || CFGetTypeID(disabled as CFTypeRef) != CFBooleanGetTypeID()
             ? nil : override ?? !(disabled as? Bool ?? false)
         let blocked: String?
+        var needsReview = false
         if source != .userAgent {
             blocked = "Managed by the administrator."
         } else if enabled == nil {
@@ -186,8 +190,10 @@ public struct StartupItems: Sendable {
         } else if !FileItem.eligible(file) || directory.st_uid != getuid() || getuid() == 0 || geteuid() != getuid()
                     || (file.st_mode | directory.st_mode) & 0o022 != 0 {
             blocked = "Check ownership and permissions."
+            needsReview = true
         } else if executable == nil {
             blocked = "Couldn’t verify the executable."
+            needsReview = true
         } else if url.lastPathComponent != label + ".plist"
                     || label.wholeMatch(of: /[a-zA-Z][a-zA-Z0-9-]*(\.[a-zA-Z0-9_-]+)+/) == nil
                     || ["com.apple", "org.diskcove", "system"].contains(where: { label.lowercased() == $0 || label.lowercased().hasPrefix($0 + ".") })
@@ -198,7 +204,7 @@ public struct StartupItems: Sendable {
             blocked = nil
         }
         return StartupItem(url: url, label: label, program: program, source: source, enabled: enabled,
-                           blocked: blocked, stamp: Stamp(file), override: override, executable: executable)
+                           blocked: blocked, needsReview: needsReview, stamp: Stamp(file), override: override, executable: executable)
     }
 
     static func unmanagedStatus(_ output: String) -> Bool {

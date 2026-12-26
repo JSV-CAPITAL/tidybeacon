@@ -25,10 +25,10 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         self.signature = signature
     }
 
-    static func capture(_ url: URL, label: String) throws -> ToolItem? {
+    static func capture(_ url: URL, label: String, accepting: ((stat) -> Bool)? = nil) throws -> ToolItem? {
         var digest = SHA256()
         var modified = Date.distantPast
-        let bytes = try walk(url) { next, info in
+        let bytes = try walk(url, accepting: accepting) { next, info in
             let time = info.st_mtimespec
             modified = max(modified, Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9))
             let stamp = Stamp(info)
@@ -44,7 +44,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         try walk(url, record: nil)
     }
 
-    private static func walk(_ url: URL, record: ((URL, stat) -> Void)?) throws -> Int64? {
+    private static func walk(_ url: URL, accepting: ((stat) -> Bool)? = nil, record: ((URL, stat) -> Void)?) throws -> Int64? {
         guard url.isFileURL, directoryInfo(url.deletingLastPathComponent()) != nil,
               let root = metadata(url), root.st_mode & S_IFMT != S_IFLNK else { return nil }
         var bytes: Int64 = 0
@@ -53,6 +53,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         while let next = queue.popLast() {
             try Task.checkCancellation()
             guard next.lastPathComponent.lowercased() != ".git", let info = metadata(next),
+                  accepting?(info) != false,
                   info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0
             else { return nil }
             let type = info.st_mode & S_IFMT
@@ -79,13 +80,18 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
 }
 
 // lsof +D can report open files AND exit 1 if another path had no match.
-func directoryIsIdle(_ dir: URL) -> Bool {
+func directoryIsIdle(_ dir: URL, regularFile: Bool = false) -> Bool {
+    if regularFile {
+        guard FileItem.capture(dir) != nil else { return false }
+    } else {
+        guard directoryInfo(dir) != nil else { return false }
+    }
     let task = Process()
     let output = Pipe()
     let fd = output.fileHandleForReading.fileDescriptor
     guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { return false }
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-    task.arguments = ["-nP", "-F", "p", "+D", dir.path]
+    task.arguments = ["-nP", "-F", "p"] + (regularFile ? [] : ["+D"]) + [dir.path]
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = output
     task.standardError = output

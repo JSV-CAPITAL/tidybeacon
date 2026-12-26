@@ -106,7 +106,7 @@ struct SmartSummary: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 5) {
-                Text(partial ? "Partial scan" : "Scan complete").font(.headline)
+                Text(partial ? "Partial file scan" : "File checks complete").font(.headline)
                 if partial {
                     Button("What was skipped?") { showSkipped = true }
                         .buttonStyle(.link).popover(isPresented: $showSkipped) { skippedChecks }
