@@ -25,9 +25,9 @@ The bundle is for local use. Public distribution requires a separate signing and
 | Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
 | Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
-| Space Explorer · ⌘O | Drill into large subfolders, reveal files in Finder or use **What Grew?** to see which items changed size between scans. |
+| Space Explorer · ⌘O | Explore a proportional storage map, reveal files in Finder or use **What Grew?** to compare scans. |
 | Duplicates · ⇧⌘D | Find exact copies by length, streaming SHA-256 and byte comparison. Preview a file or choose which copies to keep by modification date. |
-| Large & Old | Scan Downloads or a folder in your home directory. Filter by age or size, search paths and sort by size or modification date. |
+| Large & Old | Scan Downloads or a folder in your home directory. Combine size, age, file type and path filters. Choose modification or recorded last-use dates. |
 | Similar Images | Compare two images side by side. Check resolution, size, date and path, then choose which versions to keep. |
 | iCloud Drive | Review sync status and sizes in iCloud Drive. Remove selected local downloads while keeping the originals in iCloud. |
 | Browser Cleanup | Inspect web and code caches by browser and profile. Move selected cache folders to Trash after quitting the browser. |
@@ -46,7 +46,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 | System Monitor → Running Apps | Sort visible apps by CPU or resident memory. Switch to an app, request a normal quit, or open Login Items and Activity Monitor. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, choose a free-space threshold and optionally enable or snooze macOS notifications. |
-| Menu bar | Click the waveform and CPU percentage for memory, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
+| Menu bar | Click the CPU percentage for the top apps by memory or CPU, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review cleanup results, restore eligible files with **Put Back**, and check permission resets, startup changes, updates and Docker prunes. The list clears when you quit. |
 
 Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
@@ -57,7 +57,11 @@ Choose **Scan Downloads** to check `~/Downloads` and eligible subfolders. The ca
 
 Nothing is selected automatically. The review sheet lists every selection, including files hidden by another category or search. Finish active downloads, eject mounted installers and keep any unique originals you need. DiskCove skips recognizable partial downloads, including common browser suffixes and aria2 markers, and checks again before moving a file. Some downloaders write directly to the final name.
 
-## What Grew?
+## Space Explorer
+
+In **Map**, each tile’s area represents its share of the scanned folder’s allocated space. Hover for the name, size and percentage. Open a folder to drill down, click a file to reveal it in Finder or use the path controls to jump back. In folders with more than 12 entries the last tile groups the smaller items. Click that tile or **List all** to reach every entry, including items too small to draw. The map only counts eligible scanned files and stays read-only.
+
+### What Grew?
 
 In **Space Explorer**, scan a folder, choose **What Grew?** and click **Save Baseline**. After downloading or moving files, rescan the same folder. DiskCove ranks the biggest increases and decreases by allocated space. Click a growing folder to explore its current contents. An item can disappear from the results if it moved, was renamed or no longer qualifies for the scan.
 
@@ -155,7 +159,11 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 **Duplicates** offers **Smart Selection → Keep Oldest** or **Keep Newest** by modification date. These actions select the extra copies in visible groups and leave groups with existing selections alone. A search matches whole groups, including copies whose names differ. Ties use the first path in alphabetical order. Open a group to preview a file with Quick Look. **Keep Only** retains that file and selects every other member of its group. **Clear All** also clears hidden selections. The estimate excludes the retained copy.
 
-Large & Old starts with files occupying at least 100 MB on disk **or** last modified at least 90 days ago. Age is based on modification time. An old file can still be in daily use. Choose **All files** to see every eligible file in the folder. This view lets you select unique originals individually. Moving synced files can affect other devices.
+**Large & Old** starts with files occupying at least 100 MB on disk **or** last modified at least 90 days ago. Use **AND** to require both limits. **Any size** and **Any age** turn off their respective limits. Choose a file type or search a path to narrow the results. **Reset** restores the starting filters.
+
+Choose **Last Used** to look up local Spotlight dates for this scan. DiskCove requires a recorded use count or usage history to accept a date. Unknown dates sort last and never satisfy an age condition. A file can still qualify by size with **OR**. Usage records can be incomplete or stale. Rescan to refresh them.
+
+**Select Shown** and **Deselect Shown** affect all matching files in the selected category, including rows below the fold. Changing filters preserves your choices. The footer flags hidden selections and **Review Selection** lists every selected path. Check unique originals carefully. Moving synced files can affect other devices.
 
 **Similar Images** searches for close visual matches such as resized and recompressed images. Click a thumbnail to compare two versions side by side. In larger groups, use the arrow keys to change the right image or hold Option while pressing an arrow key to change the left image. Each side skips the other image. **Select for Trash** updates the gallery, and **Done** returns to it. DiskCove locks the last remaining image in each group and rechecks both files before a move. Color, brightness and aspect ratio can match across different photos, so review the images yourself.
 
@@ -172,6 +180,8 @@ The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supporte
 File checks and the macOS Trash call are separate operations. Avoid changing or syncing the files during a move. Duplicate matching compares the main data stream. Tags, extended attributes, resource forks and folder context can differ.
 
 ### Running Apps
+
+Open the menu bar panel to see the three highest readings by **Memory** or **CPU**. Samples update about every two seconds while the panel is visible. CPU needs two samples. Hover over the rows to pause the ranking, click another app to switch to it or choose **Running Apps** for the full list.
 
 Running Apps samples regular GUI apps every three seconds while the view is open. Each row covers the main process only. A CPU reading of 100% means one full core. Resident memory can include shared pages. Helpers, background services and the differences between memory measures explain why these rows need not add up to system totals.
 

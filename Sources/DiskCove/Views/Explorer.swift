@@ -1,13 +1,14 @@
 import SwiftUI
 import CoveCore
 
+private enum ExplorerMode: String { case map, folders, files, changes }
+
 struct Explorer: View {
     let report: Report
     let root: URL
     let ignored: IgnoreList
-    private enum Mode: String { case folders, files, changes }
     @State private var trail: [URL] = []
-    @SceneStorage("explorerMode") private var mode = Mode.folders
+    @SceneStorage("explorerMode") private var mode = ExplorerMode.map
     private var folder: URL { trail.last ?? root }
 
     var body: some View {
@@ -17,14 +18,32 @@ struct Explorer: View {
                 Button { _ = trail.popLast() } label: { Image(systemName: "chevron.left") }
                     .keyboardShortcut("[", modifiers: .command)
                     .disabled(trail.isEmpty || mode == .changes).accessibilityLabel("Back to parent folder")
-                Text(mode == .changes ? root.lastPathComponent : trail.isEmpty ? "All scanned items" : shortPath(folder))
-                    .font(.headline).lineLimit(1).truncationMode(.middle)
-                    .help(mode == .changes ? root.path : folder.path)
+                if !trail.isEmpty && mode != .changes {
+                    Button(root.lastPathComponent) { trail.removeAll() }
+                        .buttonStyle(.link).lineLimit(1).truncationMode(.middle)
+                        .accessibilityLabel("Back to \(root.lastPathComponent)").help(root.path)
+                    if trail.count > 1 {
+                        Menu {
+                            ForEach(trail.dropLast(), id: \.self) { ancestor in
+                                Button(ancestor.lastPathComponent) {
+                                    trail = Array(trail.prefix { $0 != ancestor }) + [ancestor]
+                                }
+                            }
+                        } label: { Image(systemName: "ellipsis") }
+                        .fixedSize().accessibilityLabel("Enclosing folders")
+                    }
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                let current = mode == .changes ? root : folder
+                Text(current.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
+                    .help(current.path)
                 Spacer()
                 Picker("Show", selection: $mode) {
-                    Text("By folder").tag(Mode.folders)
-                    Text("Largest files").tag(Mode.files)
-                    Text("What Grew?").tag(Mode.changes)
+                    Text("Map").tag(ExplorerMode.map)
+                    Text("By folder").tag(ExplorerMode.folders)
+                    Text("Largest files").tag(ExplorerMode.files)
+                    Text("What Grew?").tag(ExplorerMode.changes)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             if mode == .changes {
@@ -33,8 +52,8 @@ struct Explorer: View {
                     mode = .folders
                 }
             } else {
-                Breakdown(files: report.files, folder: folder, largest: mode == .files) { trail.append($0) }
-                    .id(folder).id(mode)
+                Breakdown(files: report.files, folder: folder, mode: $mode) { trail.append($0) }
+                    .id(folder).id(mode == .files)
             }
         }
     }
@@ -43,10 +62,11 @@ struct Explorer: View {
 private struct Breakdown: View {
     let files: [FileItem]
     let folder: URL
-    let largest: Bool
+    @Binding var mode: ExplorerMode
+    private var largest: Bool { mode == .files }
     let enter: (URL) -> Void
     @State private var entries: [SpaceEntry]?
-    @State private var total: Int64 = 0
+    @State private var map = SpaceMap([])
     private let colors: [Color] = [.ocean, .teal, .purple, .orange, .pink, .indigo]
 
     var body: some View {
@@ -55,9 +75,16 @@ private struct Breakdown: View {
                 if entries.isEmpty {
                     ContentUnavailableView("No files to show", systemImage: "folder",
                                            description: Text("No eligible files were found in this folder."))
+                } else if mode == .map && map.total > 0 {
+                    FolderMap(entries: entries, map: map, enter: enter, showList: { mode = .folders })
                 } else {
-                    Text("\(bytes(total)) on disk").font(.title2.bold())
-                    bar(entries)
+                    Text("\(bytes(map.total)) on disk").font(.title2.bold())
+                    if map.total == 0 {
+                        Text("These files have no allocated blocks to show on the map.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        bar(entries)
+                    }
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(entries.indices, id: \.self) { i in
@@ -75,13 +102,13 @@ private struct Breakdown: View {
         .task {
             let rows = await SpaceEntry.summarize(files, in: folder, largest: largest)
             guard !Task.isCancelled else { return }
-            total = rows.reduce(0) { $0 + $1.allocated }
+            map = SpaceMap(rows)
             entries = rows
         }
     }
 
     private func share(_ entry: SpaceEntry) -> Double {
-        total > 0 ? Double(entry.allocated) / Double(total) : 0
+        map.total > 0 ? Double(entry.allocated) / Double(map.total) : 0
     }
 
     private func bar(_ entries: [SpaceEntry]) -> some View {

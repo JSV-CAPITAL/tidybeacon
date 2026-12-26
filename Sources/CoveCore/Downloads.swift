@@ -44,19 +44,25 @@ public extension FileQuery {
     struct Batch: Sendable {
         public fileprivate(set) var files: [FileItem] = []
         public fileprivate(set) var total: Int64 = 0
+
+        public func selectedCount(in picks: [URL: Int64]) -> Int {
+            picks.isEmpty ? 0 : files.reduce(0) { $0 + (picks[$1.url] == nil ? 0 : 1) }
+        }
+
+        public func setSelected(_ selected: Bool, in picks: inout [URL: Int64]) {
+            for file in files { picks[file.url] = selected ? file.allocated : nil }
+        }
     }
 
-    func grouped(in report: Report) async -> [Downloads.Category: Batch] {
-        let files = await results(in: report)
+    func grouped(in report: Report, lastUse: [URL: Date]? = nil) async -> [Downloads.Category: Batch] {
+        let files = await results(in: report, lastUse: lastUse)
         var groups: [Downloads.Category: Batch] = [.all: Batch(files: files)]
         for file in files {
             if Task.isCancelled { return [:] }
             groups[.all]?.total += file.allocated
-            if report.scope == .downloads {
-                let type = Downloads.category(of: file)
-                groups[type, default: Batch()].files.append(file)
-                groups[type]?.total += file.allocated
-            }
+            let type = Downloads.category(of: file)
+            groups[type, default: Batch()].files.append(file)
+            groups[type]?.total += file.allocated
         }
         return groups
     }

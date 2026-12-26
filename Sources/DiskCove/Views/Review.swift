@@ -204,6 +204,7 @@ struct QuickLookButton: View {
 struct FileLine: View {
     let file: FileItem
     var workspace: Workspace?
+    var lastUsed: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(file.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
@@ -211,7 +212,9 @@ struct FileLine: View {
                 .truncationMode(.middle).font(.callout).foregroundStyle(.secondary)
         }.help(file.url.path)
         Spacer()
-        Text(file.modified.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(.secondary).font(.callout)
+        Text(lastUsed ?? file.modified.formatted(date: .abbreviated, time: .omitted))
+            .foregroundStyle(.secondary).font(.callout)
+            .help(lastUsed.map { "Last used · \($0)" } ?? "Last modified")
         Text(bytes(file.allocated)).monospacedDigit().frame(minWidth: 70, alignment: .trailing)
         if let workspace { IgnoreButton(workspace: workspace, url: file.url) }
     }

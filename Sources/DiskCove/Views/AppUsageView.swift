@@ -2,12 +2,39 @@ import SwiftUI
 import ServiceManagement
 import CoveCore
 
-private struct RunningApp: Identifiable {
+struct RunningApp: Identifiable {
     let id: NSRunningApplication
     let pid: pid_t
     let name: String
     let sample: AppUsage?
     let cpu: Double?
+
+    @MainActor static func snapshot(previous: [Self]) -> [Self] {
+        let old = Dictionary(previous.compactMap { row in row.sample.map { (row.pid, $0) } },
+                             uniquingKeysWith: { first, _ in first })
+        return NSWorkspace.shared.runningApplications.compactMap { app in
+            let pid = app.processIdentifier
+            guard app.activationPolicy == .regular, !app.isTerminated, pid > 1 else { return nil }
+            let sample = AppUsage.read(pid: pid)
+            return Self(id: app, pid: pid, name: app.localizedName ?? "App \(pid)",
+                        sample: sample, cpu: sample?.cpu(since: old[pid]))
+        }
+    }
+
+    static func ranked(_ rows: [Self], by metric: AppUsage.Metric) -> [Self] {
+        rows.sorted {
+            let a = metric.value(for: $0.sample, cpu: $0.cpu) ?? -1
+            let b = metric.value(for: $1.sample, cpu: $1.cpu) ?? -1
+            return a == b ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : a > b
+        }
+    }
+
+    func reading(_ metric: AppUsage.Metric) -> String {
+        switch metric {
+        case .memory: sample?.residentBytes.formatted(.byteCount(style: .memory)) ?? "—"
+        case .cpu: cpu?.formatted(.percent.precision(.fractionLength(1))) ?? "—"
+        }
+    }
 
     var current: NSRunningApplication? {
         guard let app = NSRunningApplication(processIdentifier: pid), app == id,
@@ -29,26 +56,17 @@ private struct RunningApp: Identifiable {
 
 struct AppUsageView: View {
     @State private var rows: [RunningApp] = []
-    @State private var byCPU = false
+    @State private var metric = AppUsage.Metric.memory
     @State private var candidate: RunningApp?
     @State private var error: String?
-
-    private var ranked: [RunningApp] {
-        rows.sorted {
-            let a = byCPU ? ($0.cpu ?? -1) : Double($0.sample?.residentBytes ?? -1)
-            let b = byCPU ? ($1.cpu ?? -1) : Double($1.sample?.residentBytes ?? -1)
-            return a == b ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : a > b
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Running apps").font(.title2.bold())
                 Spacer()
-                Picker("Sort by", selection: $byCPU) {
-                    Text("Memory").tag(false)
-                    Text("CPU").tag(true)
+                Picker("Sort by", selection: $metric) {
+                    ForEach(AppUsage.Metric.allCases, id: \.self) { Text($0.rawValue) }
                 }.pickerStyle(.segmented).fixedSize()
                 Button { error = nil; refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("Refresh running apps").help("Refresh running apps")
@@ -69,7 +87,7 @@ struct AppUsageView: View {
                     Divider()
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(ranked) { app in
+                            ForEach(RunningApp.ranked(rows, by: metric)) { app in
                                 row(app)
                                 Divider().padding(.leading, 56)
                             }
@@ -111,20 +129,12 @@ struct AppUsageView: View {
     }
 
     private func refresh() {
-        let old = Dictionary(rows.compactMap { row in row.sample.map { (row.pid, $0) } },
-                             uniquingKeysWith: { first, _ in first })
-        rows = NSWorkspace.shared.runningApplications.compactMap { app in
-            let pid = app.processIdentifier
-            guard app.activationPolicy == .regular, !app.isTerminated, pid > 1 else { return nil }
-            let sample = AppUsage.read(pid: pid)
-            return RunningApp(id: app, pid: pid, name: app.localizedName ?? "App \(pid)",
-                              sample: sample, cpu: sample?.cpu(since: old[pid]))
-        }
+        rows = RunningApp.snapshot(previous: rows)
     }
 
     private func row(_ app: RunningApp) -> some View {
-        let cpu = app.cpu?.formatted(.percent.precision(.fractionLength(1))) ?? "—"
-        let memory = app.sample?.residentBytes.formatted(.byteCount(style: .memory)) ?? "—"
+        let cpu = app.reading(.cpu)
+        let memory = app.reading(.memory)
         return HStack(spacing: 14) {
             HStack(spacing: 10) {
                 if let icon = app.id.icon {

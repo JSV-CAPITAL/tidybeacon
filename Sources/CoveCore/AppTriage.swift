@@ -1,4 +1,3 @@
-import CoreServices
 import Foundation
 
 public struct AppTriage: Sendable {
@@ -40,10 +39,7 @@ public struct AppTriage: Sendable {
 
 extension Applications {
     public func triage(measure: Bool, ignoring ignored: IgnoreList) throws -> AppTriage {
-        try triage(measure: measure, ignoring: ignored) { url in
-            guard let item = MDItemCreateWithURL(nil, url as CFURL) else { return nil }
-            return MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
-        }
+        try triage(measure: measure, ignoring: ignored, lastUse: spotlightLastUse)
     }
 
     func triage(measure: Bool, ignoring ignored: IgnoreList, lastUse: (URL) -> Date?) throws -> AppTriage {

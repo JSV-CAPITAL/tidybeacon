@@ -53,10 +53,10 @@ struct StartPanel: View {
     private var details: String {
         switch page {
         case .downloads: "See what takes up space in Downloads. Filter by file type and age, preview files and choose what to move to Trash."
-        case .files: "Start with Downloads or choose a folder. Review files of at least 100 MB or last modified 90 days ago or earlier. Adjust the filters to see everything else."
+        case .files: "Start with Downloads or choose a folder. Combine size, file type and age to find large files you rarely use. Switch to Last Used to check Spotlight dates."
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
         case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Cleanup."
-        case .space: "Choose a folder inside your home directory. See its largest files, or save its sizes in What Grew? to compare after your next scan. Your files stay in place."
+        case .space: "Choose a folder inside your home directory. Explore the storage map or save a baseline in What Grew? to compare later. Your files stay in place."
         default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
         }
     }

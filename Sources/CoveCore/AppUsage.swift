@@ -2,6 +2,16 @@ import Darwin
 import Foundation
 
 public struct AppUsage: Sendable {
+    public enum Metric: String, CaseIterable, Sendable {
+        case memory = "Memory"
+        case cpu = "CPU"
+
+        public func value(for sample: AppUsage?, cpu: Double?) -> Double? {
+            guard let sample else { return nil }
+            return self == .memory ? Double(sample.residentBytes) : cpu
+        }
+    }
+
     let pid: pid_t
     let startSeconds: UInt64
     let startMicros: UInt64

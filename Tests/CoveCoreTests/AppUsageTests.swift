@@ -2,6 +2,24 @@ import XCTest
 @testable import CoveCore
 
 final class AppUsageTests: XCTestCase {
+    func testRankingDistinguishesPendingSamplesFromZeroUsageAndChangesOrderByMetric() {
+        func sample(_ bytes: Int64, _ ticks: UInt64) -> AppUsage {
+            AppUsage(pid: 42, startSeconds: 10, startMicros: 20, sampled: 200, busy: ticks, residentBytes: bytes)
+        }
+        let old = AppUsage(pid: 42, startSeconds: 10, startMicros: 20, sampled: 100, busy: 50, residentBytes: 0)
+        let idle = sample(400, 50)
+        let busy = sample(100, 250)
+        let cpu = AppUsage.Metric.cpu
+        let memory = AppUsage.Metric.memory
+        XCTAssertNil(cpu.value(for: busy, cpu: busy.cpu(since: nil)))
+        XCTAssertNil(memory.value(for: nil, cpu: nil))
+        XCTAssertNil(cpu.value(for: nil, cpu: 1))
+        XCTAssertEqual(cpu.value(for: idle, cpu: idle.cpu(since: old)), 0)
+        XCTAssertEqual(cpu.value(for: busy, cpu: busy.cpu(since: old)), 2)
+        XCTAssertEqual(memory.value(for: idle, cpu: nil), 400)
+        XCTAssertEqual(memory.value(for: busy, cpu: 2), 100)
+    }
+
     func testCPUUsesOneCoreAsTheUnitAndRejectsReusedProcessIDs() {
         func reading(_ time: UInt64, _ ticks: UInt64, pid: Int32 = 42, start: UInt64 = 20) -> AppUsage {
             AppUsage(pid: pid, startSeconds: 10, startMicros: start, sampled: time, busy: ticks, residentBytes: 100)
