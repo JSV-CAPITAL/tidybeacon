@@ -27,7 +27,7 @@ public enum SpaceCategory: String, Sendable, CaseIterable {
         }
     }
 
-    fileprivate static func file(_ ext: String) -> Self {
+    static func file(_ ext: String) -> Self {
         switch ext {
         case "gguf", "safetensors", "mlmodel": .models
         case "doc", "docx", "pages", "numbers", "key", "pdf", "txt", "md", "csv", "xls", "xlsx", "ppt", "pptx", "rtf":
@@ -41,17 +41,21 @@ public enum SpaceCategory: String, Sendable, CaseIterable {
     }
 }
 
-/// Keep only relative names in memory. Store identity for files eligible for a preview.
+/// Keep only relative names in memory. Preserve identity for preview and individual file review.
 final class SpacePreview: Sendable {
     let stamp: Stamp
-    init(_ info: stat) { stamp = Stamp(info) }
+    let canPreview: Bool
+    init(_ info: stat, canPreview: Bool) {
+        stamp = Stamp(info)
+        self.canPreview = canPreview
+    }
 }
 
 public extension SpaceEntry {
-    var canPreview: Bool { preview != nil }
+    var canPreview: Bool { preview?.canPreview == true }
 
     func previewURL() -> URL? {
-        guard let preview, directoryInfo(id.deletingLastPathComponent()) != nil,
+        guard let preview, preview.canPreview, directoryInfo(id.deletingLastPathComponent()) != nil,
               let info = metadata(id), FileItem.eligible(info), Stamp(info) == preview.stamp else { return nil }
         return id
     }
@@ -126,12 +130,13 @@ public struct SpaceInventory: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case inaccessible, changed, tooMany
+        case inaccessible, changed, tooMany, selection
         var errorDescription: String? {
             switch self {
             case .inaccessible: "Select a readable local folder or volume outside the Ignore List. Links and online-only folders are excluded."
             case .changed: "The selected location changed or could not be read. Check your access or reconnect the drive and try again."
             case .tooMany: "This location has too many direct children or hard links to map safely. Choose a smaller folder."
+            case .selection: "A selection changed, became inaccessible or is protected. No files were moved. Rescan and review your selection."
             }
         }
     }
@@ -307,12 +312,15 @@ private struct Walk {
                       info.st_nlink == 1 || links.insert(info.st_ino).inserted else { continue }
                 guard links.count < 1_000_000 else { throw SpaceInventory.Failure.tooMany }
                 let allocated = info.st_blocks * 512
-                let kind = category ?? SpaceCategory.file((name as NSString).pathExtension.lowercased())
+                let ext = category == nil ? (name as NSString).pathExtension.lowercased() : ""
+                let kind = category ?? SpaceCategory.file(ext)
                 guard allocated <= Int64.max - categories[kind, default: 0] else { throw SpaceInventory.Failure.changed }
                 categories[kind, default: 0] += allocated
-                let previewable = category == nil && (kind == .documents || kind == .media) &&
+                let previewable = kind == .documents || kind == .media
+                let reviewable = category == nil && (previewable || ExplorerSelection.archives.contains(ext)) &&
                     !name.hasPrefix(".") && FileItem.eligible(info)
-                child = Node(name: name, allocated: allocated, count: 1, preview: previewable ? SpacePreview(info) : nil)
+                child = Node(name: name, allocated: allocated, count: 1,
+                             preview: reviewable ? SpacePreview(info, canPreview: previewable) : nil)
                 largest.consider(child, in: url)
             default: continue
             }

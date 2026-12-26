@@ -7,7 +7,8 @@ extension SmartCleanup.Category {
         switch self {
         case .caches: "Unchanged for 30 days or more. Apps may rebuild caches."
         case .logs: "At least 30 days old. Keep any needed for troubleshooting."
-        case .copies: "Keep the oldest exact copy. Tags and other metadata can differ."
+        case .copies, .personalCopies: "Keep the oldest exact copy. Tags and other metadata can differ."
+        case .largeFiles: "Check each personal file. Large files and old files may still be useful."
         case .browser: "Quit browsers first. Pages may load more slowly."
         case .installers: "At least seven days old. Eject mounted installers first."
         case .xcode: "Quit Xcode and finish builds. Generated files may need rebuilding."
@@ -61,26 +62,35 @@ struct SmartSummary: View {
                         report.cleanup.groups.reduce(0) { $0 + $1.bytes }, report.cleanup.skipped) {
                         workspace.review(report.cleanup)
                     }
-                    if let files = report.downloads, let copies = report.duplicates {
+                    FolderCoverage(report: report)
+                    if let files = report.downloads {
                         row(.downloads, "All downloads",
-                            "\(files.files.count.formatted()) \(files.files.count == 1 ? "file" : "files") · Review by type",
+                            "\(files.files.count.formatted()) \(files.files.count == 1 ? "file" : "files") · Review by type or app",
                             files.files.reduce(0) { $0 + $1.allocated },
                             files.skipped) {
                             if let review = report.allDownloads { workspace.review(review) }
                         }
-                        row(.files, "Large or old downloads",
+                    }
+                    if let files = report.files {
+                        row(.files, "Large or old files",
                             "\(report.largeOrOld.count.formatted()) \(report.largeOrOld.count == 1 ? "file" : "files") · At least 100 MB or 90 days old",
                             report.largeOrOld.bytes, files.skipped) {
                             workspace.review(files)
                         }
-                        row(.duplicates, "Duplicates in Downloads",
+                    }
+                    if let copies = report.duplicates {
+                        row(.duplicates, "Exact duplicates",
                             "\(copies.groups.count.formatted()) \(copies.groups.count == 1 ? "group" : "groups") · one copy kept per group",
                             copies.groups.reduce(0) { $0 + CopySelection.oldest.savings(in: $1) }, copies.skipped) {
                             workspace.review(copies)
                         }
-                    } else {
-                        Label("Downloads unavailable or excluded. Check folder access and rescan.", systemImage: "folder.badge.questionmark")
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(18).panel()
+                    }
+                    if let images = report.similar {
+                        row(.similar, "Similar images",
+                            "\(images.groups.count.formatted()) groups · Compare before choosing what to keep",
+                            images.groups.reduce(0) { $0 + $1.bytes }, images.skipped) {
+                            workspace.review(images)
+                        }
                     }
                     row(.developer, "Xcode build data", "Generated folders with no changes for seven days",
                         report.xcode.reduce(0) { $0 + ($1.bytes ?? 0) }, report.xcodeSkipped) {
@@ -152,15 +162,18 @@ struct SmartSummary: View {
             if report.cleanup.skipped > 0 {
                 LabeledContent("Quick Cleanup", value: "\(report.cleanup.skipped.formatted()) skipped")
             }
-            if let files = report.downloads {
+            if let files = report.files {
                 if files.skipped > 0 {
-                    LabeledContent("Downloads", value: "\(files.skipped.formatted()) skipped")
+                    LabeledContent("File inventory", value: "\(files.skipped.formatted()) skipped")
                 }
                 if report.comparisonSkipped > 0 {
                     LabeledContent("Duplicate comparisons", value: "\(report.comparisonSkipped.formatted()) skipped")
                 }
-            } else {
-                Text("The Downloads folder was unavailable or excluded. Check folder access and the Ignore List.")
+                if report.imageComparisonSkipped > 0 {
+                    LabeledContent("Image comparisons", value: "\(report.imageComparisonSkipped.formatted()) skipped")
+                }
+            } else if !report.coverage.isEmpty {
+                Text("No chosen folders were available. Check access and the Ignore List.")
             }
             if report.xcodeSkipped > 0 {
                 LabeledContent("Xcode build data", value: "\(report.xcodeSkipped.formatted()) skipped")
@@ -235,7 +248,7 @@ struct SmartSummary: View {
                     }.lineLimit(1).truncationMode(.middle).help(file.url.path)
                     Spacer()
                     Text(bytes(file.bytes)).monospacedDigit()
-                    if kind == .copies, let item = file.previewFile { QuickLookButton(file: item, workspace: workspace, preview: $preview) }
+                    if file.keeper != nil || kind == .largeFiles, let item = file.previewFile { QuickLookButton(file: item, workspace: workspace, preview: $preview) }
                     RevealButton(url: file.url)
                 }.padding(.leading, 46).padding(.trailing, 16).padding(.vertical, 4)
                 Divider()

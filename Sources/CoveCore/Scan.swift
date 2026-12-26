@@ -62,10 +62,13 @@ public struct Report: Sendable {
     public internal(set) var scope: Scope
     let home: URL
     var spaceRootStamp: Stamp?
+    var folders: [(url: URL, stamp: Stamp)] = []
+    public var roots: [URL] { folders.map(\.url) }
     public internal(set) var groups: [Group] = []
     public internal(set) var files: [FileItem] = []
     public var examined = 0
     public internal(set) var ignored = 0
+    public internal(set) var excluded = 0
     public var skipped = 0
     public var issues: [String] = []
     public var date = Date()
@@ -101,6 +104,10 @@ public struct Scanner: Sendable {
     init(home: URL) { self.home = home }
 
     public func scan(_ scope: Scope, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {
+        try scan(scope, includeInstallers: true, progress: progress)
+    }
+
+    func scan(_ scope: Scope, includeInstallers: Bool, progress: @Sendable (String, Int) -> Void) throws -> Report {
         var report = Report(scope: scope, home: home)
         switch scope {
         case .downloads:
@@ -108,6 +115,7 @@ public struct Scanner: Sendable {
             report.scope = .downloads
         case .cleanup:
             for kind in [Kind.caches, .logs, .installers] {
+                if kind == .installers && !includeInstallers { continue }
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 let files = try walk(root, kind: kind, report: &report, progress: progress)
                 let buckets = Dictionary(grouping: files) { file in
@@ -148,15 +156,18 @@ public struct Scanner: Sendable {
         if result.skipped > 0 { report.issues.append("\(result.skipped) files couldn’t be compared.") }
     }
 
-    func allowed(_ root: URL) -> Bool {
-        guard root.isFileURL, root.pathComponents.starts(with: home.pathComponents),
-              root.pathComponents.count > home.pathComponents.count else { return false }
+    public func allowed(_ root: URL) -> Bool {
+        guard root.isFileURL, (root.host() ?? "").isEmpty, root.query() == nil, root.fragment() == nil,
+              !root.path.contains("\0"), root.pathComponents.starts(with: home.pathComponents),
+              root.pathComponents.count > home.pathComponents.count,
+              let device = directoryInfo(home)?.st_dev else { return false }
         var dir = home
         for part in root.pathComponents.dropFirst(home.pathComponents.count) {
             dir.append(path: part, directoryHint: .isDirectory)
-            guard !part.hasPrefix("."), readableDirectory(dir) != nil, !excluded(dir) else { return false }
+            guard !part.hasPrefix("."), readableDirectory(dir)?.st_dev == device, !excluded(dir) else { return false }
         }
-        return true
+        return (try? dir.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true
+            && !FileManager.default.isUbiquitousItem(at: dir)
     }
 
     private func readableDirectory(_ url: URL) -> stat? {
@@ -200,25 +211,27 @@ public struct Scanner: Sendable {
 
     private func excluded(_ dir: URL) -> Bool {
         let name = dir.lastPathComponent.lowercased()
-        if ["library", "applications", "node_modules", "deriveddata", "vendor"].contains(name) { return true }
-        if metadata(dir.appending(path: ".git")) != nil { return true }
+        if ["library", "applications", "node_modules", "deriveddata", "vendor", "keychains"].contains(name)
+            || name.hasSuffix(".photoslibrary") || name.hasSuffix(".sparsebundle") { return true }
+        if metadata(dir.appending(path: ".git")) != nil || errno != ENOENT { return true }
         if !dir.pathExtension.isEmpty {
             return (try? dir.resourceValues(forKeys: [.isPackageKey]).isPackage) != false
         }
         return false
     }
 
-    private func walk(_ root: URL, kind: Kind?, report: inout Report,
-                      progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
+    func walk(_ root: URL, kind: Kind?, report: inout Report,
+              progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
         let phase = kind?.rawValue ?? "Reading folder"
         progress(phase, report.examined)
         guard !ignored.contains(root) else { report.ignored += 1; return [] }
-        let downloads = root.pathComponents.starts(with: downloadsRoot.pathComponents)
+        let checkTransfer = kind == nil || kind == .installers
         guard let base = readableDirectory(root), !excluded(root) else {
             report.skip("Couldn’t open \(root.path). Check access in System Settings.")
             return []
         }
         if case .space = report.scope { report.spaceRootStamp = Stamp(base) }
+        else if kind == nil { report.folders = [(root, Stamp(base))] }
         var stack = [root]
         var found: [FileItem] = []
         while let dir = stack.popLast() {
@@ -242,15 +255,17 @@ public struct Scanner: Sendable {
                     report.skip("Couldn’t inspect \(url.path).")
                     continue
                 }
-                guard info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { continue }
+                guard info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0
+                else { report.excluded += 1; continue }
                 if (info.st_mode & S_IFMT) == S_IFDIR {
                     if kind == .caches && managedCache(url) { continue }
                     if (kind == .caches || kind == .logs) && AIStorage.reserved(url, home: home) { continue }
                     if kind != .installers && !excluded(url) { stack.append(url) }
+                    else { report.excluded += 1 }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
-                          !downloads || Downloads.isComplete(file) {
+                          !checkTransfer || Downloads.isComplete(file) {
                     found.append(file)
-                }
+                } else { report.excluded += 1 }
             }
         }
         return found

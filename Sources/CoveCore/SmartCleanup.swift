@@ -6,6 +6,8 @@ public struct SmartCleanup: Sendable {
         case caches = "App caches"
         case logs = "Old logs"
         case copies = "Extra copies in Downloads"
+        case personalCopies = "Extra copies in selected folders"
+        case largeFiles = "Large or old files"
         case browser = "Browser caches"
         case installers = "Installers"
         case xcode = "Xcode build data"
@@ -71,7 +73,7 @@ public struct SmartCleanup: Sendable {
             switch group.id {
             case .caches: category = .caches
             case .logs: category = .logs
-            case .copies: category = .copies
+            case .copies: category = smart.coverage.count == 1 && smart.downloads != nil ? .copies : .personalCopies
             default: continue
             }
             try append(category, files(group.files, keeping: group.keepers))
@@ -80,6 +82,20 @@ public struct SmartCleanup: Sendable {
         try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
         try append(.xcode, tools(smart.xcode))
         try append(.mail, tools(mail))
+        if let report = smart.files, smart.largeOrOld.count > 0 {
+            // A second cleanup category must never offer a keeper from either comparison.
+            var compared = Set<URL>()
+            for group in (smart.duplicates?.groups ?? []) + (smart.similar?.groups ?? []) {
+                try Task.checkCancellation()
+                compared.formUnion(group.files.map(\.url))
+            }
+            let candidates = try report.files.filter {
+                try Task.checkCancellation()
+                return FileQuery.Filter.candidates.includes($0, on: report.date)
+                    && !compared.contains($0.url) && Downloads.category(of: $0) != .installers
+            }
+            try append(.largeFiles, files(candidates))
+        }
         self.sections = sections
         count = seen.count
         bytes = sections.reduce(0) { $0 + $1.bytes }
@@ -94,7 +110,12 @@ public struct SmartCleanup: Sendable {
         for section in sections {
             let items = section.items.filter { selection.contains($0.url) }
             guard !items.isEmpty else { continue }
-            if section.id.recommended { files.formUnion(items.map(\.url)) }
+            if section.id.recommended || section.id == .personalCopies { files.formUnion(items.map(\.url)) }
+            if section.id == .largeFiles {
+                guard let report = smart.files, let plan = TrashPlan(report: report, selection: Set(items.map(\.url)))
+                else { return nil }
+                plans.append(plan)
+            }
             if section.id == .installers { installers.formUnion(items.map(\.url)) }
             groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }))
         }

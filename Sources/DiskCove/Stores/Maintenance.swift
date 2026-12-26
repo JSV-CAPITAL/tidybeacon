@@ -20,10 +20,23 @@ final class Maintenance {
         didSet { defaults.set(reminderAnchor, forKey: "reminderAnchor") }
     }
     private var retryAfter: Date?
+    let protection: Protection
+    private var appsAnchor: Date { didSet { defaults.set(appsAnchor, forKey: "appsAnchor") } }
+    var watchApps: Bool {
+        didSet {
+            resetMalwareCheck()
+            appsAnchor = .now
+            defaults.set(watchApps, forKey: "malwareApps")
+        }
+    }
     var malware: Bool { didSet { defaults.set(malware, forKey: "careMalware") } }
     private(set) var checkingMalware = false
-    private(set) var malwareProblem: String?
-    private var malwareRetry: Date?
+    private var retries: [ProtectionHistory.Action: (until: Date, message: String)] = [:]
+    var malwareProblem: String? {
+        guard !retries.isEmpty else { return nil }
+        return retries.map { "\($0.key.rawValue) · \($0.value.message) Retry after \($0.value.until.formatted())." }
+            .sorted().joined(separator: "\n")
+    }
     private var malwareAnchor: Date { didSet { defaults.set(malwareAnchor, forKey: "malwareAnchor") } }
     private var downloadsAnchor: Date { didSet { defaults.set(downloadsAnchor, forKey: "downloadsAnchor") } }
     var malwareSchedule: Cadence {
@@ -40,7 +53,7 @@ final class Maintenance {
             defaults.set(watchDownloads, forKey: "malwareDownloads")
         }
     }
-    var nextMalware: Date? { malwareSchedule.next(after: malwareAnchor).map { max($0, malwareRetry ?? .distantPast) } }
+    var nextMalware: Date? { malwareSchedule.next(after: malwareAnchor).map { max($0, retries[.quick]?.until ?? .distantPast) } }
     private var versionAnchor: Date? {
         didSet { defaults.set(versionAnchor, forKey: "versionAnchor") }
     }
@@ -76,14 +89,27 @@ final class Maintenance {
             dismissReminder()
         }
     }
+    var folders: [URL] {
+        didSet { defaults.set(folders.map(\.path), forKey: "smartFolders") }
+    }
+    var compareImages: Bool { didSet { defaults.set(compareImages, forKey: "smartImages") } }
+    let home: URL
     var mail: Bool { didSet { defaults.set(mail, forKey: "careMail") } }
     var updates: Bool { didSet { defaults.set(updates, forKey: "careUpdates") } }
     var signatures: Bool { didSet { defaults.set(!signatures, forKey: "skipSignatures") } }
     var nextScan: Date? { schedule.next(after: scanAnchor).map { max($0, retryAfter ?? .distantPast) } }
     var nextReminder: Date? { reminders.next(after: reminderAnchor) }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.defaults = defaults
+        protection = Protection(defaults: defaults)
+        watchApps = defaults.bool(forKey: "malwareApps")
+        appsAnchor = defaults.object(forKey: "appsAnchor") as? Date ?? .now
+        self.home = home
+        folders = (defaults.stringArray(forKey: "smartFolders") ?? [home.appending(path: "Downloads").path])
+            .filter { $0.hasPrefix("/") && !$0.contains("\0") }
+            .map { URL(filePath: $0, directoryHint: .isDirectory) }
+        compareImages = defaults.bool(forKey: "smartImages")
         malware = defaults.bool(forKey: "careMalware")
         malwareAnchor = defaults.object(forKey: "malwareAnchor") as? Date ?? .now
         downloadsAnchor = defaults.object(forKey: "downloadsAnchor") as? Date ?? .now
@@ -104,7 +130,9 @@ final class Maintenance {
 
     func options(background: Bool) -> CareOptions {
         CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures,
-                    includeMalware: !background && malware)
+                    includeMalware: !background && malware,
+                    fileFolders: background ? folders.filter { $0.path == home.appending(path: "Downloads").path } : folders,
+                    includeSimilar: !background && compareImages)
     }
 
     func start(workspace: Workspace, metrics: Metrics) {
@@ -113,16 +141,23 @@ final class Maintenance {
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
                 if !workspace.locked {
+                    if scan == nil { protection.updateIfDue(workspace: workspace, metrics: metrics) }
                     if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && scan == nil {
                         run(workspace: workspace, metrics: metrics)
                     } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
                         checkVersions(workspace: workspace, metrics: metrics)
-                    } else if scan == nil, Date() >= (malwareRetry ?? .distantPast) {
-                        if malwareSchedule.due(since: malwareAnchor, now: .now) {
-                            checkMalware(.quick, workspace: workspace, metrics: metrics)
-                        } else if watchDownloads {
-                            checkMalware(.downloads(since: downloadsAnchor), workspace: workspace, metrics: metrics)
+                    } else if scan == nil, !protection.refreshing {
+                        let now = Date()
+                        var scopes = [MalwareScope]()
+                        if let nextMalware, nextMalware <= now {
+                            scopes.append(.quick)
+                        } else if watchDownloads, now >= (retries[.downloads]?.until ?? .distantPast) {
+                            scopes.append(.downloads(since: downloadsAnchor))
                         }
+                        if watchApps, now >= (retries[.applications]?.until ?? .distantPast) {
+                            scopes.append(.applications(since: appsAnchor))
+                        }
+                        if !scopes.isEmpty { checkMalware(scopes, workspace: workspace, metrics: metrics) }
                     }
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {
@@ -210,41 +245,54 @@ final class Maintenance {
 
     func resetMalwareCheck() {
         if checkingMalware { interrupt() }
-        malwareProblem = nil
-        malwareRetry = nil
+        retries.removeAll()
     }
 
-    private func checkMalware(_ scope: MalwareScope, workspace: Workspace, metrics: Metrics) {
+    private func checkMalware(_ scopes: [MalwareScope], workspace: Workspace, metrics: Metrics) {
         checkingMalware = true
-        let started = Date()
         let ignored = workspace.ignored
-        let job = Task.detached(priority: .utility) { [engine = workspace.malware] in
-            try engine.scan(scope, ignoring: ignored)
-        }
         scan = Task {
-            let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
-            guard !Task.isCancelled else { return }
+            for scope in scopes {
+                guard !Task.isCancelled else { return }
+                let started = Date()
+                let job = Task.detached(priority: .utility) { [engine = workspace.malware] in
+                    try engine.scan(scope, ignoring: ignored)
+                }
+                let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
+                guard !Task.isCancelled else { return }
+                guard ignored == workspace.ignored else { break }
+                let action = ProtectionHistory.Action(scope)
+                switch result {
+                case .success(let report):
+                    if report.needsRetry {
+                        retries[action] = (.now + 3600, "Incomplete scan.")
+                    } else {
+                        retries[action] = nil
+                        switch scope {
+                        case .quick:
+                            malwareAnchor = started
+                            downloadsAnchor = started
+                            retries[.downloads] = nil
+                        case .applications: appsAnchor = started
+                        case .downloads: downloadsAnchor = started
+                        default: break
+                        }
+                    }
+                    if action != .quick, report.checked == 0, !report.partial { continue }
+                    workspace.acceptMalware(report)
+                    if !report.findings.isEmpty {
+                        metrics.health.notify("malware", title: "ClamAV flagged files",
+                            body: "Review Malware Scan in DiskCove. No files were moved.", since: started)
+                    }
+                case .failure(let error):
+                    protection.history.record(action, failed: true)
+                    retries[action] = (.now + 3600, error.localizedDescription)
+                    metrics.health.notify("malwareUnavailable", title: "Malware scan unavailable",
+                        body: "Open Malware Scan to check the engine and signatures.", since: started)
+                }
+            }
             checkingMalware = false
             scan = nil
-            guard ignored == workspace.ignored else { return }
-            switch result {
-            case .success(let report):
-                malwareProblem = nil
-                malwareRetry = nil
-                if case .quick = scope { malwareAnchor = started }
-                if !report.truncated { downloadsAnchor = started }
-                if case .downloads = scope, report.checked == 0, !report.partial { return }
-                workspace.acceptMalware(report)
-                if !report.findings.isEmpty {
-                    metrics.health.notify("malware", title: "ClamAV flagged files",
-                        body: "Review Malware Scan in DiskCove. No files were moved.", since: started)
-                }
-            case .failure(let error):
-                malwareProblem = error.localizedDescription
-                malwareRetry = .now + 3600
-                metrics.health.notify("malwareUnavailable", title: "Malware scan unavailable",
-                    body: "Open Malware Scan to check the engine and signatures.", since: started)
-            }
         }
     }
 

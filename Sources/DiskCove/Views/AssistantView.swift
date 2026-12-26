@@ -7,38 +7,53 @@ struct ScanOptions: View {
     @State private var open = false
 
     var body: some View {
-        @Bindable var maintenance = workspace.maintenance
         return Button { open = true } label: { Label(title, systemImage: "slider.horizontal.3") }
-            .popover(isPresented: $open) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Smart Scan options").font(.title2.bold())
-                    Toggle("Check installed app signatures", isOn: $maintenance.signatures)
-                    Text("This local check can take several minutes. It doesn’t detect malware.")
-                        .foregroundStyle(.secondary)
-                    Divider()
-                    Text("Manual scans only").font(.headline)
-                    Toggle("Include ClamAV Quick Scan", isOn: $maintenance.malware)
-                    Text("Set up local signatures in Malware Scan first.").foregroundStyle(.secondary)
-                    Toggle("Include Mail downloads", isOn: $maintenance.mail)
-                    Text("macOS may request access to local attachments. Quit Mail before scanning.")
-                        .foregroundStyle(.secondary)
-                    Toggle("Check for app updates online", isOn: $maintenance.updates)
-                    Text("Matches the public Homebrew catalog locally.")
-                        .foregroundStyle(.secondary)
-                    if maintenance.updates && workspace.brew.available {
-                        Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
-                            .disabled(workspace.locked)
-                        Text("Also runs brew during manual update checks this session. Homebrew can request package metadata online.")
-                            .foregroundStyle(.secondary)
-                    }
-                    Divider()
+            .sheet(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        Text("Applies to your next scan.").font(.callout)
+                        Text("Smart Scan options").font(.title2.bold())
                         Spacer()
                         Button("Done") { open = false }.keyboardShortcut(.defaultAction)
                     }
-                }.fixedSize(horizontal: false, vertical: true).padding(20).frame(width: 350)
+                    Picker("Options", selection: $locations) {
+                        Text("File locations").tag(true)
+                        Text("Other checks").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    ScrollView {
+                        if locations { ScanFolders(workspace: workspace) }
+                        else { checks }
+                    }
+                    Divider()
+                    Text("Settings are saved on this Mac and apply to your next scan.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(22).frame(width: 482, height: 515)
             }
+    }
+
+    @State private var locations = true
+    private var checks: some View {
+        @Bindable var maintenance = workspace.maintenance
+        return VStack(alignment: .leading, spacing: 12) {
+            Toggle("Check installed app signatures", isOn: $maintenance.signatures)
+            Text("This local check can take several minutes. It doesn’t detect malware.")
+                .foregroundStyle(.secondary)
+            Divider()
+            Text("Manual scans only").font(.headline)
+            Toggle("Include ClamAV Quick Scan", isOn: $maintenance.malware)
+            Text("Quick Scan checks Downloads and LaunchAgents independently of File locations. Set up ClamAV in Malware Scan first.").foregroundStyle(.secondary)
+            Toggle("Include Mail downloads", isOn: $maintenance.mail)
+            Text("macOS may request access to local attachments. Quit Mail before scanning.")
+                .foregroundStyle(.secondary)
+            Toggle("Check for app updates online", isOn: $maintenance.updates)
+            Text("Matches the public Homebrew catalog locally.")
+                .foregroundStyle(.secondary)
+            if maintenance.updates && workspace.brew.available {
+                Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
+                    .disabled(workspace.locked)
+                Text("Also runs brew during manual update checks this session. Homebrew can request package metadata online.")
+                    .foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(2)
     }
 }
 
@@ -62,10 +77,9 @@ struct AssistantView: View {
                     alertRow(alert, tab: .storage)
                 }
                 if let advice = metrics.health.processAdvice { alertRow(advice, tab: .apps) }
-                if !workspace.detections.isEmpty || maintenance.malwareProblem != nil {
+                if workspace.protectionWarning {
                     HStack {
-                        Label(workspace.detections.isEmpty ? "Background malware scan needs attention" :
-                            "\(workspace.detections.count) flagged by ClamAV", systemImage: "exclamationmark.shield")
+                        Label(workspace.protectionStatus, systemImage: "exclamationmark.shield")
                             .foregroundStyle(.orange)
                         Spacer()
                         Button("Review Malware Scan") { workspace.page = .malware }

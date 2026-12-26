@@ -64,6 +64,37 @@ final class SimilarImagesTests: XCTestCase {
         XCTAssertNil(SimilarImages.preview(linked, maxPixelSize: 64))
     }
 
+    func testSmartComparisonAcrossFoldersExcludesEveryImageFromLargeFilePicks() throws {
+        let home = try fixture()
+        let pictures = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        let desktop = home.appending(path: "Desktop", directoryHint: .isDirectory)
+        for dir in [pictures, desktop] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        }
+        let first = try image(pictures, "first.png")
+        let other = try image(desktop, "other.jpg", width: 160)
+        for file in [first, other] {
+            try FileManager.default.setAttributes([.modificationDate: Date.now - 130 * 86_400], ofItemAtPath: file.url.path)
+        }
+        try Data("invalid".utf8).write(to: desktop.appending(path: "broken.jpg"))
+        let scanner = CoveCore.Scanner(home: home)
+        let scan = try scanner.smartScan(fileFolders: [pictures, desktop], includeSimilar: true)
+        XCTAssertEqual(scan.imageComparisonSkipped, 1)
+        XCTAssertEqual(scan.comparisonSkipped, 0)
+        XCTAssertTrue(scan.isPartial)
+        XCTAssertEqual(scan.largeOrOld.count, 2)
+        XCTAssertTrue(try SmartCleanup(smart: scan, browsers: [], mail: []).sections.isEmpty)
+        let report = try XCTUnwrap(scan.similar)
+        XCTAssertEqual(report.groups.first?.files.count, 2)
+        XCTAssertEqual(try scanner.rescan(report).groups.first?.files.count, 2)
+        XCTAssertNil(TrashPlan(report: report, selection: [first.url, other.url]))
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: [other.url]))
+        XCTAssertTrue(plan.comparesImages)
+        XCTAssertNil(plan.execute { XCTAssertEqual($0, other.url) }.first?.failure)
+        try Data("changed".utf8).write(to: first.url)
+        XCTAssertNotNil(plan.execute { _ in XCTFail("Retained image changed") }.first?.failure)
+    }
+
     func testReviewRequiresAKeeperAndRefusesChangedKeeper() throws {
         let home = try fixture()
         let dir = home.appending(path: "Pictures", directoryHint: .isDirectory)

@@ -78,7 +78,7 @@ struct DiskCoveApp: App {
         MenuBarExtra(isInserted: $showMenuMonitor) {
             MenuMonitor(workspace: workspace, metrics: metrics)
         } label: {
-            MenuReading(metrics: metrics)
+            MenuReading(metrics: metrics, workspace: workspace)
         }
         .menuBarExtraStyle(.window)
     }
@@ -91,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace else { return .terminateNow }
-        if workspace.moving {
+        if workspace.moving || workspace.maintenance.protection.refreshing {
             workspace.error = "An operation is still running. Quit again once it finishes."
             return .terminateCancel
         }

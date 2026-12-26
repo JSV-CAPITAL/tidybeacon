@@ -158,7 +158,7 @@ struct ContentView: View {
                 if report.scope != .cleanup && report.scope != .downloads {
                     Button("Change Folder…") { workspace.chooseFolder(workspace.page) }
                 }
-                Button { workspace.start(report.scope) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                Button { workspace.rescan(report) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.scanNotice?.id)

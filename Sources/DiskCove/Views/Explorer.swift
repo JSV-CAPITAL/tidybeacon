@@ -8,7 +8,10 @@ extension Workspace {
     func explore(_ root: URL) {
         runScan(.space) { scanner, progress in
             try scanner.explore(root, progress: progress)
-        } receive: { self.exploration = $0 }
+        } receive: {
+            self.explorerSelection = ExplorerSelection()
+            self.exploration = $0
+        }
     }
 }
 
@@ -36,7 +39,7 @@ struct Explorer: View {
                 VStack(spacing: 16) {
                     TileIcon(page: .space).scaleEffect(1.3).padding(.bottom, 8)
                     Text("Explore your storage").font(.title.bold())
-                    Text("Map a drive or folder, see what grew and find the right cleanup tool. DiskCove reads local file metadata and leaves your files in place. macOS may ask for access.")
+                    Text("Map a drive or folder, see what grew and select individual files for review. Scanning leaves your files in place. External drives are read-only. macOS may ask for access.")
                         .font(.system(size: 14)).lineSpacing(3).multilineTextAlignment(.center)
                         .foregroundStyle(.secondary).frame(maxWidth: 430)
                     HStack {
@@ -103,7 +106,7 @@ private struct SpaceResults: View {
                 }.popover(isPresented: $details) { coverage }
             }.font(.callout).foregroundStyle(.secondary)
             if report.summarized {
-                Label("Large scan · Open a folder to scan it in detail.", systemImage: "folder.badge.magnifyingglass")
+                Label("Large scan · Open a folder for a fresh, detailed scan.", systemImage: "folder.badge.magnifyingglass")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
@@ -133,20 +136,31 @@ private struct SpaceResults: View {
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             if mode == .changes {
-                StorageChanges(comparison: StorageComparison(inventory: report), date: report.date) {
-                    if report.summarized { workspace.explore($0) }
-                    else { trail = [$0]; mode = .folders }
+                StorageChanges(workspace: workspace, inventory: report) { url, review in
+                    trail = [url]
+                    mode = review ? .files : .folders
                 }
             } else if mode == .categories {
                 categories
+            } else if folder != root && (report.summarized || mode == .files) {
+                Inspection(title: "Reading \(folder.lastPathComponent)…", load: { [scanner = workspace.scanner, folder] in
+                    try scanner.explore(folder)
+                }) { focused in
+                    if focused.skipped > 0 {
+                        Text("\(focused.skipped.formatted()) skipped in this folder.").foregroundStyle(.secondary)
+                    }
+                    breakdown(focused)
+                }.id(folder)
             } else {
-                Breakdown(workspace: workspace, report: report, folder: folder, mode: $mode) {
-                    if report.summarized { workspace.explore($0) }
-                    else { trail.append($0) }
-                }
-                    .id(folder).id(mode == .files)
+                breakdown(report)
             }
+            ExplorerFooter(workspace: workspace)
         }
+    }
+
+    private func breakdown(_ inventory: SpaceInventory) -> some View {
+        Breakdown(workspace: workspace, report: inventory, folder: folder, mode: $mode) { trail.append($0) }
+            .id(folder).id(mode == .files)
     }
 
     private var coverage: some View {
@@ -159,7 +173,7 @@ private struct SpaceResults: View {
                 Text("Scans skip other users’ private homes on this Mac, selected system databases and credential folders. \(report.protected.formatted()) protected locations excluded.")
             }
             if report.summarized {
-                Text("This large scan keeps top-level sizes, categories and the largest 1,000 files. Scanning a folder replaces this map.")
+                Text("This large scan keeps top-level sizes, categories and the largest 1,000 files. Open a folder for details.")
             }
             if report.wholeVolume && report.used == nil { Text("Volume usage is unavailable.") }
             if report.skipped > 0 {
@@ -231,7 +245,8 @@ private struct Breakdown: View {
                     ContentUnavailableView("No files to show", systemImage: "folder",
                                            description: Text("No local files could be measured here. Check Scan details for skipped locations."))
                 } else if mode == .map && map.total > 0 {
-                    FolderMap(entries: entries, map: map, enter: enter, preview: showPreview, showList: { mode = .folders })
+                    FolderMap(workspace: workspace, report: report, entries: entries, map: map,
+                              enter: enter, preview: showPreview, showList: { mode = .folders })
                 } else {
                     Text(largest ? "\(bytes(map.total)) · \(entries.count.formatted()) largest files" : "\(bytes(map.total)) on disk")
                         .font(.title2.bold())
@@ -291,6 +306,9 @@ private struct Breakdown: View {
 
     private func row(_ entry: SpaceEntry, color: Color) -> some View {
         HStack(spacing: 12) {
+            if !entry.folder {
+                ExplorerPick(workspace: workspace, inventory: report, entry: entry)
+            }
             Button {
                 if entry.folder { enter(entry.id) } else { reveal(entry.id) }
             } label: {
@@ -318,5 +336,95 @@ private struct Breakdown: View {
             }
             RevealButton(url: entry.id)
         }.padding(.trailing, 8)
+    }
+}
+
+struct ExplorerPick: View {
+    let workspace: Workspace
+    let inventory: SpaceInventory
+    let entry: SpaceEntry
+    var tile = false
+    @State private var eligible = false
+    private var selected: Bool { workspace.explorerSelection.contains(entry.id) }
+
+    var body: some View {
+        Color.clear.frame(width: tile ? 24 : 18, height: tile ? 24 : 18)
+            .overlay {
+                if eligible || selected {
+                    Button {
+                        if selected { workspace.explorerSelection.remove(entry.id) }
+                        else if !workspace.explorerSelection.select(entry, in: inventory) {
+                            eligible = false
+                            workspace.error = "This file changed or is protected. Rescan before selecting it."
+                        }
+                    } label: {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: tile ? 20 : 17, weight: .medium))
+                            .foregroundStyle(tile ? Color.white : selected ? Color.ocean : Color.secondary)
+                            .background(tile ? Color.black.opacity(0.3) : .clear, in: Circle())
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(workspace.locked)
+                    .accessibilityLabel("\(selected ? "Deselect" : "Select") \(entry.id.lastPathComponent)")
+                    .help(selected ? "Remove from selection" : "Select for review")
+                }
+            }
+            .task(id: entry.id) {
+                eligible = false
+                let allowed = await inventory.selectable(entry)
+                if !Task.isCancelled { eligible = allowed }
+            }
+    }
+}
+
+private struct ExplorerFooter: View {
+    let workspace: Workspace
+    @State private var showSelection = false
+    private var picked: ExplorerSelection { workspace.explorerSelection }
+
+    var body: some View {
+        if picked.count == 0 {
+            Text("Select local documents, media, archives and installers using the circles. Protected locations and external drives are read-only.")
+                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(spacing: 12) {
+                Button("\(picked.count.formatted()) selected") { showSelection.toggle() }
+                    .popover(isPresented: $showSelection) { selection }
+                Text("\(bytes(picked.bytes)) on disk").font(.headline).monospacedDigit()
+                Spacer()
+                Button("Clear") { workspace.explorerSelection = ExplorerSelection() }
+                Button("Review Selection") {
+                    workspace.runScan(.space) { [picked] scanner, progress in
+                        progress("Rechecking selected files", 0)
+                        return try picked.plan(using: scanner)
+                    } receive: { workspace.plan = $0 }
+                }.buttonStyle(.borderedProminent)
+            }.disabled(workspace.locked)
+        }
+    }
+
+    private var selection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Selected across folders").font(.headline)
+            Text("Starting a new scan clears this selection.").foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(picked.selected) { file in
+                        HStack {
+                            Text(shortPath(file.url)).lineLimit(1).truncationMode(.middle).help(file.url.path)
+                            Spacer()
+                            Text(bytes(file.allocated)).monospacedDigit()
+                            RevealButton(url: file.url)
+                            Button {
+                                if picked.count == 1 { showSelection = false }
+                                workspace.explorerSelection.remove(file.url)
+                            } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Deselect \(file.url.lastPathComponent)")
+                        }
+                    }
+                }
+            }.frame(height: min(240, CGFloat(picked.count) * 36))
+        }.padding(18).frame(width: 430)
     }
 }

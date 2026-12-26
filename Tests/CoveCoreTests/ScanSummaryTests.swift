@@ -33,7 +33,8 @@ final class ScanSummaryTests: XCTestCase {
         var copies = Report(scope: .duplicates(home), home: home)
         copies.skipped = 5
         let report = SmartReport(suggestions: [], cleanup: Report(scope: .cleanup, home: home),
-                                 downloads: downloads, duplicates: copies, xcode: [], xcodeSkipped: 0,
+                                 coverage: [], files: downloads, downloads: downloads, duplicates: copies, similar: nil,
+                                 xcode: [], xcodeSkipped: 0,
                                  date: .now, largeOrOld: (0, 0))
         XCTAssertTrue(report.isPartial)
         XCTAssertEqual(report.comparisonSkipped, 1)

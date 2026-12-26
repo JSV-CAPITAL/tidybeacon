@@ -112,8 +112,8 @@ struct Overview: View {
             } else if scan.isPartial {
                 add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")
             }
-            if scan.largeOrOld.count > 0, workspace.reports[.files] == nil, let report = scan.downloads {
-                add(.files, "Review large or old downloads", "At least 100 MB or last changed 90 days ago or more",
+            if scan.largeOrOld.count > 0, workspace.reports[.files] == nil, let report = scan.files {
+                add(.files, "Review large or old files", "At least 100 MB or last changed 90 days ago or more",
                     amount: scan.largeOrOld.bytes, report: report)
             }
             if !scan.xcode.isEmpty {

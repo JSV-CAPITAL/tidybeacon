@@ -3,15 +3,16 @@ import CoveCore
 
 struct MenuReading: View {
     let metrics: Metrics
+    let workspace: Workspace
 
     var body: some View {
         let cpu = metrics.latest?.cpuText ?? "—"
         HStack(spacing: 4) {
-            Image(systemName: metrics.health.alertCount > 0 ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
+            Image(systemName: metrics.health.alertCount > 0 || workspace.protectionWarning ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
             Text(cpu).monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("DiskCove CPU load \(cpu). \(metrics.health.summary)")
+        .accessibilityLabel("DiskCove CPU load \(cpu). \(metrics.health.summary). \(workspace.protectionStatus)")
         .onAppear { metrics.start() }
     }
 }
@@ -70,12 +71,14 @@ struct MenuMonitor: View {
             Button { open(.health) } label: { HealthBadge(health: metrics.health) }
                 .buttonStyle(.plain).disabled(workspace.locked).help("View health monitoring")
             Divider()
-            if !workspace.detections.isEmpty {
-                Button { open(nil) } label: {
-                    Label("Review \(workspace.detections.count) flagged by ClamAV", systemImage: "exclamationmark.shield")
-                        .foregroundStyle(.orange)
-                }.buttonStyle(.plain).disabled(workspace.locked)
-            }
+            Button { open(nil) } label: {
+                HStack {
+                    Label(workspace.protectionStatus, systemImage: workspace.protectionWarning ? "exclamationmark.shield" : "shield")
+                        .foregroundStyle(workspace.protectionWarning ? Color.orange : Color.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(workspace.locked).help("Open Malware Scan")
             if let advice = metrics.health.processAdvice {
                 Button { open(.apps) } label: {
                     Label(advice, systemImage: "cpu").font(.callout).foregroundStyle(.orange)

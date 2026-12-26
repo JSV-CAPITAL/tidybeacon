@@ -59,6 +59,7 @@ final class CareScanTests: XCTestCase {
         XCTAssertNil(care.updates)
         XCTAssertNil(care.mail)
         XCTAssertEqual(checks[.malware]?.status, .off)
+        XCTAssertEqual(checks[.similar]?.status, .off)
         XCTAssertEqual(checks[.updates]?.status, .off)
         XCTAssertEqual(checks[.mail]?.status, .off)
         XCTAssertEqual(checks[.browser]?.count, 1)
@@ -70,6 +71,22 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(care.smart.suggestedFileCount, 1)
         XCTAssertFalse(care.isPartial)
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Downloads/B").path))
+    }
+
+    func testSelectedScopesDistinguishPartialUnavailableAndDisabled() async throws {
+        let home = try prepare()
+        let blocked = home.appending(path: "Library", directoryHint: .isDirectory)
+        let downloads = home.appending(path: "Downloads", directoryHint: .isDirectory)
+        for (roots, status) in [([downloads, blocked], CareStatus.partial), ([blocked], .unavailable), ([], .off)] {
+            let care = try await Self.scan(home, options: .init(fileFolders: roots, includeSimilar: true))
+            for tool in [CareTool.files, .duplicates, .similar] {
+                XCTAssertEqual(care.checks.first { $0.id == tool }?.status, status)
+            }
+            XCTAssertEqual(care.smart.isPartial, !roots.isEmpty)
+            XCTAssertEqual(care.smart.coverage.count, roots.count)
+            XCTAssertEqual(care.smart.files?.roots, roots.count == 2 ? [downloads] : nil)
+            XCTAssertFalse(care.cleanup.sections.contains { $0.id == .copies })
+        }
     }
 
     func testOptionalChecksDistinguishUnavailableSkippedAndOff() async throws {

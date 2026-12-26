@@ -19,7 +19,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.16.0
+## Getting around in 0.17.0
 
 The first time DiskCove shows the guide, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
 
@@ -35,13 +35,13 @@ Check the action and selected size before confirming. **Activity** separates com
 
 | Tool | How it works |
 | --- | --- |
-| Smart Scan · ⇧⌘R | Review 14 checks across Cleanup, Protection, Performance, Applications and Storage. Use Smart Cleanup to review eligible items together. |
+| Smart Scan · ⇧⌘R | Review 15 checks across Cleanup, Protection, Performance, Applications and Storage. Use Smart Cleanup to review eligible items together. |
 | Assistant | Review recommendations and schedule local checks and maintenance reminders. |
 | Advanced Cleanup | Inspect package caches and incomplete installers. Review protected device backups, shared package stores, simulators and Xcode data separately. |
-| Downloads · ⌘J | Browse local downloads by type and space used. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
+| Downloads · ⌘J | Browse downloads by file type or source app. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
 | Ignore List | Exclude files and folders from cleanup across launches. Use the crossed-out eye beside a result to protect it or its parent folder. |
 | Quick Cleanup · ⌘R | Review old app cache files, selected log types, and downloaded installers. Expand groups to see individual paths, sizes and dates. |
-| Space Explorer · ⌘O | Scan the startup disk, a local drive or a folder. Preview files, compare categories or use **What Grew?** to compare scans. |
+| Space Explorer · ⌘O | Scan the startup disk, a local drive or a folder. Select files across folders, preview them and review growth in **What Grew?**. |
 | Duplicates · ⇧⌘D | Find exact copies by length, streaming SHA-256 and byte comparison. Preview a file or choose which copies to keep by modification date. |
 | Large & Old | Scan Downloads or a folder in your home directory. Combine size, age, file type and path filters. Choose modification or recorded last-use dates. |
 | Similar Images | Compare two images side by side. Check resolution, size, date and path, then choose which versions to keep. |
@@ -50,7 +50,7 @@ Check the action and selected size before confirming. **Activity** separates com
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
 | AI Storage | Compare local models and review old assistant caches. Shared Ollama data, logs and temporary folders stay protected. |
 | Trash Review | Measure your Trash by volume, search names and reveal individual items in Finder. |
-| Malware Scan | Check local files with optional ClamAV. Review flagged downloads and restore quarantined items. |
+| Malware Scan | Set up optional ClamAV, update signatures, schedule checks, review protection history and restore quarantined downloads. |
 | App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
@@ -72,19 +72,21 @@ Closing the window leaves DiskCove running. Toggle **Show CPU load in the menu b
 
 ## Downloads
 
-Choose **Scan Downloads** to check `~/Downloads` and eligible subfolders. The category buttons show count and allocated space by filename extension. Search and size or age filters update those totals. Click the eye beside a file for Quick Look, or the magnifying glass to reveal it in Finder. Large & Old also supports previews.
+Choose **Scan Downloads** to check `~/Downloads` and eligible subfolders. Choose **File Type** or **App** to see counts and allocated space. Grouping by app reads the local download agent label from macOS quarantine metadata. The label may be inaccurate. Missing or unsupported labels appear as **Unknown app**. DiskCove does not need browsing history or download URLs. Search and size or age filters update those totals. Click the eye beside a file for Quick Look, or the magnifying glass to reveal it in Finder. Large & Old also supports previews.
 
 Nothing is selected automatically. The review sheet lists every selection, including files hidden by another category or search. Finish active downloads, eject mounted installers and keep any unique originals you need. DiskCove skips recognizable partial downloads, including common browser suffixes and aria2 markers, and checks again before moving a file. Some downloaders write directly to the final name.
 
 ## Space Explorer
 
-Choose **Scan Startup Disk**, a connected local drive or **Choose Folder** (⌘O). macOS may request access. The map measures allocated blocks without opening file contents. It stays read-only even for locations that you can explore but cannot clean. Links, online-only items, nested volumes and some system locations are excluded. Hard links are counted once. Skipped paths and unaccounted space help explain differences from reported usage. Shared APFS storage and snapshots can also affect totals.
+Choose **Scan Startup Disk**, a connected local drive or **Choose Folder** (⌘O). macOS may request access. The map measures allocated blocks without opening file contents. External drives and protected locations are read-only. Links, online-only items, nested volumes and some system locations are excluded. Hard links are counted once. Skipped paths and unaccounted space help explain differences from reported usage. Shared APFS storage and snapshots can also affect totals.
 
 Drill into folders on the map or in the list. Open **Categories** to see estimated totals based on paths and file types and go to the relevant review. The largest-files view lists up to 1,000 items. Very large scans keep a summary and let you rescan a folder to see more detail. Scanning the startup disk skips other users’ private homes, selected system databases and common credential folders. Use Quick Look on eligible documents or media, or reveal an item in Finder.
 
+Select the circles on the map, in **List** or under **Largest files** to collect eligible documents, media, archives and installers across folders. The footer shows the total allocation. Open the selection to review individual paths or remove picks. **Review Selection** rechecks the files before asking to move them to Trash. Only unchanged, non-executable files you own in eligible local home folders qualify. Folders cannot be selected for removal. Rescanning clears the selection.
+
 ### What Grew?
 
-Choose **What Grew?** and click **Save Baseline**. Rescan the same location to compare the sizes of its top-level folders and files. A rename, move or change in eligibility can appear as a removal and an addition.
+Choose **What Grew?** and click **Save Baseline**. Rescan the same location to compare the sizes of its top-level folders and files. A rename, move or change in eligibility can appear as a removal and an addition. Select an eligible changed file directly, or use **Review Files** on a changed folder to inspect its largest files. The size increase alone does not indicate how much you can recover.
 
 DiskCove saves one folder comparison and a separate comparison for each drive with a stable volume identifier, only when requested. Files named `SpaceBaseline*.json` in `~/Library/Application Support/DiskCove` store the location name, scan date, immediate child names and allocated sizes, plus fingerprints of identity and coverage. No file contents are included. Changes to identity, access or the Ignore List can prevent comparison. Folder scans need complete coverage. Drives can be compared when the recorded exclusions match. Replace a v0.13 folder baseline to adopt the expanded scan. **Replace Baseline** and **Forget** require confirmation.
 
@@ -98,7 +100,7 @@ Open files in Finder to check for edits you may need. A downloaded copy can cont
 
 **Scan Trash** measures eligible items in your home Trash and your account’s Trash on supported local, writable external volumes. Search filters the visible names. Volume totals still include all measured entries. macOS permissions, ignored paths, links, other owners and cloud placeholders can limit the results. Use Finder to review inaccessible items. DiskCove never empties Trash.
 
-For individual files moved by Smart Cleanup, Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, open **Activity**. Use **Put Back** on a row or **Put Back Files** to select from the latest cleanup or all saved activity. Check both paths for each file. DiskCove rechecks the file and destination, requires access to the original folder and your home Trash, and never overwrites another item. If several versions share a destination, choose one. Review individual failures in Activity. Use Finder for folders or missing receipts. Restoring synced files can affect other devices.
+For individual files moved by Space Explorer, Smart Cleanup, Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, open **Activity**. Use **Put Back** on a row or **Put Back Files** to select from the latest cleanup or all saved activity. Check both paths for each file. DiskCove rechecks the file and destination, requires access to the original folder and your home Trash, and never overwrites another item. If several versions share a destination, choose one. Review individual failures in Activity. Use Finder for folders or missing receipts. Restoring synced files can affect other devices.
 
 ### What Activity saves
 
@@ -158,12 +160,15 @@ Stop downloads, local servers and training, quit LM Studio and rescan. [Imported
 
 ## Malware Scan
 
-1. Install [ClamAV for macOS](https://docs.clamav.net/manual/Installing.html) or run `brew install clamav`. Reopen DiskCove. It checks the standard ClamAV and Homebrew locations.
-2. Open **Protection → Malware Scan → Update Signatures**. This contacts ClamAV’s database service and stores definitions in `~/Library/Application Support/DiskCove/Definitions`. Refresh manually before the daily database becomes seven days old. Missing, unreadable or stale definitions prevent a scan. Files stay on this Mac.
+1. Go to **Protection → Malware Scan**. Choose **Get ClamAV** and install the [macOS package](https://www.clamav.net/downloads), or run `brew install clamav`. Choose **Check Again** to detect `clamscan` and `freshclam` in the standard ClamAV and Homebrew locations.
+2. Open **Protection → Malware Scan → Update Signatures**. This contacts ClamAV’s database service and stores definitions in `~/Library/Application Support/DiskCove/Definitions`. Refresh manually or enable automatic updates every 12 hours while DiskCove is running. Failed updates retry after 1, 2, 4, 8 and then 12 hours when automation is enabled. Missing, unreadable or stale definitions prevent a scan. Files stay on this Mac.
 3. Choose **Quick Scan** for Downloads and your LaunchAgents, **Full Home Scan** for visible files in your home folder plus LaunchAgents, or **Choose File or Folder** for a selection within your home folder. The separate **Scan Options** toggle adds Quick Scan to manual Smart Scan.
-4. Optional daily, weekly or 30-day Quick Scans and checks for new files directly in Downloads run while DiskCove is open and idle. New downloads are checked about once a minute. Enable notifications in **System Monitor → Health** for alerts.
+4. Optionally schedule daily, weekly or 30-day Quick Scans, watch new files directly in Downloads or check new and updated apps directly in `/Applications` and `~/Applications`. DiskCove looks for changes about once a minute while running and idle. It checks bundle installation and change times, `Contents/Info.plist` and files directly inside `Contents/MacOS`. Other in-place changes can go unnoticed. A failed or incomplete check retries independently after an hour. Ordinary exclusions are reported as skips.
+5. Turn on **Open DiskCove at login** to resume checks after signing in. If macOS requests approval, choose **Open Login Items**. Enable notifications in **System Monitor → Health** for alerts. The menu bar shows the current status and opens Malware Scan.
 
-A scan can miss threats. DiskCove does not continuously intercept opened files or scan the whole system. Only eligible files you own on the local home volume are checked. Exclusions include ignored and hidden paths, other Library data, recognized cloud folders, common credential files, links, placeholders, unfinished downloads and files over 100 MiB. Scans stop at 100,000 files, 250,000 entries, 16 MB of paths or one hour of engine time. Encrypted and over-limit archive alerts count as skipped. Review the coverage and date of each result.
+**Protection History** keeps the last 60 scan summaries, signature updates and quarantine or restore actions locally without file names or paths. Clearing the history preserves the separate quarantine receipts, files and schedule.
+
+A scan can miss threats. DiskCove does not continuously intercept opened files or scan the whole system. Home scans check eligible files you own on the local home volume. The separate app check can also read system-owned files inside eligible bundles on that volume. App findings are review-only. Exclusions include ignored and hidden paths, other Library data, recognized cloud folders, common credential files, links, placeholders, unfinished downloads and files over 100 MiB. Scans stop at 100,000 files, 250,000 entries, 16 MB of paths or one hour of engine time. Encrypted and over-limit archive alerts count as skipped. Review the coverage and date of each result.
 
 **Quarantine** requires confirmation for each unchanged, eligible file directly inside Downloads. Other findings are review-only. DiskCove moves the file to a private folder in its Application Support directory, removes execute permissions and keeps a local receipt with the original name, signature and file identity. **Restore** checks the file and original folder identity and never overwrites a name. Restored files stay owner-only and may still be dangerous. Check any interrupted move before retrying. Ordinary findings stay in memory for this session.
 
@@ -217,7 +222,7 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 **Background scan** and **Checkup reminder** start off. Set each independently to daily, weekly or every 30 days. DiskCove checks for due work about once a minute while running, including with the window closed. Quitting stops checks. After sleep or relaunch, overdue work waits for the next available check. Cancelling a due scan or an error delays automatic retry by an hour. **Scan in Background** checks now without enabling a schedule. Completed scans reset the scan interval. A manual checkup, opening the background result or dismissing a reminder resets the reminder interval.
 
-Background Smart Scans skip Mail, ClamAV and online updates even when enabled for manual scans. Malware Scan has its own schedule. They never move files, quit apps or change settings. macOS may request folder access. Background results wait in Assistant without overwriting a manual selection. Foreground checks take priority. Open **System Monitor → Health** to opt into notifications.
+Background Smart Scans skip Mail, ClamAV, similar images and online updates. Personal file checks in the background cover only Downloads, and only if selected. Malware Scan has its own schedule. They never move files, quit apps or change settings. macOS may request folder access. Background results wait in Assistant without overwriting a manual selection. Foreground checks take priority. Open **System Monitor → Health** to opt into notifications.
 
 **System Monitor → Storage** shows 7, 30 or 90 days of free space on the home volume. DiskCove records hourly totals by default and detects a configurable drop from the highest reading in the last 24 hours. The default is 10 GB. Folder tracking starts off. **Choose Folders** supports Downloads, Movies, Xcode DerivedData, Docker Desktop, Lima, Colima, Codex worktrees and runs, local model stores and selected app caches. The largest measured increases appear first. Selected folders are measured every six hours, after background scans and on eligible rapid drops. **Measure Now** refreshes the comparison. Protected, ignored, replaced or incomplete folders may lack a comparable reading. Deltas are estimates.
 
@@ -231,9 +236,11 @@ Start **Scan Advanced Storage** manually. DiskCove checks known user locations f
 
 ## Smart Scan and file review
 
+Open **Scan Options → File locations** to choose Downloads (the default), Desktop, Documents, Movies, Pictures or additional local home folders. The choices are saved on this Mac. Manual scans compare exact copies across the selected folders and apply the Large & Old thresholds. Enable **Also compare similar images** for visual groups. Open **Storage → Folder coverage** in the results to see what was scanned, excluded, ignored or skipped. Overlapping folders are counted once. Deselecting Downloads also skips its installer check in Smart Scan. An independently enabled ClamAV Quick Scan still checks Downloads and LaunchAgents.
+
 **Protection** reviews offline app signatures, optional ClamAV findings and enabled user agents with configuration concerns. **Performance** highlights other enabled user helpers and visible apps using at least 1 GiB of resident memory or 80% of a single core during the sample. A high reading can reflect useful work. **Applications** covers apps last used at least 90 days ago, possible leftovers and optional catalog updates. **Cleanup** and **Storage** cover files, browser caches and developer build output. Mail and online updates are off by default. Enable them under **Scan Options** before a manual scan. Off, unavailable and partial checks are identified separately.
 
-**Smart Cleanup** starts with nothing selected. **Select Recommended** adds eligible app caches and logs at least 30 days old and extra exact copies in Downloads. It keeps the copy with the earliest modification date and excludes duplicate groups containing recognized installers. Browser caches, installer files, generated Xcode data and optional Mail downloads require a separate choice in that same review. Expand each section to select or exclude individual items. Check the paths and any retained copies under **Review Selection**, then choose **Clean Selected**.
+**Smart Cleanup** starts with nothing selected. **Select Recommended** adds eligible app caches and logs at least 30 days old. When Downloads is the only file location it also selects extra exact copies there. Extra copies in other scopes and individual large or old files require manual selection. Review similar images separately and keep at least one image in each group. For exact duplicates, DiskCove keeps the copy with the earliest modification date and excludes duplicate groups containing recognized installers. Browser caches, installer files, generated Xcode data and optional Mail downloads require a separate choice in that same review. Expand each section to select or exclude individual items. Check the paths and any retained copies under **Review Selection**, then choose **Clean Selected**.
 
 Each item contributes once to the selected allocation. Independent file reports have their own selections and can overlap. DiskCove rechecks eligibility as it goes. **Stop Cleanup** lets the current item finish and skips the rest. Completed items stay in Trash. Activity reports successful moves, skips and failures. Trash continues to use disk space. Scans stay local unless you enable online updates. Smart Cleanup cannot install updates, prune Docker, reset apps, change permissions or remove cloud originals.
 

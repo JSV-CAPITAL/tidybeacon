@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>DiskCove</string>
   <key>CFBundleDisplayName</key><string>DiskCove</string>
   <key>CFBundleIconFile</key><string>DiskCove</string>
-  <key>CFBundleShortVersionString</key><string>0.16.0</string>
-  <key>CFBundleVersion</key><string>16</string>
+  <key>CFBundleShortVersionString</key><string>0.17.0</string>
+  <key>CFBundleVersion</key><string>17</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>

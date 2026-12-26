@@ -11,7 +11,10 @@ final class Workspace {
         }
     }
     var showingDocker = false
-    var exploration: SpaceInventory?
+    var explorerSelection = ExplorerSelection()
+    var exploration: SpaceInventory? {
+        didSet { if exploration == nil { explorerSelection = ExplorerSelection() } }
+    }
     let removals = AppRemovalWatch()
     var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
@@ -32,11 +35,11 @@ final class Workspace {
     }
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?
-    let malware = MalwareScanner()
+    var malware = MalwareScanner()
     let quarantine = Quarantine()
     private(set) var malwareReport: MalwareReport?
     private(set) var detections: [MalwareFinding] = []
-    private(set) var protectionNotice: String?
+    var protectionNotice: String?
     var privacySearch = ""
     var includeBrew = false {
         didSet {
@@ -93,6 +96,7 @@ final class Workspace {
         self.integrity = integrity
         self.privacy = privacy ?? AppPrivacy(applications: applications)
         self.scanner.ignored = IgnoreList(defaults: .standard)
+        maintenance.protection.inspect(malware)
         Task { await loadHistory() }
     }
 
@@ -155,7 +159,7 @@ final class Workspace {
         next.save(to: .standard)
         scanNotice = nil
         scanner.ignored = next
-        detections.removeAll { next.contains($0.file.url) }
+        detections.removeAll { next.contains($0.id) }
         malwareReport = nil
         exploration = nil
         care = nil
@@ -182,7 +186,7 @@ final class Workspace {
         let saved = IgnoreList(defaults: .standard)
         guard ignored != saved else { return true }
         scanner.ignored = saved
-        detections.removeAll { saved.contains($0.file.url) }
+        detections.removeAll { saved.contains($0.id) }
         malwareReport = nil
         exploration = nil
         reports.removeAll()
@@ -216,6 +220,15 @@ final class Workspace {
         }
     }
 
+    func rescan(_ report: Report) {
+        runScan(report.scope.page) { scanner, progress in
+            try scanner.rescan(report, progress: progress)
+        } receive: { updated in
+            self.reports[updated.scope.page] = updated
+            self.picks[updated.scope.page] = [:]
+        }
+    }
+
     func start(_ scope: Scope) {
         runScan(scope.page) { scanner, progress in
             try scanner.scan(scope, progress: progress)
@@ -239,6 +252,10 @@ final class Workspace {
 
     func startSmartScan(replacingSelection: Bool = false) {
         guard !locked else { return }
+        if maintenance.malware && maintenance.protection.refreshing {
+            error = "A signature update is in progress. Wait for it to finish before including ClamAV in Smart Scan."
+            return
+        }
         if !replacingSelection && picks[.overview]?.isEmpty == false {
             confirmingRescan = true
             return
@@ -258,6 +275,7 @@ final class Workspace {
             maintenance.checkedVersions(check)
         }
         if let report = result.malware { acceptMalware(report) }
+        else if result.options.includeMalware { maintenance.protection.history.record(.quick, failed: true) }
         if let report = result.integrity, report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
         showingSummary = true
     }
@@ -292,7 +310,9 @@ final class Workspace {
 
     func scanMalware(_ scope: MalwareScope) {
         protectionNotice = nil
-        runScan(.malware) { [malware] scanner, progress in
+        runScan(.malware, failed: {
+            self.maintenance.protection.history.record(.init(scope), failed: true)
+        }) { [malware] scanner, progress in
             try malware.scan(scope, ignoring: scanner.ignored, progress: progress)
         } receive: { self.acceptMalware($0) }
     }
@@ -300,45 +320,46 @@ final class Workspace {
     func acceptMalware(_ report: MalwareReport) {
         guard report.date > (malwareReport?.date ?? .distantPast) else { return }
         malwareReport = report
+        maintenance.protection.history.record(report)
         let seen = Set(report.findings.map(\.id))
         detections.removeAll { seen.contains($0.id) }
         detections.insert(contentsOf: report.findings, at: 0)
     }
 
     enum ProtectionAction: Sendable {
-        case refresh, isolate(MalwareFinding), restore(Quarantine.Entry)
+        case isolate(MalwareFinding), restore(Quarantine.Entry)
+
+        var event: ProtectionHistory.Action {
+            switch self {
+            case .isolate: .quarantine
+            case .restore: .restore
+            }
+        }
     }
 
     func protect(_ action: ProtectionAction) {
         guard !locked, rulesAreCurrent() else { return }
         protectionNotice = nil
-        if case .refresh = action {
-            maintenance.interrupt()
-            moving = true
-            startedAt = .now
-            phase = "Updating ClamAV signatures"
-            count = -1
-        } else {
-            beginOperation("Updating quarantine")
-        }
+        beginOperation("Updating quarantine")
         Task {
-            let result = await Task.detached(priority: .userInitiated) { [malware, quarantine, ignored] in
+            let result = await Task.detached(priority: .userInitiated) { [quarantine, ignored] in
                 switch action {
-                case .refresh: try malware.update()
                 case .isolate(let finding):
-                    _ = try quarantine.isolate(finding.file, threat: finding.threat, ignoring: ignored)
+                    guard let file = finding.file else { throw CocoaError(.fileWriteNoPermission) }
+                    _ = try quarantine.isolate(file, threat: finding.threat, ignoring: ignored)
                 case .restore(let entry): try quarantine.restore(entry, ignoring: ignored)
                 }
             }.result
             moving = false
             startedAt = nil
             diskBefore = nil
-            if case .failure(let error) = result { self.error = error.localizedDescription; return }
-            switch action {
-            case .refresh:
-                protectionNotice = "Signature update completed."
-                maintenance.resetMalwareCheck()
+            if case .failure(let error) = result {
+                maintenance.protection.history.record(action.event, failed: true)
+                self.error = error.localizedDescription
                 return
+            }
+            maintenance.protection.history.record(action.event)
+            switch action {
             case .isolate(let finding):
                 detections.removeAll { $0.id == finding.id }
                 protectionNotice = "Moved to quarantine. You can restore this file below."
@@ -369,7 +390,7 @@ final class Workspace {
         }
     }
 
-    func runScan<T: Sendable>(_ destination: Page,
+    func runScan<T: Sendable>(_ destination: Page, failed: (() -> Void)? = nil,
         operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> T,
         receive: @escaping (T) -> Void) {
         guard !locked else { return }
@@ -398,7 +419,7 @@ final class Workspace {
                 receive(try result.get())
                 if page != destination { scanNotice = ScanNotice(page: destination, cancelled: false) }
             }
-            catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
+            catch { if !(error is CancellationError) { failed?(); self.error = error.localizedDescription } }
             scanTask = nil
             busy = nil
             startedAt = nil

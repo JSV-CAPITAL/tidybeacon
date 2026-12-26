@@ -3,6 +3,7 @@ import Foundation
 
 public struct MalwareScanner: Sendable {
     let home: URL
+    let applicationRoots: [URL]
     private let bin: URL?
     private let certs: URL?
     private static let engine = NSLock()
@@ -10,6 +11,8 @@ public struct MalwareScanner: Sendable {
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
+        applicationRoots = [URL(filePath: "/Applications", directoryHint: .isDirectory),
+                            home.appending(path: "Applications", directoryHint: .isDirectory)]
         certs = nil
         bin = ["/usr/local/clamav/bin", "/opt/homebrew/bin", "/usr/local/bin"].compactMap { path -> URL? in
             let folder = URL(filePath: path, directoryHint: .isDirectory)
@@ -25,6 +28,7 @@ public struct MalwareScanner: Sendable {
 
     init(home: URL, bin: URL, certs: URL? = nil) {
         self.home = home
+        applicationRoots = [home.appending(path: "Applications", directoryHint: .isDirectory)]
         self.bin = bin
         self.certs = certs
     }
@@ -91,7 +95,7 @@ public struct MalwareScanner: Sendable {
         case unavailable, definitions, update, failed, busy, scope
         var errorDescription: String? {
             switch self {
-            case .unavailable: "ClamAV is unavailable. Install clamscan and freshclam, then reopen DiskCove."
+            case .unavailable: "ClamAV is unavailable. Install clamscan and freshclam, then choose Check Again."
             case .definitions: "Signatures are missing, unreadable or over seven days old. Update signatures before scanning."
             case .update: "Couldn’t refresh signatures. Check access to Application Support, your connection and ClamAV version. Try again later."
             case .failed: "ClamAV couldn’t finish the scan. Check signatures and access, or try a smaller selection."

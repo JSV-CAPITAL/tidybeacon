@@ -52,7 +52,7 @@ struct StartPanel: View {
     }
     private var details: String {
         switch page {
-        case .downloads: "See what takes up space in Downloads. Filter by file type and age, preview files and choose what to move to Trash."
+        case .downloads: "See what takes up space in Downloads. Group by type or source app, filter by age, preview files and choose what to move to Trash."
         case .files: "Start with Downloads or choose a folder. Combine size, file type and age to find large files you rarely use. Switch to Last Used to check Spotlight dates."
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
         case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Privacy."
@@ -72,7 +72,7 @@ struct ProgressPanel: View {
         switch workspace.phase {
         case Kind.caches.rawValue, Kind.logs.rawValue, Kind.installers.rawValue: return .cleanup
         case "Scanning with ClamAV", "Checking scope": return .protection
-        case "Reading Downloads", "Comparing file contents", "Checking Xcode build folders": return .storage
+        case "Reading selected folders", "Comparing images", "Reading Downloads", "Comparing file contents", "Checking Xcode build folders": return .storage
         default: return CareTool(rawValue: workspace.phase)?.category
         }
     }
@@ -147,7 +147,7 @@ struct ReportLine: View {
     @State private var showDetails = false
     var body: some View {
         HStack(spacing: 10) {
-            Text(report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
+            Text(report.roots.count > 1 ? "\(report.roots.count) folders" : report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
                 .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
             Text("·  \(report.examined.formatted()) entries checked").foregroundStyle(.secondary)
             if report.ignored > 0 {
@@ -163,6 +163,13 @@ struct ReportLine: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan details").font(.headline)
                     Text(report.date.formatted())
+                    if report.roots.count > 1 {
+                        ScrollView {
+                            VStack(alignment: .leading) {
+                                ForEach(report.roots, id: \.self) { Text(shortPath($0)).textSelection(.enabled) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 90)
+                    }
                     Text("Sizes reflect allocated blocks. Shared storage can make actual savings smaller. Hidden files, links, packages, Git repositories and cloud placeholders are excluded.")
                     if report.skipped > 0 {
                         Text("Skipped entries · \(report.skipped)").fontWeight(.semibold)

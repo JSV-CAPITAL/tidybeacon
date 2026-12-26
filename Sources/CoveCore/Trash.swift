@@ -9,7 +9,7 @@ public struct Receipt: Sendable {
 public struct TrashPlan: Identifiable, Sendable {
     public let id = UUID()
     private let scope: Scope
-    private let comparisonScope: Scope
+    private let folders: [(url: URL, stamp: Stamp)]
     private let scanner: Scanner
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
@@ -23,6 +23,7 @@ public struct TrashPlan: Identifiable, Sendable {
         guard !selection.isEmpty else { return nil }
         var files: [FileItem] = []
         switch report.scope {
+        case .space: return nil
         case .files, .downloads: files = report.files.filter { selection.contains($0.url) }
         default: break
         }
@@ -38,7 +39,7 @@ public struct TrashPlan: Identifiable, Sendable {
         }
         guard files.count == selection.count else { return nil }
         scope = report.scope
-        comparisonScope = report.scope
+        folders = report.folders
         scanner = Scanner(home: report.home)
         self.files = files
         self.keepers = keepers
@@ -61,9 +62,29 @@ public struct TrashPlan: Identifiable, Sendable {
         guard pending.isEmpty else { return nil }
         scanner = Scanner(home: smart.cleanup.home)
         scope = .cleanup
-        comparisonScope = .duplicates(scanner.downloadsRoot)
+        folders = smart.duplicates?.folders ?? []
         self.files = files
         self.keepers = keepers
+    }
+
+    init(explorer files: [FileItem], home: URL) {
+        scope = .space(home)
+        folders = []
+        scanner = Scanner(home: home)
+        self.files = files
+        keepers = [:]
+    }
+
+    private func permits(_ file: FileItem, comparing: Bool) -> Bool {
+        let parent = file.url.deletingLastPathComponent()
+        if case .space = scope { return scanner.permitsExplorer(file) }
+        if scope == .cleanup && !comparing { return scanner.permitsMove(from: parent, scope: .cleanup) }
+        // Moving the first file changes the directory ctime. Match its identity, not that timestamp.
+        guard let folder = folders.first(where: { parent.pathComponents.starts(with: $0.url.pathComponents) }),
+              let info = directoryInfo(folder.url), folder.stamp.device == info.st_dev,
+              folder.stamp.inode == info.st_ino, folder.stamp.birth == info.st_birthtimespec.tv_sec,
+              folder.stamp.birthNanos == info.st_birthtimespec.tv_nsec else { return false }
+        return scanner.permitsMove(from: parent, scope: scope == .downloads ? .downloads : .files(folder.url))
     }
 
     public func moveToTrash(ignoring ignored: IgnoreList = .init(), progress: @Sendable (Int) -> Void) -> [Receipt] {
@@ -86,18 +107,20 @@ public struct TrashPlan: Identifiable, Sendable {
                         return "An item is now on the Ignore List. Scan again."
                     }
                     if let keeper = keepers[file.url] {
-                        if keeper.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),
-                           !Downloads.isComplete(keeper) { return "The retained download may be incomplete. Scan again." }
+                        guard permits(keeper, comparing: true) else {
+                            return "The retained file’s folder was replaced or is no longer eligible. Scan again."
+                        }
+                        if !Downloads.isComplete(keeper) { return "The retained download may be incomplete. Scan again." }
                         let matches = comparesImages
                             ? SimilarImages.matches(file, keeper)
                             : try Duplicates.identical(file, keeper)
                         guard matches else { return "The retained file changed or no longer matches." }
                     }
-                    let source = keepers[file.url] == nil ? scope : comparisonScope
-                    guard scanner.permitsMove(from: file.url.deletingLastPathComponent(), scope: source) else {
+                    guard permits(file, comparing: keepers[file.url] != nil) else {
                         return "The folder is now excluded or inaccessible. Scan again."
                     }
-                    if file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents),
+                    if (scope != .cleanup || keepers[file.url] != nil ||
+                        file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents)),
                        !Downloads.isComplete(file) { return "This download may be incomplete. Try again after it finishes." }
                     guard file.isCurrent() else { return "File changed or is no longer accessible. Scan again." }
                     recovery = try move(file.url)

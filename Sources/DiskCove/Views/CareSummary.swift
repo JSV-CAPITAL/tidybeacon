@@ -38,6 +38,7 @@ extension CareTool {
         case .leftovers: .leftovers
         case .files: .files
         case .duplicates: .duplicates
+        case .similar: .similar
         case .developer: .developer
         }
     }
@@ -49,7 +50,9 @@ extension Workspace {
         switch tool {
         case .cleanup: review(care.smart.cleanup)
         case .files:
-            if let report = care.smart.downloads { review(report) } else { page = .files }
+            if let report = care.smart.files { review(report) } else { page = .files }
+        case .similar:
+            if let report = care.smart.similar { review(report) } else { page = .similar }
         case .duplicates:
             if let report = care.smart.duplicates { review(report) } else { page = .duplicates }
         default:
@@ -85,6 +88,7 @@ struct CareSummary: View {
                             CheckRow(workspace: workspace, check: check)
                         }
                         if workspace.careCategory == .storage {
+                            FolderCoverage(report: report.smart)
                             HStack {
                                 Button("All Downloads") {
                                     if let downloads = report.smart.allDownloads { workspace.review(downloads) }

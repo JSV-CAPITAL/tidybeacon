@@ -5,12 +5,17 @@ public struct CareOptions: Sendable, Equatable {
     public var includeUpdates: Bool
     public var includeIntegrity: Bool
     public var includeMalware: Bool
+    public var fileFolders: [URL]?
+    public var includeSimilar: Bool
 
-    public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true, includeMalware: Bool = false) {
+    public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true,
+                includeMalware: Bool = false, fileFolders: [URL]? = nil, includeSimilar: Bool = false) {
         self.includeMail = includeMail
         self.includeUpdates = includeUpdates
         self.includeIntegrity = includeIntegrity
         self.includeMalware = includeMalware
+        self.fileFolders = fileFolders
+        self.includeSimilar = includeSimilar
     }
 }
 
@@ -36,8 +41,9 @@ public enum CareTool: String, CaseIterable, Sendable {
     case updates = "App updates"
     case unused = "Inactive apps"
     case leftovers = "Leftovers"
-    case files = "Large or old downloads"
-    case duplicates = "Duplicate downloads"
+    case files = "Large or old files"
+    case duplicates = "Duplicate files"
+    case similar = "Similar images"
     case developer = "Xcode build data"
 
     public var category: CareCategory {
@@ -46,7 +52,7 @@ public enum CareTool: String, CaseIterable, Sendable {
         case .integrity, .malware, .startup: .protection
         case .running, .agents: .performance
         case .updates, .unused, .leftovers: .applications
-        case .files, .duplicates, .developer: .storage
+        case .files, .duplicates, .similar, .developer: .storage
         }
     }
 }
@@ -132,7 +138,7 @@ public extension Scanner {
             try Task.checkCancellation()
         }
 
-        let smart = try smartScan(progress: progress)
+        let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar, progress: progress)
         // Failures in an optional inventory must not discard successful reviews.
         try begin(.browser)
         let browserReport = try? browsers.scan(ignoring: ignored, isRunning: isRunning)
@@ -184,7 +190,8 @@ public extension Scanner {
             .integrity(signatures, enabled: options.includeIntegrity), malwareCheck, .startup(helpers, flagged: flags.count),
             .running(samples.apps, skipped: samples.skipped, incomplete: samples.incomplete), .agents(helpers),
             .updates(updates, enabled: options.includeUpdates), .unused(triage, count: unused.count),
-            .leftovers(remnants), .files(smart), .duplicates(smart.duplicates), .developer(smart)
+            .leftovers(remnants), .files(smart), .duplicates(smart),
+            .similar(smart, enabled: options.includeSimilar), .developer(smart)
         ]
         try Task.checkCancellation()
         let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [])

@@ -98,16 +98,28 @@ extension CareCheck {
     }
 
     static func files(_ smart: SmartReport) -> Self {
-        guard let report = smart.downloads else { return Self(.files, .unavailable, "Downloads unavailable or excluded.") }
+        guard let report = smart.files else { return noFolders(.files, smart) }
         return findings(.files, count: smart.largeOrOld.count, bytes: smart.largeOrOld.bytes, skipped: report.skipped,
                         "At least 100 MB or last changed 90 days ago or more.")
     }
 
-    static func duplicates(_ report: Report?) -> Self {
-        guard let report else { return Self(.duplicates, .unavailable, "Downloads unavailable or excluded.") }
+    private static func noFolders(_ tool: CareTool, _ smart: SmartReport) -> Self {
+        smart.coverage.isEmpty ? Self(tool, .off, "No personal folders selected.") :
+            Self(tool, .unavailable, "Selected folders unavailable or excluded. Check access and the Ignore List.")
+    }
+
+    static func duplicates(_ smart: SmartReport) -> Self {
+        guard let report = smart.duplicates else { return noFolders(.duplicates, smart) }
         let extras = report.groups.lazy.map { Optional(CopySelection.oldest.savings(in: $0)) }
         return findings(.duplicates, count: report.groups.count, bytes: CleanupOutcome.total(extras),
                         skipped: report.skipped, "Matching groups. Size excludes one copy in each group.")
+    }
+
+    static func similar(_ smart: SmartReport, enabled: Bool) -> Self {
+        guard enabled else { return Self(.similar, .off, "Optional comparison of images in selected folders.") }
+        guard let report = smart.similar else { return noFolders(.similar, smart) }
+        return findings(.similar, count: report.groups.count, skipped: report.skipped,
+                        "Visually similar groups. Compare images before choosing what to keep.")
     }
 
     static func developer(_ smart: SmartReport) -> Self {

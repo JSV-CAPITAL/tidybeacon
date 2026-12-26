@@ -2,6 +2,8 @@ import SwiftUI
 import CoveCore
 
 struct FolderMap: View {
+    let workspace: Workspace
+    let report: SpaceInventory
     let entries: [SpaceEntry]
     let map: SpaceMap
     let enter: (URL) -> Void
@@ -33,7 +35,7 @@ struct FolderMap: View {
                     Text(detail(hover)).monospacedDigit()
                 }.font(.callout.weight(.medium))
             } else {
-                Text("Area shows space on disk. Click a folder to explore or a file to preview or reveal it.")
+                Text("Click a folder to explore or a file to preview or reveal it. Use List for small tiles.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -54,6 +56,8 @@ struct FolderMap: View {
         let icon = other ? "list.bullet" : entry.folder ? "folder.fill" : "doc.fill"
         let frame = tile.frame
         let large = frame.width >= 150 && frame.height >= 95
+        let selectable = !entry.folder && !other && frame.width >= 80 && frame.height >= 34
+        let selected = !other && workspace.explorerSelection.contains(entry.id)
         let tint = other ? Color(red: 0.27, green: 0.32, blue: 0.39) : colors[tile.id % colors.count]
         return Button {
             if other { showList() }
@@ -68,6 +72,7 @@ struct FolderMap: View {
                 if frame.width >= 64 && frame.height >= 28 {
                     Text(name(tile)).font(large ? .headline : .callout.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
+                        .padding(.trailing, selectable && !large ? 26 : 0)
                     if frame.height >= 52 {
                         Text(large ? detail(tile) : bytes(tile.allocated)).font(.callout)
                             .lineLimit(1).minimumScaleFactor(0.82).monospacedDigit()
@@ -79,7 +84,8 @@ struct FolderMap: View {
             .foregroundStyle(.white).padding(large ? 13 : 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(hover?.id == tile.id ? 0.7 : 0), lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(.white.opacity(selected ? 1 : hover?.id == tile.id ? 0.7 : 0), lineWidth: selected ? 3 : 2))
             .padding(2).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -92,6 +98,11 @@ struct FolderMap: View {
         .help(other ? "List all items" : entry.id.path)
         .accessibilityLabel("\(name(tile)), \(detail(tile))")
         .accessibilityHint(other ? "List all items" : entry.folder ? "Explore folder" : entry.canPreview ? "Quick Look" : "Reveal file in Finder")
+        .overlay(alignment: .topTrailing) {
+            if selectable {
+                ExplorerPick(workspace: workspace, inventory: report, entry: entry, tile: true).padding(5)
+            }
+        }
         .position(x: frame.midX, y: frame.midY)
     }
 }

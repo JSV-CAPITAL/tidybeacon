@@ -1,10 +1,13 @@
 import SwiftUI
+import QuickLook
 import CoveCore
 
 struct StorageChanges: View {
-    let comparison: StorageComparison
-    let date: Date
-    let enter: (URL) -> Void
+    let workspace: Workspace
+    let inventory: SpaceInventory
+    let enter: (URL, Bool) -> Void
+    private var comparison: StorageComparison { StorageComparison(inventory: inventory) }
+    @State private var preview: URL?
     @State private var review: StorageComparison.Review?
     @State private var error: String?
     @State private var confirm = false
@@ -38,7 +41,7 @@ struct StorageChanges: View {
                     HStack {
                         Text("Net change  \(delta(review.netChange))").font(.title2.bold())
                         Spacer()
-                        Text("Scan · \(date.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary)
+                        Text("Scan · \(inventory.date.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary)
                     }
                     if review.changes.isEmpty {
                         ContentUnavailableView("No size changes", systemImage: "equal.circle",
@@ -66,6 +69,7 @@ struct StorageChanges: View {
                 ProgressView("Checking folder sizes…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .quickLookPreview($preview)
         .task(id: revision) {
             error = nil
             do { review = try await comparison.review() }
@@ -98,11 +102,14 @@ struct StorageChanges: View {
 
     private func row(_ change: StorageComparison.Change) -> some View {
         HStack(spacing: 12) {
+            if let item = change.current, !item.folder {
+                ExplorerPick(workspace: workspace, inventory: inventory, entry: item)
+            }
             Image(systemName: change.delta > 0 ? "arrow.up.right" : "arrow.down.right")
                 .foregroundStyle(change.delta > 0 ? Color.ocean : .teal).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 if let item = change.current, item.folder {
-                    Button { enter(item.id) } label: {
+                    Button { enter(item.id, false) } label: {
                         Label(change.id, systemImage: "folder")
                     }.buttonStyle(.link).help("Explore this folder")
                 } else { Text(change.id) }
@@ -111,7 +118,36 @@ struct StorageChanges: View {
             }.lineLimit(1).truncationMode(.middle)
             Spacer()
             Text(delta(change.delta)).fontWeight(.semibold).monospacedDigit()
-            if let item = change.current { RevealButton(url: item.id) }
+            if let item = change.current {
+                if item.folder {
+                    FolderReview(inventory: inventory, url: item.id) { enter(item.id, true) }
+                } else if item.canPreview {
+                    Button {
+                        preview = item.previewURL()
+                        if preview == nil { workspace.error = "This file changed or is unavailable. Rescan before previewing." }
+                    } label: { Image(systemName: "eye") }
+                        .buttonStyle(.borderless).accessibilityLabel("Preview \(change.id)")
+                }
+                RevealButton(url: item.id)
+            }
         }.frame(height: 56)
+    }
+}
+
+private struct FolderReview: View {
+    let inventory: SpaceInventory
+    let url: URL
+    let review: () -> Void
+    @State private var allowed = false
+
+    var body: some View {
+        Color.clear.frame(width: allowed ? 106 : 0, height: 30)
+            .overlay {
+                if allowed {
+                    Button("Review Files", action: review)
+                        .help("Rescan this folder and review its largest files")
+                }
+            }
+            .task(id: url) { allowed = await inventory.canReviewFolder(url) }
     }
 }

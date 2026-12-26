@@ -1,6 +1,27 @@
+import Darwin
 import Foundation
 
 public struct SmartReport: Sendable {
+    public struct Folder: Identifiable, Sendable {
+        public let id: URL
+        public let status: String
+        public let files: Int
+        public let examined: Int
+        public let ignored: Int
+        public let excluded: Int
+        public let skipped: Int
+
+        init(_ url: URL, _ status: String, _ report: Report) {
+            id = url
+            self.status = status
+            files = report.files.count
+            examined = report.examined
+            ignored = report.ignored
+            excluded = report.excluded
+            skipped = report.skipped
+        }
+    }
+
     public struct Suggestion: Identifiable, Sendable {
         public let id: Kind
         public let files: [FileItem]
@@ -33,6 +54,8 @@ public struct SmartReport: Sendable {
 
     public let suggestions: [Suggestion]
     public let cleanup: Report
+    public let coverage: [Folder]
+    public let files: Report?
     public let downloads: Report?
     public var allDownloads: Report? {
         var review = downloads
@@ -40,6 +63,7 @@ public struct SmartReport: Sendable {
         return review
     }
     public let duplicates: Report?
+    public let similar: Report?
     public let xcode: [ToolItem]
     public let xcodeSkipped: Int
     public let date: Date
@@ -47,29 +71,28 @@ public struct SmartReport: Sendable {
 }
 
 extension Scanner {
-    public func smartScan(progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SmartReport {
-        let cleanup = try scan(.cleanup, progress: progress)
-        let folder = downloadsRoot
-        var downloads: Report?
-        var duplicates: Report?
+    public func smartScan(fileFolders: [URL]? = nil, includeSimilar: Bool = false,
+                          progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SmartReport {
+        let roots = fileFolders ?? [downloadsRoot]
+        let installers = roots.contains {
+            $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
+        }
+        let cleanup = try scan(.cleanup, includeInstallers: installers, progress: progress)
+        let inventory = try fileInventory(roots, progress: progress)
+        var duplicates: Report?, similar: Report?
         var count = 0
         var bytes: Int64 = 0
         try Task.checkCancellation()
-        if !ignored.contains(folder), allowed(folder) {
-            let files = try scan(.files(folder)) { _, n in progress("Reading Downloads", n) }
-            downloads = files
-            for file in files.files where FileQuery.Filter.candidates.includes(file, on: files.date) {
-                count += 1
-                bytes += file.allocated
+        if let files = inventory.files, let root = files.roots.first {
+            for file in files.files {
+                try Task.checkCancellation()
+                if FileQuery.Filter.candidates.includes(file, on: files.date) {
+                    count += 1
+                    bytes += file.allocated
+                }
             }
-            // Compare the same inventory that the user can open in Large & Old.
-            var copies = Report(scope: .duplicates(folder), home: home)
-            copies.examined = files.examined
-            copies.ignored = files.ignored
-            copies.skipped = files.skipped
-            copies.issues = files.issues
-            try compare(files.files, report: &copies, progress: progress)
-            duplicates = copies
+            duplicates = try comparison(files, scope: .duplicates(root), progress: progress)
+            if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
         }
         progress("Checking Xcode build folders", 0)
         let xcode: (items: [ToolItem], skipped: Int)
@@ -83,8 +106,88 @@ extension Scanner {
             SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [])
         ].filter { !$0.files.isEmpty }
         try Task.checkCancellation()
-        return SmartReport(suggestions: suggestions, cleanup: cleanup, downloads: downloads, duplicates: duplicates,
+        return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,
+                           files: inventory.files, downloads: inventory.downloads, duplicates: duplicates, similar: similar,
                            xcode: xcode.items, xcodeSkipped: xcode.skipped, date: .now,
                            largeOrOld: (count, bytes))
+    }
+
+    public func rescan(_ report: Report, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {
+        guard report.roots.count > 1 else { return try scan(report.scope, progress: progress) }
+        guard let files = try fileInventory(report.roots, progress: progress).files,
+              let root = files.roots.first else { throw ScanError.unsupportedFolder }
+        switch report.scope {
+        case .files: return files
+        case .duplicates: return try comparison(files, scope: .duplicates(root), progress: progress)
+        case .similar: return try comparison(files, scope: .similar(root), progress: progress)
+        default: throw ScanError.unsupportedFolder
+        }
+    }
+
+    private func comparison(_ files: Report, scope: Scope, progress: @Sendable (String, Int) -> Void) throws -> Report {
+        var report = files
+        report.scope = scope
+        report.files = []
+        try compare(files.files, report: &report, progress: progress)
+        return report
+    }
+
+    private func fileInventory(_ roots: [URL], progress: @Sendable (String, Int) -> Void) throws
+        -> (files: Report?, downloads: Report?, coverage: [SmartReport.Folder]) {
+        var combined = Report(scope: .files(home), home: home)
+        var downloads: Report?
+        var coverage = [SmartReport.Folder]()
+        var seen = Set<URL>()
+        var scanned = Set<ino_t>()
+        let phase = roots.count == 1 && roots.first?.path == downloadsRoot.path ? "Reading Downloads" : "Reading selected folders"
+        // Visit parents before children. Check folder identity too, for alternate casing on APFS.
+        for requested in roots.sorted(by: { $0.pathComponents.count < $1.pathComponents.count }) {
+            try Task.checkCancellation()
+            let root = requested.hasDirectoryPath ? requested : requested.appendingPathComponent("", isDirectory: true)
+            guard seen.insert(root).inserted else { continue }
+            var part = Report(scope: .files(root), home: home)
+            let status: String
+            if ignored.contains(root) {
+                part.ignored = 1
+                part.skip("Ignored folder: \(root.path)")
+                status = "Ignored"
+            } else if !allowed(root) {
+                part.skip("Protected or unavailable folder: \(root.path)")
+                status = "Unavailable"
+            } else if covered(root, by: scanned) {
+                status = "Included above"
+            } else {
+                let offset = combined.examined
+                part.files = try walk(root, kind: nil, report: &part) { _, count in progress(phase, offset + count) }
+                if let stamp = part.folders.first?.stamp { scanned.insert(stamp.inode) }
+                if root.pathComponents == downloadsRoot.pathComponents, !part.folders.isEmpty {
+                    part.files.sort { $0.allocated > $1.allocated }
+                    downloads = part
+                }
+                status = part.skipped > 0 ? "Partial" : "Scanned"
+            }
+            coverage.append(.init(root, status, part))
+            combined.folders += part.folders
+            combined.files += part.files
+            combined.examined += part.examined
+            combined.ignored += part.ignored
+            combined.excluded += part.excluded
+            combined.skipped += part.skipped
+            combined.issues += part.issues.prefix(12 - combined.issues.count)
+        }
+        guard let first = combined.roots.first else { return (nil, nil, coverage) }
+        combined.scope = .files(first)
+        if combined.roots.count > 1 || downloads == nil { combined.files.sort { $0.allocated > $1.allocated } }
+        return (combined, downloads, coverage)
+    }
+
+    private func covered(_ folder: URL, by scanned: Set<ino_t>) -> Bool {
+        guard !scanned.isEmpty else { return false }
+        var parent = folder
+        while parent.pathComponents.count > home.pathComponents.count {
+            if let info = directoryInfo(parent), scanned.contains(info.st_ino) { return true }
+            parent.deleteLastPathComponent()
+        }
+        return false
     }
 }
