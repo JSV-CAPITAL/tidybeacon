@@ -3,19 +3,22 @@ import Foundation
 
 public struct BrowserReport: Sendable {
     public let items: [ToolItem]
+    public let profiles: [String: [ToolItem]]
     public let running: [String]
     public let skipped: Int
 }
 
 public struct BrowserStorage: Sendable {
-    private struct Browser: Sendable {
-        let name: String
+    public struct Browser: Hashable, Sendable {
+        public let name: String
         let folder: String
-        let bundleIDs: [String]
+        public let bundleIDs: [String]
 
-        var firefox: Bool { folder == "Firefox/Profiles" }
+        public static let safari = Browser(name: "Safari", folder: "com.apple.Safari", bundleIDs: ["com.apple.Safari"])
+        public var firefox: Bool { folder == "Firefox/Profiles" }
 
         func accepts(_ profile: String) -> Bool {
+            if self == .safari { return UUID(uuidString: profile) != nil }
             if firefox {
                 return profile.wholeMatch(of: /[A-Za-z0-9]{3,16}\.[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}/) != nil
             }
@@ -39,7 +42,9 @@ public struct BrowserStorage: Sendable {
         Browser(name: "Firefox", folder: "Firefox/Profiles",
                 bundleIDs: ["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly"])
     ]
-    private let root: URL
+    // Safari is measurement-only. Keep it out of both the scan and the move allowlist.
+    public static let supported = [Browser.safari] + browsers
+    let root: URL
 
     public init() { self.init(home: FileManager.default.homeDirectoryForCurrentUser) }
     init(home: URL) { root = home.appending(path: "Library/Caches", directoryHint: .isDirectory) }
@@ -50,7 +55,7 @@ public struct BrowserStorage: Sendable {
         let parts = url.pathComponents
         guard parts.count > base.count, parts.starts(with: base) else { return false }
         let relative = parts.dropFirst(base.count).prefix(2).joined(separator: "/").lowercased()
-        return browsers.contains {
+        return supported.contains {
             let name = $0.folder.lowercased()
             return relative == name || relative.hasPrefix(name + "/")
         }
@@ -75,7 +80,7 @@ public struct BrowserStorage: Sendable {
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> BrowserReport {
-        var items = [ToolItem]()
+        var groups = [String: [ToolItem]]()
         var running = [String]()
         var skipped = 0
         for browser in Self.browsers {
@@ -97,15 +102,15 @@ public struct BrowserStorage: Sendable {
                     let url = profile.appending(path: path, directoryHint: .isDirectory)
                     if ignored.overlaps(url) { continue }
                     if metadata(url) == nil && errno == ENOENT { continue }
-                    let label = "\(browser.name) · \(profile.lastPathComponent) · \(kind)"
-                    guard permitted(url, browser: browser), let item = try ToolItem.capture(url, label: label)
+                    let group = "\(browser.name) · \(profile.lastPathComponent)"
+                    guard permitted(url, browser: browser), let item = try ToolItem.capture(url, label: "\(group) · \(kind)")
                     else { skipped += 1; continue }
-                    if (item.bytes ?? 0) > 0 { items.append(item) }
+                    if (item.bytes ?? 0) > 0 { groups[group, default: []].append(item) }
                 }
             }
         }
-        return BrowserReport(items: items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) },
-                             running: running, skipped: skipped)
+        let items = groups.values.flatMap { $0 }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        return BrowserReport(items: items, profiles: groups, running: running, skipped: skipped)
     }
 
     private func browser(for url: URL) -> Browser? {

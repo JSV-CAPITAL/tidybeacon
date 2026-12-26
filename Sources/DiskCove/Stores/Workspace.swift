@@ -23,10 +23,21 @@ final class Workspace {
         didSet { picks[.overview] = nil }
     }
     var updates: UpdateCheck?
+    var visibleUpdates: UpdateCheck? { updates?.excluding(maintenance.ignoredUpdates) }
+
+    func checks(for report: CareReport) -> [CareCheck] {
+        guard let versions = report.updates else { return report.checks }
+        let current = CareCheck.updates(versions.excluding(maintenance.ignoredUpdates), enabled: true)
+        return report.checks.map { $0.id == .updates ? current : $0 }
+    }
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?
     var privacySearch = ""
-    var includeBrew = false
+    var includeBrew = false {
+        didSet {
+            if !includeBrew, updates?.rows.contains(where: { $0.upgrade != nil }) == true { updates = nil }
+        }
+    }
     var careCategory = CareCategory.cleanup
     var showingSuggestions = false
     var confirmingRescan = false
@@ -115,7 +126,8 @@ final class Workspace {
     var scanNotice: ScanNotice?
     private(set) var startedAt: Date?
     private(set) var moveTotal: Int?
-    private(set) var cleanupStop: OSAllocatedUnfairLock<Bool>?
+    private(set) var operationStop: OSAllocatedUnfairLock<Bool>?
+    private(set) var updatingApps = false
     var error: String?
     var phase = ""
     var count = 0
@@ -179,8 +191,8 @@ final class Workspace {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.directoryURL = page == .cloud ? cloud.root : FileManager.default.homeDirectoryForCurrentUser
-        panel.message = page == .cloud ? "Choose a folder in iCloud Drive." :
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.message = page == .cloud ? "Choose a folder in iCloud Drive, Google Drive, Dropbox or OneDrive." :
             page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if panel.runModal() == .OK, let folder = panel.url {
@@ -207,9 +219,10 @@ final class Workspace {
 
     func careOperation(background: Bool) -> CareOperation {
         let options = maintenance.options(background: background)
+        let source = options.includeUpdates && includeBrew ? brew : nil
         return { [applications, browsers, mail, integrity, startup, leftovers, catalog] scanner, progress in
             try await scanner.careScan(options: options, applications: applications, browsers: browsers,
-                mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog,
+                mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
                 isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
     }
@@ -230,7 +243,10 @@ final class Workspace {
         care = result
         careCategory = .cleanup
         showingSuggestions = false
-        if let check = result.updates, check.date > (updates?.date ?? .distantPast) { updates = check }
+        if let check = result.updates, check.date > (updates?.date ?? .distantPast) {
+            updates = check
+            maintenance.checkedVersions(check)
+        }
         if let report = result.integrity, report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
         showingSummary = true
     }
@@ -257,7 +273,7 @@ final class Workspace {
         if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
     }
 
-    func scanCloud(_ folder: URL) {
+    func scanCloud(_ folder: URL? = nil) {
         runScan(.cloud) { [cloud] scanner, progress in
             try cloud.scan(folder, ignoring: scanner.ignored, progress: progress)
         } receive: { self.cloudReport = $0 }
@@ -273,7 +289,10 @@ final class Workspace {
         let source = includeBrew ? brew : nil
         runScan(.updates) { [applications, catalog] _, progress in
             try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, progress: progress)
-        } receive: { self.updates = $0 }
+        } receive: {
+            self.updates = $0
+            self.maintenance.checkedVersions($0)
+        }
     }
 
     func runScan<T: Sendable>(_ destination: Page,
@@ -359,25 +378,35 @@ final class Workspace {
             return
         }
         let total: Int?
-        if case .smart(let plan) = request.action {
-            total = plan.count
-            cleanupStop = OSAllocatedUnfairLock(initialState: false)
-        } else { total = nil }
+        switch request.action {
+        case .smart(let plan): total = plan.count
+        case .upgrade(let queue):
+            let eligible = visibleUpdates?.rows.compactMap(\.upgrade) ?? []
+            guard includeBrew, queue.items.allSatisfy(eligible.contains) else {
+                error = "The update selection changed. Check for updates again."
+                return
+            }
+            updatingApps = true
+            total = queue.items.count
+        default: total = nil
+        }
+        if total != nil { operationStop = OSAllocatedUnfairLock(initialState: false) }
         beginOperation(request.progress, total: total)
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [self, stop = cleanupStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
+                [self, stop = operationStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
+                let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
+                    Task { @MainActor in
+                        guard operationStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
+                        phase = updatingApps ? "Checking and updating \(stage)" : stage
+                        count = number
+                    }
+                }
                 switch request.action {
                 case .smart(let plan):
                     return plan.clean(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                                       isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
-                                      shouldStop: { stop?.withLock { $0 } ?? true }) { number, stage in
-                        Task { @MainActor in
-                            guard cleanupStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
-                            phase = stage
-                            count = number
-                        }
-                    }
+                                      shouldStop: { stop?.withLock { $0 } ?? true }, progress: progress)
                 case .advanced(let items):
                     return advanced.clean(items, ignoring: ignored).map(ActivityRecord.tool)
                 case .mail(let items):
@@ -402,11 +431,9 @@ final class Workspace {
                         try startup.setEnabled(enabled, for: item)
                         return [.startup(item, enabled: enabled, error: nil)]
                     } catch { return [.startup(item, enabled: enabled, error: error.localizedDescription)] }
-                case .upgrade(let update):
-                    do {
-                        try brew.upgrade(update) { _ in appIsRunning(update.bundleID) }
-                        return [.upgrade(update, error: nil)]
-                    } catch { return [.upgrade(update, error: error.localizedDescription)] }
+                case .upgrade(let queue):
+                    return brew.install(queue, isRunning: appIsRunning,
+                                        shouldStop: { stop?.withLock { $0 } ?? true }, progress: progress)
                 case .leftovers(let items):
                     return leftovers.clean(items, isKnown: appIsKnown).map(ActivityRecord.tool)
                 case .uninstall(let app, let extras):
@@ -418,7 +445,8 @@ final class Workspace {
                     catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                 }
             }.value
-            cleanupStop = nil
+            operationStop = nil
+            updatingApps = false
             if case .manageApps(let plan) = request.action, let removal = plan.apps.first?.removed,
                !results.isEmpty, results.allSatisfy({ !$0.failed }) {
                 removals.dismiss(removal)
@@ -427,10 +455,10 @@ final class Workspace {
         }
     }
 
-    func stopCleanup() {
-        guard let cleanupStop else { return }
-        cleanupStop.withLock { $0 = true }
-        self.cleanupStop = nil
+    func stopOperation() {
+        guard let operationStop else { return }
+        operationStop.withLock { $0 = true }
+        self.operationStop = nil
         phase = "Stopping after the current item"
     }
 

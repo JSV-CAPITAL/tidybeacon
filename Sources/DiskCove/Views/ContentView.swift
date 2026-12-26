@@ -135,10 +135,10 @@ struct ContentView: View {
                 scanNotice(notice)
             } else if workspace.page == .overview && summary && !workspace.locked {
                 Button("Back to Overview") { workspace.showingSummary = false }
-                ScanOptions(maintenance: workspace.maintenance)
+                ScanOptions(workspace: workspace)
                 Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             } else if workspace.page == .overview && !summary {
-                ScanOptions(maintenance: workspace.maintenance).disabled(workspace.locked)
+                ScanOptions(workspace: workspace).disabled(workspace.locked)
                 Text("Updated \(metrics.updated.formatted(date: .omitted, time: .shortened))")
                     .foregroundStyle(.secondary).font(.callout)
                 Button { metrics.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }

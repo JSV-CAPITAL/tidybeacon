@@ -42,6 +42,21 @@ final class SpaceInventoryTests: XCTestCase {
         XCTAssertFalse(scanner.permitsMove(from: home.appending(path: "Library"), scope: .space(disk)))
     }
 
+    func testCloudCategoryIncludesLocalProviderFilesAcrossDriveAndFocusedScans() async throws {
+        let home = try fixture()
+        let folder = home.appending(path: "Library/CloudStorage/OneDrive-Personal/Caches")
+        let document = try write(folder, "Report.pdf")
+        let image = try write(home, "Library/Mobile Documents/com~apple~CloudDocs/Photo.jpg")
+        let unrelated = try write(home, "Downloads/Dropbox/Guide.pdf")
+        let scanner = CoveCore.Scanner(home: home)
+        let report = try scanner.explore(home)
+        XCTAssertEqual(report.categories, [.cloud: document.allocated + image.allocated, .documents: unrelated.allocated])
+        let focused = try scanner.explore(folder)
+        XCTAssertEqual(focused.categories, [.cloud: document.allocated])
+        let files = await focused.entries(in: folder, largest: true)
+        XCTAssertFalse(try XCTUnwrap(files.first).canPreview)
+    }
+
     func testRejectsSymlinksAndChangedPreviewsAndCountsHardLinksOnce() async throws {
         let root = try fixture()
         let document = try write(root, "One/example.txt")

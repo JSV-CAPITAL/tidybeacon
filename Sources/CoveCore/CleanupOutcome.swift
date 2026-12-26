@@ -8,13 +8,15 @@ public struct CleanupOutcome {
 
     public init?(_ records: [ActivityRecord], skipped: Int = 0) {
         guard skipped >= 0, let kind = records.first?.kind ?? (skipped > 0 ? .trash : nil),
-              [.trash, .restore, .cloud, .docker].contains(kind),
+              [.trash, .restore, .cloud, .docker, .upgrade].contains(kind),
               records.allSatisfy({ $0.kind == kind }) else { return nil }
-        self.skipped = skipped
-        let sizes = records.lazy.filter { !$0.failed }.map(\.bytes)
+        let omitted = records.lazy.filter { $0.updateSkip != nil }.count
+        guard skipped <= Int.max - omitted else { return nil }
+        self.skipped = skipped + omitted
+        let sizes = records.lazy.filter { !$0.failed && $0.updateSkip == nil }.map(\.bytes)
         self.kind = kind
         completed = sizes.count
-        failed = records.count - completed
+        failed = records.count - completed - omitted
         amount = Self.total(sizes)
     }
 

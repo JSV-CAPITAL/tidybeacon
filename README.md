@@ -19,7 +19,7 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.14.0
+## Getting around in 0.15.0
 
 The first time DiskCove shows the guide, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
 
@@ -45,15 +45,15 @@ Check the action and selected size before confirming. **Activity** separates com
 | Duplicates · ⇧⌘D | Find exact copies by length, streaming SHA-256 and byte comparison. Preview a file or choose which copies to keep by modification date. |
 | Large & Old | Scan Downloads or a folder in your home directory. Combine size, age, file type and path filters. Choose modification or recorded last-use dates. |
 | Similar Images | Compare two images side by side. Check resolution, size, date and path, then choose which versions to keep. |
-| iCloud Drive | Review sync status and sizes in iCloud Drive. Remove selected local downloads while keeping the originals in iCloud. |
-| Browser Cleanup | Inspect web and code caches by browser and profile. Move selected cache folders to Trash after quitting the browser. |
+| Cloud Cleanup | Compare four cloud providers, review likely local copies and release eligible iCloud downloads. |
+| Browser Privacy | Measure storage by browser, review profile caches, manage site data and inspect recent items. |
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
 | AI Storage | Review local Hugging Face and LM Studio models by size. See how much space Ollama uses. |
 | Trash Review | Measure your Trash by volume, search names and reveal individual items in Finder. |
 | App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Review launch agents and daemons. Change eligible helpers for your account or open Login Items in System Settings. |
-| App Updates | Compare versions with a public catalog, visit publishers, open App Store updates or review eligible Homebrew upgrades. |
+| App Updates | Schedule version checks, read release notes and review eligible Homebrew updates individually or together. |
 | App Manager | Inspect app footprints, reset selected caches and preferences or uninstall one or more apps. |
 | Leftovers | Find old files from removed apps. Optionally watch for apps moved to Trash while DiskCove is running. |
 | Developer → Xcode | Choose old build outputs, logs, indexes and module caches to move to Trash. |
@@ -120,19 +120,29 @@ DiskCove samples the preferred available Wi-Fi or Ethernet adapter every two sec
 
 The network path status comes from macOS. A connected path does not guarantee internet access. Pauses, unsupported adapters, adapter switches and counter resets can leave gaps. Session totals include measured intervals only and reset when DiskCove quits.
 
-## iCloud Drive
+## Cloud Cleanup
 
-Choose **Scan iCloud Drive** or **Choose Folder** for a smaller search. macOS may ask for file-provider access. DiskCove reads metadata under the local iCloud Drive folder without opening file contents or requesting downloads. It sorts by local allocation. The sizes next to cloud-only and protected files are logical sizes. Actual disk savings can differ.
+**Scan Cloud Storage** looks for iCloud Drive and recognized Google Drive, Dropbox and OneDrive folders in `~/Library/CloudStorage`. **Choose Folder** narrows the scan to one subtree. Accounts with the same provider are grouped. Custom locations outside these roots are excluded. macOS may request access. No account login or file download is requested by DiskCove.
+
+Select a provider to compare **local** allocated bytes with **total** logical file sizes in this scan. Shared blocks, missing permissions and online-only folders can make these differ from actual savings or provider quota. Space Explorer also groups recognized cloud paths. Filter for local files of at least 100 MB, files last modified 90 or more days ago, or possible copies. A possible copy has the same filename and logical size as another local file. Contents can differ. No copy is selected automatically.
+
+For [Google Drive](https://support.google.com/drive/answer/12178485), [Dropbox](https://help.dropbox.com/sync/make-files-online-only) and [OneDrive](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-mac), reveal the file in Finder. Check that sync is complete and use the provider’s online-only control if available. Deleting a synced file can delete it everywhere. DiskCove has no removal action for these providers.
+
+### iCloud Drive
 
 Only current, fully uploaded, unshared files that macOS marks as purgeable can be selected. DiskCove skips protected folders, known pin markers, links, repositories, packages and hidden items. Finder’s **Keep Downloaded** status may not always be visible to other apps. Leave anything you need offline unchecked. Use the magnifying glass to inspect a file in Finder.
 
-After you select files, **Review Downloads** shows the paths. **Remove Downloads** rechecks the file and its sync status, asks macOS to [remove the local copy](https://developer.apple.com/documentation/foundation/filemanager/evictubiquitousitem(at:)) and checks for a cloud-only result. No file goes to Trash. If the result is unconfirmed, check Finder before retrying. To [download a file again](https://support.apple.com/guide/mac-help/mchl1a02d711/mac), open it in Finder with an internet connection. This tool covers iCloud Drive only and cannot delete remote originals.
+After you select files, **Review Downloads** shows the paths. **Remove Downloads** rechecks the file and its sync status, asks macOS to [remove the local copy](https://developer.apple.com/documentation/foundation/filemanager/evictubiquitousitem(at:)) and checks for a cloud-only result. No file goes to Trash. If the result is unconfirmed, check Finder before retrying. To [download a file again](https://support.apple.com/guide/mac-help/mchl1a02d711/mac), open it in Finder with an internet connection. DiskCove never requests deletion of a cloud original.
 
-## Browser Cleanup
+## Browser Privacy
 
 DiskCove recognizes standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefox profile caches in `~/Library/Caches`. Quit the browser and rescan to include its profiles. Select only the caches you want to rebuild. After confirmation, DiskCove rechecks each cache folder and the browser’s running state before moving it to Trash. The first page load after cleanup may be slower. Quick Cleanup excludes these browser roots to avoid removing fragments of an indexed cache.
 
-DiskCove leaves sign-ins, history, session data and saved passwords alone. **History & Cookies** points to the browser’s own controls, including [Safari’s website data settings](https://support.apple.com/guide/safari/manage-cookies-sfri11471/mac). Safari cleanup is manual. Clearing cookies may sign you out and deleting synced history can affect other devices.
+**Browser Data → Measure Storage** checks allocated sizes of known website stores, cookies, history and download lists on request. Coverage varies by browser and profile. Some files combine data such as Firefox history and bookmarks. DiskCove reads metadata without querying the databases or collecting visited URLs. Use the browser’s own controls for removal, including [Safari’s website data settings](https://support.apple.com/guide/safari/manage-cookies-sfri11471/mac). Clearing cookies may sign you out. Removing synced history can affect other devices.
+
+The optional [DiskCove Privacy extension](BrowserExtension/README.md) runs separately in a regular desktop Chrome profile. Choose a time range, review the requested categories and acknowledge permanent deletion before clearing anything. Site exclusions apply to cache and cookies. Browsing and download history affect all sites in the selected range. Downloaded files stay on disk. Installing DiskCove never installs the extension.
+
+**Recent Items → Check Spotlight** reviews available last-use dates for visible top-level Documents files or supported applications within 1, 7 or 30 days. These dates can be missing and differ from Apple menu → Recent Items. Use that menu to clear system shortcuts. DiskCove keeps no history of this review.
 
 ## AI Storage
 
@@ -166,9 +176,15 @@ Shared services, protected labels, ambiguous or unverified items and managed Mac
 
 A catalog match requires the app filename and bundle identifier to agree with a single listing. DiskCove compares numeric release versions. Catalog versions are advisory and can differ by platform, release channel or rollout. **Not compared** means there wasn't a reliable match. Use the app's own updater, the publisher or **App Store Updates** to confirm and install those releases.
 
-If you already use Homebrew, you can enable **Check Homebrew packages for in-app upgrades**. This runs the local [Homebrew CLI](https://docs.brew.sh/Manpage) and may cause Homebrew to contact its servers for package metadata. Only simple, checksum-backed app bundles from the official cask repository with matching installed records qualify. Pinned, self-updating, complex, ambiguous and third-party packages are excluded. The public catalog alone can never authorize an install.
+**Online version checks** in Assistant or App Updates is a separate schedule, off by default. While DiskCove runs, it can check the catalog daily, weekly or every 30 days. A successful check resets the interval. A failed scheduled request retries after an hour. The automatic check never invokes brew or installs updates. If you have an earlier review open, **Review Latest Check** switches to the newer catalog report. Optional notifications use the setting in System Monitor.
 
-Save your work, quit the app and choose **Review Update**. Check the app path, package name and versions. **Update with Homebrew** rechecks the package, checksum metadata and installed files, then asks Homebrew to upgrade that one cask without quitting apps or requesting administrator access. Homebrew resolves the final package at installation time. DiskCove verifies the resulting receipt and app version before reporting success. Updates cannot be undone through Trash. If confirmation fails, inspect the installed version and Homebrew before retrying.
+Use the menu beside an app for **Release Notes** where a known publisher page is available, or **Ignore Updates** to hide all copies sharing its bundle ID from update results, counts and suggestions. Use **Ignored** to show the app again. Matching stays local. The Ignore List for file cleanup is separate. An HTTPS [Sparkle feed declaration](https://sparkle-project.org/documentation/customization/) is a hint to check inside the app. DiskCove never contacts a feed from an installed app or executes its updater.
+
+If you use Homebrew, enable **Check Homebrew for in-app updates** for this session. Manual checks here and manual Smart Scans with online updates enabled run the [Homebrew CLI](https://docs.brew.sh/Manpage), which can request package metadata online. Only simple, checksum-backed app bundles from the official cask repository with matching installed records qualify. Pinned, self-updating, complex, ambiguous and third-party packages are excluded. The public catalog alone cannot authorize installation.
+
+Save work and quit the apps. Choose **Review Update**, check individual rows for **Update Selected**, or use **Update All Eligible**. A search limits the batch to matching rows. Verify every path, package name and version before confirming **Update with Homebrew**. DiskCove rechecks each package, checksum metadata, installed files and running state, then asks Homebrew to upgrade one cask at a time without quitting apps or requesting administrator access. Homebrew resolves the final package at installation time. DiskCove verifies the resulting receipt and app version before reporting success.
+
+**Stop After Current App** leaves the active operation to finish and skips the remaining apps. Check **Activity → Updates** for each result. Changes cannot be undone through Trash. If installation cannot be confirmed, the queue stops. Inspect the installed version and Homebrew before retrying.
 
 ## Automated health checks
 
@@ -265,7 +281,7 @@ The scan estimates unused, unshared build cache older than seven days. After **R
 - Quick Cleanup checks regular files in `~/Library/Caches` and log files under `~/Library/Logs` last modified at least 30 days ago. Log types are `.log`, `.log.gz`, `.ips` and `.crash`. It also looks for `.dmg` and `.pkg` files directly inside `~/Downloads` that are at least seven days old.
 - Common database extensions and cache directories with recognized store markers are excluded from cache cleanup. These checks are conservative heuristics. Review the file paths before acting.
 - Duplicates, Large & Old and Similar Images accept subfolders of your home directory. The file scanner excludes hidden entries, symbolic links, hard-linked files, empty files, other owners’ files, immutable files, detected packages, dataless placeholders, nested volumes and directories with a Git marker. It skips directories named Library, Applications, node_modules, DerivedData and vendor. Space Explorer stays read-only. The file cleanup tools move individual files.
-- App Manager, Leftovers, Browser Cleanup, AI Storage and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
+- App Manager, Leftovers, Browser Privacy, AI Storage and Xcode can move whole folders. DiskCove checks their metadata again before each move, including hidden entries. It rejects symbolic links at the root, treats links inside the tree as leaves and skips trees with Git markers or unreadable entries.
 - Storage results use allocated blocks on eligible files. APFS sharing, compression, snapshots and allocation rounding mean totals can differ from Finder or actual recovered space. The overview reads available capacity from the home volume.
 - CPU load is the busy share of processor ticks between samples. Memory estimates include resident anonymous pages minus purgeable pages, plus wired and compressed physical pages. They exclude file caches and swap. The monitor samples every two seconds.
 

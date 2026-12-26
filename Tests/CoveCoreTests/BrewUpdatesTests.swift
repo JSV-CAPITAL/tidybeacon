@@ -5,12 +5,15 @@ import XCTest
 final class BrewUpdatesTests: XCTestCase {
     private struct Sample: Sendable {
         let root: URL
+        var name = "Example"
+        var token: String { name.lowercased() }
+        var filename: String { name + ".app" }
         var applications: URL { root.appending(path: "Applications", directoryHint: .isDirectory) }
-        var app: URL { applications.appending(path: "Example.app", directoryHint: .isDirectory) }
-        var base: URL { root.appending(path: "Caskroom/example") }
+        var app: URL { applications.appending(path: filename, directoryHint: .isDirectory) }
+        var base: URL { root.appending(path: "Caskroom/" + token) }
         var receipt: URL { base.appending(path: ".metadata/INSTALL_RECEIPT.json") }
         func definition(_ version: String) -> URL {
-            base.appending(path: ".metadata/\(version)/20261225000000.000/Casks/example.json")
+            base.appending(path: ".metadata/\(version)/20261225000000.000/Casks/\(token).json")
         }
 
         func install(_ version: String, tap: String = "homebrew/cask", bundleID: String = "org.example.app") throws {
@@ -20,12 +23,12 @@ final class BrewUpdatesTests: XCTestCase {
             if version != "1.0", fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
             let record: [String: Any] = [
                 "source": ["tap": tap, "version": version], "uninstall_flight_blocks": false,
-                "uninstall_artifacts": [["app": ["Example.app"]]]
+                "uninstall_artifacts": [["app": [filename]]]
             ]
             try JSONSerialization.data(withJSONObject: record).write(to: receipt, options: .atomic)
             try fm.createDirectory(at: definition(version).deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("{}".utf8).write(to: definition(version))
-            let link = base.appending(path: version).appending(path: "Example.app", directoryHint: .notDirectory)
+            let link = base.appending(path: version).appending(path: filename, directoryHint: .notDirectory)
             try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.createSymbolicLink(atPath: link.path, withDestinationPath: app.path)
             try writePlist(version, bundleID: bundleID)
@@ -43,19 +46,19 @@ final class BrewUpdatesTests: XCTestCase {
                      edit: @escaping @Sendable (inout [String: Any]) -> Void = { _ in },
                      onUpgrade: @escaping @Sendable () throws -> Void = { XCTFail("Unexpected upgrade") }) -> BrewUpdates {
             BrewUpdates(prefix: root, applications: applications) { args in
-                let token = "homebrew/cask/example"
+                let token = "homebrew/cask/" + self.token
                 if args == ["upgrade", "--cask", "--no-quit", "--require-sha", "--skip-cask-deps", token] {
                     try onUpgrade()
                     return Data()
                 }
                 var record: [String: Any]
                 if args == ["outdated", "--cask", "--json=v2", token] {
-                    record = ["name": "example", "installed_versions": ["1.0"], "current_version": latest, "pinned": pinned]
+                    record = ["name": self.token, "installed_versions": ["1.0"], "current_version": latest, "pinned": pinned]
                 } else if args == ["info", "--cask", "--json=v2", token] {
                     record = [
-                        "token": "example", "tap": "homebrew/cask", "installed": "1.0", "version": latest,
+                        "token": self.token, "tap": "homebrew/cask", "installed": "1.0", "version": latest,
                         "pinned": false, "disabled": false, "sha256": String(repeating: "a", count: 64),
-                        "artifacts": [["app": ["Example.app"], "target": app.path], ["zap": []]],
+                        "artifacts": [["app": [filename], "target": app.path], ["zap": []]],
                         "depends_on": ["macos": [">=": ["14"]]]
                     ]
                     edit(&record)
@@ -93,6 +96,8 @@ final class BrewUpdatesTests: XCTestCase {
         let result = try await UpdateCheck.run(apps: apps, catalog: offline, brew: sample.backend()) { _, _ in }
         XCTAssertEqual(result.rows.count, 1)
         XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(result.catalogFailed)
+        XCTAssertTrue(result.excluding(["org.example.app"]).rows.isEmpty)
         XCTAssertEqual(result.rows.first?.upgrade?.latest, "2.0")
         let other = AppCatalog {
             Data("""
@@ -103,6 +108,8 @@ final class BrewUpdatesTests: XCTestCase {
         let conflict = try await UpdateCheck.run(apps: apps, catalog: other, brew: sample.backend()) { _, _ in }
         XCTAssertNil(conflict.rows.first?.upgrade)
         XCTAssertEqual(conflict.rows.first?.catalog?.latest, "1.5")
+        XCTAssertNil(conflict.rows.first?.releaseNotes)
+        XCTAssertFalse(conflict.catalogFailed)
     }
 
     func testOnlyReviewedOfficialCaskIsUpgradedAndVerified() throws {
@@ -176,6 +183,43 @@ final class BrewUpdatesTests: XCTestCase {
             return false
         })
         XCTAssertTrue(try brew.scan().updates.isEmpty)
+    }
+
+    func testQueueRechecksEveryAppAndStopsSafely() throws {
+        let first = Sample(root: try fixture())
+        let second = Sample(root: try fixture(), name: "Second")
+        try first.install("1.0")
+        try second.install("1.0", bundleID: "org.second.app")
+        let a = try XCTUnwrap(first.backend().scan().updates.first)
+        let b = try XCTUnwrap(second.backend().scan().updates.first)
+        XCTAssertNil(UpdateQueue([]))
+        XCTAssertNil(UpdateQueue([a, a]))
+        let queue = try XCTUnwrap(UpdateQueue([a, b]))
+        var progress = [String]()
+        let uncertain = first.backend(onUpgrade: {}).install(queue, isRunning: { _ in false },
+            shouldStop: { false }) { _, name in progress.append(name) }
+        XCTAssertEqual(progress, ["Example"])
+        XCTAssertTrue(uncertain[0].failed)
+        XCTAssertEqual(uncertain[1].updateSkip, "Previous install unconfirmed")
+
+        progress.removeAll()
+        let stopped = first.backend(onUpgrade: { try first.install("2.0") }).install(queue,
+            isRunning: { _ in false }, shouldStop: { !progress.isEmpty }) { _, name in progress.append(name) }
+        XCTAssertEqual(progress, ["Example"])
+        XCTAssertEqual(CleanupOutcome(stopped)?.completed, 1)
+        XCTAssertEqual(stopped[1].updateSkip, "Queue stopped")
+
+        let running = second.backend().install(queue, isRunning: { _ in true },
+            shouldStop: { false }) { _, _ in }
+        XCTAssertEqual(CleanupOutcome(running)?.skipped, 2)
+        let saved = try JSONDecoder().decode([ActivityRecord].self, from: JSONEncoder().encode(running))
+        XCTAssertEqual(saved.last?.updateSkip, "App is running")
+
+        // The first receipt is no longer present at this prefix. A preflight failure can safely continue.
+        let verified = second.backend(onUpgrade: { try second.install("2.0", bundleID: b.bundleID) })
+            .install(queue, isRunning: { _ in false }, shouldStop: { false }) { _, _ in }
+        XCTAssertEqual(verified.map(\.failed), [true, false])
+        XCTAssertEqual(CleanupOutcome(verified)?.completed, 1)
     }
 
     func testCancellationBeforeLaunchPreventsUpgrade() async throws {

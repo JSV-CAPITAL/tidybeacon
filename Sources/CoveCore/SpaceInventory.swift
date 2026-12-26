@@ -8,9 +8,12 @@ public enum SpaceCategory: String, Sendable, CaseIterable {
     case media = "Photos, video & audio"
     case caches = "Caches & logs"
     case models = "AI models"
+    case cloud = "Cloud files on disk"
     case other = "Other measured files"
 
-    fileprivate static func folder(_ name: String, parent: Self?) -> Self? {
+    fileprivate static func folder(_ name: String, in container: String, parent: Self?) -> Self? {
+        if parent == .cloud || (container == "Mobile Documents" && name == "com~apple~CloudDocs") ||
+            (container == "CloudStorage" && CloudProvider.client(name) != nil) { return .cloud }
         if parent == .applications || parent == .models || parent == .media { return parent }
         switch name {
         case ".ollama", "huggingface", ".lmstudio": return .models
@@ -154,8 +157,10 @@ public struct SpaceInventory: Sendable {
         else { used = nil }
         var walk = Walk(device: info.st_dev, rules: rules, hasRules: !rules.paths.isEmpty,
                         volume: wholeVolume, budget: detailBudget)
-        let rootCategory = url.pathComponents.dropFirst(wholeVolume ? url.pathComponents.count : 1)
-            .reduce(nil as SpaceCategory?) { SpaceCategory.folder($1, parent: $0) }
+        let parts = url.pathComponents
+        let rootCategory = parts.indices.dropFirst(wholeVolume ? parts.count : 1).reduce(nil as SpaceCategory?) {
+            SpaceCategory.folder(parts[$1], in: parts[$1 - 1], parent: $0)
+        }
         progress("Measuring \(name)", 0)
         guard let tree = try walk.folder(url, expected: info, category: rootCategory, depth: 0, progress: progress),
               let end = directoryInfo(url), info.st_dev == end.st_dev, info.st_ino == end.st_ino,
@@ -292,7 +297,8 @@ private struct Walk {
                     protected += 1
                     continue
                 }
-                guard let nested = try folder(folderURL, expected: info, category: SpaceCategory.folder(name, parent: category),
+                let kind = SpaceCategory.folder(name, in: url.lastPathComponent, parent: category)
+                guard let nested = try folder(folderURL, expected: info, category: kind,
                                               depth: depth + 1, progress: progress) else { skip(folderURL); continue }
                 guard nested.count > 0 else { continue }
                 child = nested

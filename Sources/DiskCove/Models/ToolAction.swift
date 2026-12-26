@@ -17,7 +17,7 @@ struct ToolRequest: Identifiable, Sendable {
         case restore([TrashRecovery])
         case manageApps(AppPlan)
         case privacy(PrivacyDeclaration)
-        case upgrade(BrewUpdate)
+        case upgrade(UpdateQueue)
         case xcode([ToolItem])
         case advanced([ToolItem])
         case docker(DockerReport)
@@ -53,7 +53,7 @@ struct ToolRequest: Identifiable, Sendable {
             else if plan.isReset { "Checking selected app data and resetting settings" }
             else { "Checking and uninstalling apps" }
         case .privacy(let declaration): "Rechecking \(declaration.app.name) and requesting the reset"
-        case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
+        case .upgrade: "Preparing Homebrew updates"
         case .xcode: "Checking Xcode folders and moving to Trash"
         case .advanced: "Rechecking package caches and installer downloads before moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
@@ -74,10 +74,6 @@ extension ActivityRecord {
     static func privacy(_ entry: PrivacyDeclaration, error: String?) -> Self {
         Self(.privacy, title: "\(entry.app.name) · \(entry.category.rawValue) privacy reset",
              detail: entry.app.bundleID, failure: error)
-    }
-
-    static func upgrade(_ update: BrewUpdate, error: String?) -> Self {
-        Self(.upgrade, title: "\(update.appURL.lastPathComponent)  ·  \(update.installed) → \(update.latest)", failure: error)
     }
 
     static func docker(reclaimed: Int64?, error: String?) -> Self {

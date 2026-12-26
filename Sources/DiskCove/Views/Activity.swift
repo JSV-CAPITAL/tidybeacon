@@ -9,7 +9,7 @@ struct Activity: View {
     @State private var filter = Filter.all
 
     private enum Filter: String, CaseIterable {
-        case all = "All", trash = "Moved to Trash", failed = "Failed"
+        case all = "All", trash = "Moved to Trash", updates = "Updates", failed = "Failed"
     }
 
     var body: some View {
@@ -69,10 +69,12 @@ struct Activity: View {
         case .trash: "\(count) \(outcome.completed == 1 ? "item" : "items") moved to Trash"
         case .cloud: "\(count) local \(outcome.completed == 1 ? "download" : "downloads") removed"
         case .docker: "Docker prune complete"
+        case .upgrade: "\(count) \(outcome.completed == 1 ? "app" : "apps") updated"
         case .restore: "\(count) \(outcome.completed == 1 ? "file" : "files") restored"
         default: "Completed"
         }
         let detail: String = switch outcome.kind {
+        case .upgrade: "Review each result below. Check any unconfirmed install in Homebrew before retrying."
         case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
         case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Restore eligible files below or in Finder."
@@ -112,6 +114,7 @@ struct Activity: View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = records.filter { record in
             if filter == .failed && !record.failed { return false }
+            if filter == .updates && record.kind != .upgrade { return false }
             if filter == .trash && (record.kind != .trash || record.failed) { return false }
             return term.isEmpty || record.title.localizedCaseInsensitiveContains(term)
                 || record.detail?.localizedCaseInsensitiveContains(term) == true
@@ -136,7 +139,9 @@ struct Activity: View {
                                     .lineLimit(1).truncationMode(.middle).help(detail).textSelection(.enabled)
                                     .font(.callout).foregroundStyle(.secondary)
                             }
-                            if item.failed {
+                            if let reason = item.updateSkip {
+                                Label("Skipped · \(reason)", systemImage: "forward.end").foregroundStyle(.secondary)
+                            } else if item.failed {
                                 Label(item.failure ?? "Operation failed", systemImage: "exclamationmark.triangle")
                                     .foregroundStyle(.orange).textSelection(.enabled)
                             } else if let receipt = item.recovery, !restored.contains(receipt.id) {

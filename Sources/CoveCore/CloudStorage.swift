@@ -5,17 +5,13 @@ public struct CloudFile: Identifiable, Hashable, Sendable {
     public enum Status: Sendable { case downloaded, cloudOnly, uncertain }
     public var id: URL { url }
     public let url: URL
+    public let provider: CloudProvider
     public let size: Int64
     public let allocated: Int64
+    public let modified: Date
     public let status: Status
-    public var canRelease: Bool { status == .downloaded }
+    public var canRelease: Bool { provider == .iCloud && status == .downloaded }
     fileprivate let stamp: Stamp
-}
-
-public struct CloudReport: Sendable {
-    public let folder: URL
-    public let files: [CloudFile]
-    public let skipped: Int
 }
 
 public struct CloudReceipt: Sendable {
@@ -25,13 +21,15 @@ public struct CloudReceipt: Sendable {
 
 public struct CloudStorage: Sendable {
     public let root: URL
+    private let providers: URL?
     private let pinned: @Sendable (URL) -> Bool
     private let status: @Sendable (URL) throws -> CloudFile.Status
     private let evict: @Sendable (URL) throws -> Void
 
     public init() {
-        self.init(root: FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory),
+        let library = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library", directoryHint: .isDirectory)
+        self.init(root: library.appending(path: "Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory),
+            providers: library.appending(path: "CloudStorage", directoryHint: .isDirectory),
             status: Self.syncStatus, evict: { url in
                 try FileManager.default.evictUbiquitousItem(at: url)
                 let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
@@ -42,10 +40,11 @@ public struct CloudStorage: Sendable {
             })
     }
 
-    init(root: URL, pinned: @escaping @Sendable (URL) -> Bool = CloudStorage.hasPin,
+    init(root: URL, providers: URL? = nil, pinned: @escaping @Sendable (URL) -> Bool = CloudStorage.hasPin,
          status: @escaping @Sendable (URL) throws -> CloudFile.Status,
          evict: @escaping @Sendable (URL) throws -> Void) {
         self.root = root
+        self.providers = providers
         self.pinned = pinned
         self.status = status
         self.evict = evict
@@ -56,7 +55,7 @@ public struct CloudStorage: Sendable {
         var errorDescription: String? {
             switch self {
             case .unavailable:
-                "Choose a readable folder in iCloud Drive. Check iCloud access in System Settings. Protected folders, linked locations, repositories and packages are excluded."
+                "Choose a readable folder in iCloud Drive, Google Drive, Dropbox or OneDrive. Check Finder for access. Linked, protected and online-only folders are excluded."
             case .unconfirmed:
                 "macOS hasn’t confirmed this file is cloud-only. Check Finder and scan again."
             }
@@ -101,8 +100,9 @@ public struct CloudStorage: Sendable {
         return .downloaded
     }
 
-    private func safeFolder(_ folder: URL) -> dev_t? {
-        guard folder.isFileURL, folder.pathComponents.starts(with: root.pathComponents),
+    private func safeFolder(_ folder: URL, under root: URL) -> dev_t? {
+        guard folder.isFileURL, (folder.host() ?? "").isEmpty, folder.query() == nil, folder.fragment() == nil,
+              folder.pathComponents.starts(with: root.pathComponents), !folder.pathComponents.contains(".."),
               let base = metadata(root) else { return nil }
         var dir = root
         var remaining = folder.pathComponents.dropFirst(root.pathComponents.count)
@@ -121,51 +121,112 @@ public struct CloudStorage: Sendable {
         }
     }
 
-    private func inspect(_ url: URL, info: stat) -> CloudFile? {
+    private func inspect(_ url: URL, info: stat, provider: CloudProvider) -> CloudFile? {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_uid == getuid(),
+              info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
               info.st_nlink == 1, info.st_flags & UInt32(UF_HIDDEN | UF_IMMUTABLE | SF_IMMUTABLE) == 0,
               !url.lastPathComponent.hasPrefix(".") else { return nil }
-        var state = (try? status(url)) ?? .uncertain
+        // The iCloud sync API cannot establish upload or pin state for other providers.
+        var state: CloudFile.Status = .uncertain
+        if info.st_flags & UInt32(SF_DATALESS) != 0 { state = .cloudOnly }
+        else if provider == .iCloud { state = (try? status(url)) ?? .uncertain }
         if state == .downloaded, !FileItem.eligible(info) || info.st_blocks == 0 || pinned(url) {
             state = .uncertain
         }
         guard let current = metadata(url), Stamp(current) == Stamp(info) else { return nil }
-        return CloudFile(url: url, size: info.st_size, allocated: state == .cloudOnly ? 0 : info.st_blocks * 512,
+        return CloudFile(url: url, provider: provider, size: info.st_size,
+                         allocated: state == .cloudOnly ? 0 : info.st_blocks * 512,
+                         modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)),
                          status: state, stamp: Stamp(info))
     }
 
-    public func scan(_ folder: URL, ignoring ignored: IgnoreList = .init(),
+    private func locations(_ folder: URL?, ignoring ignored: IgnoreList, skipped: inout Int) throws -> [(URL, CloudProvider)] {
+        if let folder {
+            if folder.pathComponents.starts(with: root.pathComponents) { return [(root, .iCloud)] }
+            guard let providers, folder.pathComponents.starts(with: providers.pathComponents),
+                  let name = folder.pathComponents.dropFirst(providers.pathComponents.count).first,
+                  let provider = CloudProvider.client(name) else { throw CloudError.unavailable }
+            return [(providers.appending(component: name, directoryHint: .isDirectory), provider)]
+        }
+        var found = [(URL, CloudProvider)]()
+        if !ignored.contains(root) {
+            if metadata(root) != nil { found.append((root, .iCloud)) }
+            else if errno != ENOENT { skipped += 1 }
+        }
+        guard let providers, !ignored.contains(providers) else { return found }
+        guard let info = metadata(providers) else {
+            if errno != ENOENT { skipped += 1 }
+            return found
+        }
+        guard info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0,
+              let opened = directoryInfo(providers), Stamp(opened) == Stamp(info),
+              let clients = try? FileManager.default.contentsOfDirectory(
+                  at: providers, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
+            skipped += 1
+            return found
+        }
+        for url in clients where !ignored.contains(url) {
+            if let provider = CloudProvider.client(url.lastPathComponent) { found.append((url, provider)) }
+        }
+        return found
+    }
+
+    public func scan(_ folder: URL? = nil, ignoring ignored: IgnoreList = .init(),
                      progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
         try Task.checkCancellation()
-        if ignored.contains(folder) { return CloudReport(folder: folder, files: [], skipped: 1) }
-        guard let device = safeFolder(folder) else { throw CloudError.unavailable }
-        var stack = [folder]
         var files = [CloudFile]()
+        var totals = [CloudProvider: CloudTotals]()
+        var total = CloudTotals()
+        var first = [String: URL]()
+        var copies = Set<URL>()
         var skipped = 0
         var examined = 0
-        progress("Checking iCloud Drive metadata", examined)
-        while let dir = stack.popLast() {
+        for (base, provider) in try locations(folder, ignoring: ignored, skipped: &skipped) {
             try Task.checkCancellation()
-            guard safeFolder(dir) == device, let entries = try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
-                if dir == folder { throw CloudError.unavailable }
+            let start = folder ?? base
+            if ignored.contains(start) { skipped += 1; continue }
+            guard let device = safeFolder(start, under: base) else {
+                if folder != nil { throw CloudError.unavailable }
                 skipped += 1
                 continue
             }
-            for url in entries {
+            let phase = "Checking \(provider.rawValue) metadata"
+            progress(phase, examined)
+            var stack = [start]
+            while let dir = stack.popLast() {
                 try Task.checkCancellation()
-                if ignored.contains(url) { continue }
-                examined += 1
-                if examined.isMultiple(of: 128) { progress("Checking iCloud Drive metadata", examined) }
-                guard let info = metadata(url), info.st_dev == device else { skipped += 1; continue }
-                if info.st_mode & S_IFMT == S_IFDIR { stack.append(url) }
-                else if let file = inspect(url, info: info) { files.append(file) }
-                else { skipped += 1 }
+                guard safeFolder(dir, under: base) == device, let entries = try? FileManager.default.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
+                    if dir == folder { throw CloudError.unavailable }
+                    skipped += 1
+                    continue
+                }
+                if totals[provider] == nil { totals[provider] = CloudTotals() }
+                for url in entries {
+                    try Task.checkCancellation()
+                    if ignored.contains(url) { continue }
+                    examined += 1
+                    if examined.isMultiple(of: 128) { progress(phase, examined) }
+                    guard let info = metadata(url), info.st_dev == device else { skipped += 1; continue }
+                    if info.st_mode & S_IFMT == S_IFDIR { stack.append(url); continue }
+                    guard let file = inspect(url, info: info, provider: provider),
+                          file.allocated <= Int64.max - total.local, file.size <= Int64.max - total.logical
+                    else { skipped += 1; continue }
+                    files.append(file)
+                    totals[provider]?.add(file)
+                    total.add(file)
+                    if file.allocated > 0 {
+                        // Never open a cloud file to compare contents or suggest an automatic selection.
+                        let key = "\(file.size)/\(url.lastPathComponent)"
+                        if let other = first[key] { copies.insert(other); copies.insert(url) }
+                        else { first[key] = url }
+                    }
+                }
             }
         }
         try Task.checkCancellation()
         files.sort { $0.allocated == $1.allocated ? $0.size > $1.size : $0.allocated > $1.allocated }
-        return CloudReport(folder: folder, files: files, skipped: skipped)
+        return CloudReport(folder: folder, files: files, skipped: skipped, providers: totals, total: total, possibleCopies: copies)
     }
 
     public func release(_ files: [CloudFile]) -> [CloudReceipt] {
@@ -173,9 +234,9 @@ public struct CloudStorage: Sendable {
             do {
                 try Task.checkCancellation()
                 let dir = file.url.deletingLastPathComponent()
-                guard file.canRelease, let device = safeFolder(dir),
+                guard file.canRelease, let device = safeFolder(dir, under: root),
                       let info = metadata(file.url), info.st_dev == device, Stamp(info) == file.stamp,
-                      inspect(file.url, info: info) == file, safeFolder(dir) == device,
+                      inspect(file.url, info: info, provider: .iCloud) == file, safeFolder(dir, under: root) == device,
                       let last = metadata(file.url), Stamp(last) == file.stamp else {
                     return CloudReceipt(file: file, failure: "The file, folder or sync status changed. Scan iCloud Drive again.")
                 }

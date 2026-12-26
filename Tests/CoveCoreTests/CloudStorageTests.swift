@@ -108,6 +108,62 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertNotNil(storage.release([file]).first?.failure)
     }
 
+    func testDiscoversProvidersAndKeepsThirdPartyClientsReadOnly() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Drive", directoryHint: .isDirectory)
+        let providers = home.appending(path: "Library/CloudStorage", directoryHint: .isDirectory)
+        let local = try write(root, "Shared.pdf")
+        let remote = try write(root, "Online/Shared.pdf")
+        let google = try write(providers, "GoogleDrive-me@example.com/My Drive/Shared.pdf")
+        let dropbox = try write(providers, "Dropbox (Team)/Shared.pdf", count: 4096)
+        let personal = try write(providers, "OneDrive-Personal/Notes.txt")
+        let work = try write(providers, "OneDrive-Work/Old.txt")
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -91 * 86_400)], ofItemAtPath: work.path)
+        let ignored = try write(providers, "Dropbox/Excluded.txt")
+        let unsupported = try write(providers, "DropboxBackup/Shared.pdf")
+        let linked = providers.appending(path: "GoogleDrive-Link")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: root)
+        let storage = CloudStorage(root: root, providers: providers, status: { url in
+            XCTAssertTrue(url == local || url == remote, "Only iCloud can ask for a sync check")
+            return url == local ? .downloaded : .cloudOnly
+        }, evict: { url in XCTAssertEqual(url, local) })
+        let report = try storage.scan(ignoring: IgnoreList(paths: [ignored.path]))
+        XCTAssertNil(report.folder)
+        XCTAssertEqual(Set(report.providers.keys), Set(CloudProvider.allCases))
+        XCTAssertEqual(Set(report.files.map(\.url)), [local, remote, google, dropbox, personal, work])
+        XCTAssertEqual(report.providers[.oneDrive]?.logical, 2 * 8192)
+        XCTAssertEqual(report.providers[.iCloud]?.local, FileItem.capture(local)?.allocated)
+        XCTAssertEqual(report.total.eligible, FileItem.capture(local)?.allocated)
+        XCTAssertEqual(report.total.online, 1)
+        XCTAssertEqual(report.total.protected, 4)
+        XCTAssertEqual(report.total.local, report.files.reduce(0) { $0 + $1.allocated })
+        XCTAssertEqual(report.total.logical, 5 * 8192 + 4096)
+        XCTAssertEqual(report.possibleCopies, [local, google])
+        XCTAssertEqual(report.files.filter { report.matches($0, filter: .old) }.map(\.url), [work])
+        XCTAssertTrue(report.files.allSatisfy { !report.matches($0, filter: .large) })
+        XCTAssertEqual(report.files.filter { report.matches($0, filter: .eligible) }.map(\.url), [local])
+        XCTAssertEqual(storage.release(report.files).filter { $0.failure == nil }.map(\.file.url), [local])
+        let focused = try storage.scan(google.deletingLastPathComponent())
+        XCTAssertEqual(focused.files.map(\.url), [google])
+        XCTAssertTrue(focused.possibleCopies.isEmpty)
+        XCTAssertThrowsError(try storage.scan(unsupported.deletingLastPathComponent()))
+        XCTAssertThrowsError(try storage.scan(linked))
+    }
+
+    func testDiscoveryWithoutICloudRespectsIgnoredAndPinnedFolders() throws {
+        let home = try fixture()
+        let providers = home.appending(path: "CloudStorage", directoryHint: .isDirectory)
+        let file = try write(providers, "Dropbox/Report.txt")
+        let pinned = try write(providers, "OneDrive/Pinned/Report.txt").deletingLastPathComponent()
+        let storage = CloudStorage(root: home.appending(path: "Missing"), providers: providers, pinned: { $0 == pinned },
+            status: { _ in XCTFail("No iCloud client here"); return .downloaded }, evict: { _ in XCTFail() })
+        let report = try storage.scan()
+        XCTAssertEqual(report.files.map(\.url), [file])
+        XCTAssertTrue(report.possibleCopies.isEmpty)
+        XCTAssertTrue(try storage.scan(ignoring: IgnoreList(paths: [providers.path])).files.isEmpty)
+        XCTAssertThrowsError(try storage.scan(pinned))
+    }
+
     func testCancellationStopsScanAndRelease() async throws {
         let root = try fixture()
         try write(root, "File.txt")

@@ -20,7 +20,13 @@ final class CleanupOutcomeTests: XCTestCase {
         XCTAssertEqual(CleanupOutcome([prune])?.amount, 0)
         XCTAssertNil(CleanupOutcome([failed])?.amount)
         XCTAssertNil(CleanupOutcome([prune, failed]))
-        XCTAssertNil(CleanupOutcome([ActivityRecord(.upgrade, title: "App")]))
+        let updates = CleanupOutcome([ActivityRecord(.upgrade, title: "App"),
+                                      ActivityRecord(.upgrade, title: "Busy", updateSkip: "Running"),
+                                      ActivityRecord(.upgrade, title: "Changed", failure: "Changed")])
+        XCTAssertNil(updates?.amount)
+        XCTAssertEqual(updates?.completed, 1)
+        XCTAssertEqual(updates?.failed, 1)
+        XCTAssertEqual(updates?.skipped, 1)
         XCTAssertNil(CleanupOutcome.total([1, nil]))
         XCTAssertNil(CleanupOutcome.total([Int64.max, 1] as [Int64?]))
     }

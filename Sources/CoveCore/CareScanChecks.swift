@@ -69,7 +69,7 @@ extension CareCheck {
                  "Visible apps using at least 1 GiB of memory or 80% of one CPU core in a one-second sample.")
     }
 
-    static func updates(_ report: UpdateCheck?, enabled: Bool) -> Self {
+    public static func updates(_ report: UpdateCheck?, enabled: Bool) -> Self {
         guard enabled else { return Self(.updates, .off, "Optional. Checking versions downloads the public Homebrew catalog.") }
         guard let report else { return Self(.updates, .unavailable, "Couldn’t check for updates. Try again.") }
         let compared = report.rows.filter(\.checked).count
@@ -77,7 +77,7 @@ extension CareCheck {
             return Self(.updates, .unavailable, warning)
         }
         let unmatched = report.rows.count - compared
-        let detail = unmatched == 0 ? "Possible updates from the public catalog." :
+        let detail = unmatched == 0 ? "Compare versions and review eligible updates in App Updates." :
             "\(compared.formatted()) compared. \(unmatched.formatted()) need their own updater or the App Store."
         return findings(.updates, count: report.rows.filter(\.available).count, warning: report.warnings.first, detail)
     }

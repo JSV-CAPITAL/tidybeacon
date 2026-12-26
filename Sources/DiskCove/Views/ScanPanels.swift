@@ -55,7 +55,7 @@ struct StartPanel: View {
         case .downloads: "See what takes up space in Downloads. Filter by file type and age, preview files and choose what to move to Trash."
         case .files: "Start with Downloads or choose a folder. Combine size, file type and age to find large files you rarely use. Switch to Last Used to check Spotlight dates."
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
-        case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Cleanup."
+        case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Privacy."
         case .space: "Choose a folder inside your home directory. Explore the storage map or save a baseline in What Grew? to compare later. Your files stay in place."
         default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
         }
@@ -123,10 +123,11 @@ struct ProgressPanel: View {
                 if let total = workspace.moveTotal, total > 0, workspace.count >= 0 {
                     ProgressView(value: Double(workspace.count), total: Double(total)).frame(maxWidth: 360)
                 }
-                if workspace.cleanupStop != nil {
-                    Text("Stopping leaves completed moves in Trash. Remaining items stay in place.")
+                if workspace.operationStop != nil {
+                    Text(workspace.updatingApps ? "An update in progress will finish. DiskCove won’t start another app."
+                         : "Stopping leaves completed moves in Trash. Remaining items stay in place.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Stop Cleanup") { workspace.stopCleanup() }.keyboardShortcut(.cancelAction).controlSize(.large)
+                    Button(workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }.keyboardShortcut(.cancelAction).controlSize(.large)
                 } else {
                     Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
                 }

@@ -118,10 +118,10 @@ struct Overview: View {
                     amount: CleanupOutcome.total(scan.xcode.map(\.bytes)))
             }
         }
-        if let count = workspace.updates?.rows.filter(\.available).count, count > 0 {
+        if let count = workspace.visibleUpdates?.rows.filter(\.available).count, count > 0 {
             add(.updates, "Review possible app updates", "\(count.formatted()) found in your last update check")
         }
-        if let report = workspace.care, report.checks.contains(where: { $0.count > 0 && $0.category != .storage }) {
+        if let report = workspace.care, workspace.checks(for: report).contains(where: { $0.count > 0 && $0.category != .storage }) {
             add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")
         }
         add(.space, "See what’s taking up space", "Explore a drive or folder and track what grew.")

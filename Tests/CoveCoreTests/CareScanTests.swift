@@ -11,7 +11,8 @@ final class CareScanTests: XCTestCase {
             try fm.createDirectory(at: home.appending(path: path), withIntermediateDirectories: true)
         }
         let info = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "org.example.App",
-                    "CFBundleShortVersionString": "1", "CFBundleExecutable": "Example"]
+                    "CFBundleShortVersionString": "1", "CFBundleExecutable": "Example",
+                    "SUFeedURL": "https://example.invalid/feed"]
         let app = home.appending(path: "Apps/Example.app/Contents")
         try PropertyListEncoder().encode(info).write(to: app.appending(path: "Info.plist"))
         let binary = app.appending(path: "MacOS/Example")
@@ -89,7 +90,7 @@ final class CareScanTests: XCTestCase {
         let home = try prepare()
         let catalog = AppCatalog {
             Data(#"""
-            [{"token":"example","tap":"homebrew/cask","disabled":false,"deprecated":false,"version":"2",
+            [{"token":"rectangle","tap":"homebrew/cask","disabled":false,"deprecated":false,"version":"2",
               "artifacts":[{"app":["Example.app"]},{"zap":[{"trash":["~/Library/Preferences/org.example.App.plist"]}]}]}]
             """#.utf8)
         }
@@ -98,6 +99,10 @@ final class CareScanTests: XCTestCase {
         let checks = Dictionary(uniqueKeysWithValues: care.checks.map { ($0.id, $0) })
         XCTAssertEqual(checks[.updates]?.count, 1)
         XCTAssertNil(care.updates?.rows.first?.upgrade)
+        let versions = try XCTUnwrap(care.updates)
+        XCTAssertEqual(versions.rows.first?.app.declaresSparkle, true)
+        XCTAssertEqual(versions.rows.first?.releaseNotes?.host, "github.com")
+        XCTAssertEqual(CareCheck.updates(versions.excluding(["org.example.app"]), enabled: true).count, 0)
         XCTAssertEqual(checks[.browser]?.count, 0)
         XCTAssertEqual(checks[.files]?.status, .unavailable)
         XCTAssertEqual(checks[.duplicates]?.status, .unavailable)

@@ -20,9 +20,29 @@ final class Maintenance {
         didSet { defaults.set(reminderAnchor, forKey: "reminderAnchor") }
     }
     private var retryAfter: Date?
+    private var versionAnchor: Date? {
+        didSet { defaults.set(versionAnchor, forKey: "versionAnchor") }
+    }
+    private var versionRetry: Date?
+    private(set) var versionProblem: String?
+    private(set) var checkingVersions = false
+    var pendingVersions: UpdateCheck?
+    var ignoredUpdates: Set<String> {
+        didSet { defaults.set(ignoredUpdates.sorted(), forKey: "ignoredUpdates") }
+    }
+    var updateSchedule: Cadence {
+        didSet {
+            if checkingVersions { interrupt() }
+            versionAnchor = updateSchedule == .off ? nil : .now
+            versionRetry = nil
+            versionProblem = nil
+            defaults.set(updateSchedule.rawValue, forKey: "versionCadence")
+        }
+    }
+    var nextUpdate: Date? { updateSchedule.next(after: versionAnchor).map { max($0, versionRetry ?? .distantPast) } }
     var schedule: Cadence {
         didSet {
-            interrupt()
+            if running { interrupt() }
             scanAnchor = schedule == .off ? nil : .now
             retryAfter = nil
             problem = nil
@@ -45,6 +65,9 @@ final class Maintenance {
         self.defaults = defaults
         mail = defaults.bool(forKey: "careMail")
         updates = defaults.bool(forKey: "careUpdates")
+        ignoredUpdates = Set(defaults.stringArray(forKey: "ignoredUpdates") ?? [])
+        updateSchedule = Cadence(rawValue: defaults.string(forKey: "versionCadence") ?? "") ?? .off
+        versionAnchor = defaults.object(forKey: "versionAnchor") as? Date ?? .now
         signatures = !defaults.bool(forKey: "skipSignatures")
         schedule = Cadence(rawValue: defaults.string(forKey: "backgroundCadence") ?? "") ?? .off
         reminders = Cadence(rawValue: defaults.string(forKey: "reminderCadence") ?? "") ?? .off
@@ -63,8 +86,10 @@ final class Maintenance {
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
                 if !workspace.locked {
-                    if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && !running {
+                    if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && scan == nil {
                         run(workspace: workspace, metrics: metrics)
+                    } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
+                        checkVersions(workspace: workspace, metrics: metrics)
                     }
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {
@@ -83,7 +108,7 @@ final class Maintenance {
     }
 
     func run(workspace: Workspace, metrics: Metrics) {
-        guard !workspace.locked, !running else { return }
+        guard !workspace.locked, scan == nil else { return }
         running = true
         problem = nil
         let operation = workspace.careOperation(background: true)
@@ -119,10 +144,46 @@ final class Maintenance {
         if !background { dismissReminder() }
     }
 
+    func checkedVersions(_ report: UpdateCheck) {
+        guard !report.catalogFailed else { return }
+        pendingVersions = nil
+        versionAnchor = report.date
+        versionRetry = nil
+        versionProblem = nil
+    }
+
+    private func checkVersions(workspace: Workspace, metrics: Metrics) {
+        checkingVersions = true
+        scan = Task { [apps = workspace.applications, catalog = workspace.catalog] in
+            let report = try? await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil) { _, _ in }
+            guard !Task.isCancelled else { return }
+            checkingVersions = false
+            scan = nil
+            guard let report, !report.catalogFailed else {
+                versionProblem = "Scheduled check failed. DiskCove will retry in an hour."
+                versionRetry = .now + 3600
+                return
+            }
+            checkedVersions(report)
+            // Never replace a reviewed Homebrew selection with a catalog-only result.
+            if workspace.updates == nil { workspace.updates = report }
+            else { pendingVersions = report }
+            if report.excluding(ignoredUpdates).rows.contains(where: \.available) {
+                metrics.health.notify("versions", title: "App updates available to review",
+                    body: "Open App Updates in DiskCove. Nothing was installed.", since: report.date)
+            }
+        }
+    }
+
     func interrupt() {
-        guard running else { return }
+        guard scan != nil else { return }
         scan?.cancel()
         scan = nil
+        if checkingVersions {
+            checkingVersions = false
+            versionRetry = .now + 3600
+            return
+        }
         running = false
         retryAfter = .now + 3600
     }
@@ -130,6 +191,7 @@ final class Maintenance {
     func invalidate() {
         interrupt()
         pending = nil
+        pendingVersions = nil
     }
 
     func review(in workspace: Workspace) {

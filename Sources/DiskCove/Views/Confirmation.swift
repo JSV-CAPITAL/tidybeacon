@@ -165,11 +165,19 @@ struct ToolConfirmation: View {
                 Text("\(files.count) selected · \(bytes(files.reduce(0) { $0 + $1.allocated })) on disk").font(.headline)
                 paths(files.map(\.url))
                 actions("Remove Downloads", destructive: false)
-            case .upgrade(let update):
-                Text("Update \(update.appURL.deletingPathExtension().lastPathComponent)?").font(.title.bold())
-                Text("\(update.installed) → \(update.latest)  ·  homebrew/cask/\(update.token)").textSelection(.enabled)
-                Text("Save your work and quit the app first. Homebrew will download and replace this copy. DiskCove can’t undo an update.")
-                paths([update.appURL])
+            case .upgrade(let queue):
+                Text(queue.items.count == 1 ? "Update this app?" : "Update \(queue.items.count) apps?").font(.title.bold())
+                Text("Save your work and quit these apps first. Homebrew replaces one app at a time. Running apps are skipped. DiskCove can stop between apps and can’t undo an update.")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(queue.items) { update in
+                            Text("\(update.name)  ·  \(update.installed) → \(update.latest)").font(.headline)
+                            Text("\(shortPath(update.appURL))  ·  homebrew/cask/\(update.token)")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Divider()
+                        }
+                    }.textSelection(.enabled).padding(12)
+                }.frame(height: queue.items.count == 1 ? 95 : 215).panel(12)
                 actions("Update with Homebrew", destructive: false)
             case .leftovers(let items):
                 Text("Move possible leftovers to Trash?").font(.title.bold())

@@ -12,6 +12,7 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
     public let detail: String?
     public let bytes: Int64?
     public let failed: Bool
+    public let updateSkip: String?
     public let restoredID: UUID?
     public fileprivate(set) var cleanupID: UUID?
     private let ticket: TrashRecovery.Ticket?
@@ -20,11 +21,11 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
 
     // Diagnostic text may include command output. Keep it in memory only.
     private enum CodingKeys: CodingKey {
-        case id, date, kind, title, detail, bytes, failed, restoredID, ticket, cleanupID
+        case id, date, kind, title, detail, bytes, failed, restoredID, ticket, cleanupID, updateSkip
     }
 
     public init(_ kind: Kind, title: String, detail: String? = nil, bytes: Int64? = nil,
-                failure: String? = nil, receipt: TrashRecovery? = nil, date: Date = .now) {
+                failure: String? = nil, receipt: TrashRecovery? = nil, date: Date = .now, updateSkip: String? = nil) {
         id = UUID()
         self.date = date
         self.kind = kind
@@ -33,6 +34,7 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
         self.bytes = bytes
         self.failure = failure
         failed = failure != nil
+        self.updateSkip = kind == .upgrade && !failed ? updateSkip : nil
         restoredID = kind == .restore && !failed ? receipt?.id : nil
         recovery = kind == .trash && !failed ? receipt : nil
         ticket = recovery?.ticket

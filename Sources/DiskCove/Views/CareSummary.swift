@@ -80,7 +80,7 @@ struct CareSummary: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(report.checks.filter { $0.category == workspace.careCategory }) { check in
+                        ForEach(workspace.checks(for: report).filter { $0.category == workspace.careCategory }) { check in
                             CheckRow(workspace: workspace, check: check)
                         }
                         if workspace.careCategory == .storage {
@@ -123,7 +123,7 @@ struct CareSummary: View {
 
     private func categoryButton(_ category: CareCategory) -> some View {
         let current = workspace.careCategory == category
-        let checks = report.checks.filter { $0.category == category }
+        let checks = workspace.checks(for: report).filter { $0.category == category }
         let count = checks.filter { $0.count > 0 }.count
         let partial = checks.contains { $0.status == .partial || $0.status == .unavailable }
         return Button {
@@ -168,6 +168,9 @@ struct CheckRow: View {
                 return "\($0.name) · \(bytes($0.residentBytes))\(cpu)"
             }.joined(separator: "\n")
         case .startup: return report.startupFlags.prefix(3).map(\.label).joined(separator: ", ")
+        case .updates:
+            return report.updates?.excluding(workspace.maintenance.ignoredUpdates).rows
+                .filter(\.available).prefix(3).map(\.app.name).joined(separator: ", ")
         case .unused: return report.unusedApps.prefix(3).map(\.name).joined(separator: ", ")
         default: return nil
         }
@@ -196,7 +199,7 @@ struct CheckRow: View {
             Spacer(minLength: 4)
             if let size = check.bytes, size > 0 { Text(bytes(size)).monospacedDigit().fixedSize() }
             if check.status == .off {
-                ScanOptions(maintenance: workspace.maintenance, title: "Options")
+                ScanOptions(workspace: workspace, title: "Options")
             } else {
                 Button(check.count > 0 ? "Review" : "Open") { workspace.openCheck(check.id) }
                     .disabled(workspace.locked).accessibilityLabel("Open \(check.title)")

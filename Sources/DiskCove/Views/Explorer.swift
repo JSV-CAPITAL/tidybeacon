@@ -206,6 +206,7 @@ private struct SpaceResults: View {
         case .media: .similar
         case .caches: .cleanup
         case .models: .ai
+        case .cloud: .cloud
         case .other: .advanced
         }
     }

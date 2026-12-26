@@ -2,12 +2,13 @@ import SwiftUI
 import CoveCore
 
 struct ScanOptions: View {
-    @Bindable var maintenance: Maintenance
+    @Bindable var workspace: Workspace
     var title = "Scan Options"
     @State private var open = false
 
     var body: some View {
-        Button { open = true } label: { Label(title, systemImage: "slider.horizontal.3") }
+        @Bindable var maintenance = workspace.maintenance
+        return Button { open = true } label: { Label(title, systemImage: "slider.horizontal.3") }
             .popover(isPresented: $open) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Smart Scan options").font(.title2.bold())
@@ -20,8 +21,14 @@ struct ScanOptions: View {
                     Text("macOS may request access to local attachments. Quit Mail before scanning.")
                         .foregroundStyle(.secondary)
                     Toggle("Check for app updates online", isOn: $maintenance.updates)
-                    Text("Downloads the public Homebrew catalog. App names stay on this Mac.")
+                    Text("Matches the public Homebrew catalog locally.")
                         .foregroundStyle(.secondary)
+                    if maintenance.updates && workspace.brew.available {
+                        Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
+                            .disabled(workspace.locked)
+                        Text("Also runs brew during manual update checks this session. Homebrew can request package metadata online.")
+                            .foregroundStyle(.secondary)
+                    }
                     Divider()
                     HStack {
                         Text("Applies to your next scan.").font(.callout)
@@ -54,9 +61,11 @@ struct AssistantView: View {
                 }
                 healthAlerts
                 if let report = workspace.care {
-                    let checks = report.checks.filter { $0.count > 0 || $0.status == .partial || $0.status == .unavailable }
+                    let checks = workspace.checks(for: report).filter {
+                        $0.id != .updates && ($0.count > 0 || $0.status == .partial || $0.status == .unavailable)
+                    }
                     if checks.isEmpty {
-                        Label("No findings from the enabled checks.", systemImage: "checkmark.circle")
+                        Label("No other findings from the enabled checks.", systemImage: "checkmark.circle")
                     } else {
                         Text("From Smart Scan · \(report.date.formatted()). Storage estimates can overlap. Open a review to decide what to keep.")
                             .font(.callout).foregroundStyle(.secondary)
@@ -94,7 +103,7 @@ struct AssistantView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                ScanOptions(maintenance: maintenance)
+                ScanOptions(workspace: workspace)
                 Button("Run Smart Scan") { workspace.startSmartScan() }
                     .buttonStyle(.borderedProminent).disabled(workspace.locked)
             }
@@ -132,7 +141,7 @@ struct AssistantView: View {
                     Button("Cancel Background Scan") { maintenance.interrupt() }
                 } else {
                     Button("Scan in Background") { maintenance.run(workspace: workspace, metrics: metrics) }
-                        .disabled(workspace.locked)
+                        .disabled(workspace.locked || maintenance.checkingVersions)
                 }
             }
             Text("Local checks run while DiskCove is open. Background scans skip Mail and online updates. They never remove files or quit apps.")
@@ -145,6 +154,8 @@ struct AssistantView: View {
             if let problem = maintenance.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
+            Divider()
+            VersionSchedule(workspace: workspace)
             Divider()
             HStack {
                 Text(metrics.health.notifications ? "Notifications enabled" : "Reminders appear in DiskCove.")

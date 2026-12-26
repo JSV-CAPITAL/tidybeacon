@@ -131,7 +131,7 @@ public extension Scanner {
     func careScan(options: CareOptions = .init(), applications: Applications = Applications(),
                   browsers: BrowserStorage = BrowserStorage(), mail: MailDownloads = MailDownloads(),
                   integrity: AppIntegrity = AppIntegrity(), startup: StartupItems = StartupItems(),
-                  leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(),
+                  leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(), brew: BrewUpdates? = nil,
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
                   visibleApps: @MainActor @Sendable () -> [pid_t: String] = { CareApp.visible() },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
@@ -163,7 +163,7 @@ public extension Scanner {
         var updates: UpdateCheck?
         if options.includeUpdates {
             try begin(.updates)
-            updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: nil) { _, count in
+            updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew) { _, count in
                 progress(CareTool.updates.rawValue, count)
             }
         }

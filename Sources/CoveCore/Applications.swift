@@ -8,6 +8,7 @@ public struct InstalledApp: Identifiable, Sendable {
     public let name: String
     public let bundleID: String
     public let version: String
+    public let declaresSparkle: Bool
     public var bytes: Int64? { bundle?.bytes }
     public fileprivate(set) var blocked: String?
     public fileprivate(set) var extras: [ToolItem] = []
@@ -99,8 +100,11 @@ public struct Applications: Sendable {
         let writable = info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) == 0
             && FileManager.default.isDeletableFile(atPath: url.path)
         let version = dict["CFBundleShortVersionString"] as? String ?? dict["CFBundleVersion"] as? String ?? ""
+        // A publisher-controlled URL is a hint. Never contact it or load code from the app.
+        let feed = (dict["SUFeedURL"] as? String).flatMap { URL(string: $0) }
         return InstalledApp(url: url, name: url.deletingPathExtension().lastPathComponent, bundleID: id,
-                            version: version, blocked: writable ? nil : "You don’t have permission to move this app.",
+                            version: version, declaresSparkle: feed?.scheme == "https" && feed?.host?.isEmpty == false,
+                            blocked: writable ? nil : "You don’t have permission to move this app.",
                             directoryStamp: Stamp(info), plistStamp: stamp)
     }
 
