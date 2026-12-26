@@ -8,6 +8,7 @@ struct Inspection<Value: Sendable, Content: View>: View {
     @State private var result: Result<Value, Error>?
     @State private var cancelled = false
     @State private var revision = 0
+    @State private var started = Date()
 
     var body: some View {
         switch result {
@@ -28,10 +29,13 @@ struct Inspection<Value: Sendable, Content: View>: View {
             } else {
                 VStack(spacing: 16) {
                     ProgressView(title)
+                    Label { Text(started, style: .timer).monospacedDigit().fixedSize() } icon: { Image(systemName: "timer") }
+                        .foregroundStyle(.secondary).accessibilityLabel("Elapsed time \(Text(started, style: .timer))")
                     Button("Cancel") { cancelled = true }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task(id: revision) {
+                    started = .now
                     let task = Task.detached(priority: .userInitiated, operation: load)
                     let response = await withTaskCancellationHandler {
                         await task.result

@@ -9,7 +9,8 @@ struct Confirmation: View {
         VStack(alignment: .leading, spacing: 15) {
             Text("Move \(plan.files.count.formatted()) \(plan.files.count == 1 ? "file" : "files") to Trash?")
                 .font(.title.bold())
-            Text("\(bytes(plan.bytes)) on disk. Space stays occupied until you empty Trash. Quit affected apps and eject any mounted installers first.")
+            TrashImpact(amount: plan.bytes)
+            Text("Quit affected apps and eject any mounted installers first. Moving synced files can affect other devices.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if plan.comparesImages {
                 Label("Similar images may have different details or edits. Check the image you’re keeping.", systemImage: "photo.stack")
@@ -29,13 +30,14 @@ struct Confirmation: View {
                                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
+                            Text(bytes(item.allocated)).monospacedDigit().fixedSize()
                             RevealButton(url: item.url)
                         }
                         Divider()
                     }
                 }.padding(14)
-            }.frame(height: 245).panel(12)
+            }.frame(height: min(210, CGFloat(plan.files.count) * 70 + 44)).panel(12)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -46,6 +48,25 @@ struct Confirmation: View {
     }
 }
 
+private struct TrashImpact: View {
+    let amount: Int64?
+    var count: Int?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "trash").font(.title2).foregroundStyle(Color.ocean).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                let size = amount.map { "\(bytes($0)) on disk" } ?? "Size unavailable"
+                Text(count.map { "\($0.formatted()) selected · \(size)" } ?? size)
+                    .font(.headline).monospacedDigit()
+                Text("Files still use space in Trash. You can restore them until you empty it.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12).background(Color.ocean.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
 
 struct ToolConfirmation: View {
     let request: ToolRequest
@@ -66,15 +87,11 @@ struct ToolConfirmation: View {
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. DiskCove leaves mailboxes alone.")
-                Text("\(items.count) selected · \(bytes(items.reduce(0) { $0 + ($1.bytes ?? 0) })) on disk").font(.headline)
-                paths(items.map(\.url))
-                actions("Move to Trash")
+                trash(items)
             case .ai(let items):
                 Text("Move selected models to Trash?").font(.title.bold())
                 Text("Quit model servers and stop training first. These folders can include imported weights and multiple revisions. Keep backups of anything you can’t download again.")
-                Text("\(items.count) selected · \(bytes(items.reduce(0) { $0 + ($1.bytes ?? 0) })) on disk").font(.headline)
-                paths(items.map(\.url))
-                actions("Move to Trash")
+                trash(items)
             case .privacy(let entry):
                 Text("Reset \(entry.category.rawValue) access?").font(.title.bold())
                 Text("\(entry.app.name) · \(entry.app.bundleID)").font(.headline).textSelection(.enabled)
@@ -84,8 +101,7 @@ struct ToolConfirmation: View {
             case .browser(let items):
                 Text("Move browser caches to Trash?").font(.title.bold())
                 Text("Quit the affected browsers first. Pages may load more slowly while the caches rebuild. Cookies, history, passwords and open tabs stay in place.")
-                paths(items.map(\.url))
-                actions("Move to Trash")
+                trash(items)
             case .startup(let item, let enabled):
                 Text(enabled ? "Enable this startup item?" : "Disable this startup item?").font(.title.bold())
                 Text(item.label).font(.headline).textSelection(.enabled)
@@ -112,27 +128,34 @@ struct ToolConfirmation: View {
             case .leftovers(let items):
                 Text("Move possible leftovers to Trash?").font(.title.bold())
                 Text("An app in another location may still use these files. Removing preferences can reset settings. Check each path before continuing.")
-                paths(items.map(\.url))
-                actions("Move to Trash")
+                trash(items)
             case .uninstall(let app, let extras):
                 Text("Uninstall \(app.name)?").font(.title.bold())
                 Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
-                paths([app.url] + app.extras.filter { extras.contains($0.url) }.map(\.url))
-                actions("Move to Trash")
+                trash(app.extras.filter { extras.contains($0.url) }, app: app)
             case .xcode(let items):
                 Text("Move Xcode data to Trash?").font(.title.bold())
                 Text("Quit Xcode and finish builds first. Later builds may take longer. Restore any logs you need before emptying Trash.")
-                paths(items.map(\.url))
-                actions("Move to Trash")
+                trash(items)
             case .docker(let report):
                 Label("Permanently prune build cache?", systemImage: "exclamationmark.triangle.fill")
                     .font(.title2.bold()).foregroundStyle(.orange)
-                Text("Docker Desktop will remove unused build cache older than seven days on this Mac. This bypasses Trash and cannot be undone.")
-                Text("The scan found \(report.count.formatted()) eligible records (\(bytes(report.bytes)) estimated). Docker decides what is unused at execution. Finish builds before continuing.")
+                Text("\(bytes(report.bytes)) estimated inside Docker · \(report.count.formatted()) eligible records")
+                    .font(.headline).monospacedDigit()
+                Text("This bypasses Trash and cannot be undone.").fontWeight(.semibold)
+                Text("Finish builds first. Docker Desktop decides which unused build cache entries older than seven days to remove. Free space on your Mac may change by a different amount.")
                 Text("Images, containers and volumes are excluded.").foregroundStyle(.secondary)
                 actions("Prune Build Cache")
             }
         }.fixedSize(horizontal: false, vertical: true).frame(width: 500, alignment: .leading).padding(24)
+    }
+
+    @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil) -> some View {
+        let urls = (app.map { [$0.url] } ?? []) + items.map(\.url)
+        let sizes = (app.map { [$0.bytes] } ?? []) + items.map(\.bytes)
+        TrashImpact(amount: CleanupOutcome.total(sizes), count: urls.count)
+        paths(urls)
+        actions("Move to Trash")
     }
 
     private func paths(_ urls: [URL]) -> some View {
@@ -146,7 +169,7 @@ struct ToolConfirmation: View {
                     }
                 }
             }.padding(12)
-        }.frame(height: min(240, CGFloat(urls.count) * 54 + 30)).panel(12)
+        }.frame(height: min(210, CGFloat(urls.count) * 54 + 30)).panel(12)
     }
 
     private func actions(_ title: String, destructive: Bool = true) -> some View {

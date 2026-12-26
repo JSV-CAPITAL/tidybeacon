@@ -1,39 +1,51 @@
 import SwiftUI
+import CoveCore
 
 struct Overview: View {
     let workspace: Workspace
     let metrics: Metrics
     @State private var hovering: Page?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         GeometryReader { frame in
-            let compact = frame.size.height < 580
+            let compact = frame.size.height < 615
             VStack(alignment: .leading, spacing: 0) {
-                banner
-                    .frame(height: min(290, frame.size.height * 0.385))
-                Spacer(minLength: 12)
-                Text("Storage tools").font(.title2.bold()).padding(.bottom, 12)
-                HStack(spacing: 14) {
-                    ForEach(Page.tools) { page in
-                        Button { workspace.page = page } label: {
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack {
-                                    TileIcon(page: page)
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.callout.bold()).foregroundStyle(.secondary)
-                                }.padding(.bottom, compact ? 9 : 13)
-                                Text(page.rawValue).font(.system(size: 16, weight: .semibold)).padding(.bottom, 5)
-                                Text(page.summary).font(.system(size: 13)).lineSpacing(2)
-                                    .foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                banner.frame(height: min(280, frame.size.height * 0.365))
+                Spacer(minLength: 14)
+                Text("Recommended next").font(.title2.bold()).padding(.bottom, 9)
+                let items = recommendations
+                VStack(spacing: 0) {
+                    ForEach(items, id: \.page) { item in
+                        if item.page != items.first?.page { Divider().padding(.leading, 66) }
+                        Button {
+                            if item.page == .monitor { workspace.monitorTab = .health }
+                            if let report = item.report { workspace.review(report) }
+                            else { workspace.showResults(item.page) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                TileIcon(page: item.page)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title).font(.system(size: 14, weight: .semibold))
+                                    Text(item.detail).foregroundStyle(.secondary)
+                                }.lineLimit(1)
+                                Spacer()
+                                if let amount = item.amount {
+                                    Text(bytes(amount)).font(.headline).monospacedDigit().fixedSize()
+                                }
+                                Image(systemName: "chevron.right").font(.callout.bold()).foregroundStyle(.secondary)
                             }
-                            .padding(compact ? 14 : 18).frame(maxWidth: .infinity, alignment: .leading)
-                            .panel()
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(page.color.opacity(hovering == page ? 0.7 : 0)))
+                            .padding(.horizontal, 14).frame(height: compact ? 58 : 66)
+                            .background(item.page.color.opacity(hovering == item.page ? 0.075 : 0))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .onHover { hovering = $0 ? page : nil }
+                        .onHover { hovering = $0 ? item.page : nil }
+                        .accessibilityElement(children: .combine)
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 16)).panel()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
                 Spacer(minLength: 14)
                 HStack {
                     Text("System monitor").font(.title2.bold())
@@ -49,19 +61,72 @@ struct Overview: View {
                             Image(systemName: "chevron.right").font(.caption.bold())
                         }.foregroundStyle(Color.ocean)
                     }.buttonStyle(.plain)
-                }.padding(.bottom, 12)
-                Snapshot(metrics: metrics).frame(height: compact ? 82 : 98).panel()
+                }.padding(.bottom, 9)
+                Snapshot(metrics: metrics).frame(height: compact ? 82 : 94).panel()
             }
         }
+    }
+
+    private struct Recommendation {
+        let page: Page
+        let title: String
+        let detail: String
+        var amount: Int64?
+        var report: Report?
+    }
+
+    private var recommendations: [Recommendation] {
+        var items = [Recommendation]()
+        func add(_ page: Page, _ title: String, _ detail: String, amount: Int64? = nil, report: Report? = nil) {
+            guard items.count < 3, !items.contains(where: { $0.page == page }) else { return }
+            items.append(Recommendation(page: page, title: title, detail: detail, amount: amount, report: report))
+        }
+
+        if metrics.health.alertCount > 0 {
+            add(.monitor, metrics.health.summary, "Check current readings and review your alert settings.")
+        }
+        for page in Page.allCases {
+            guard let files = workspace.picks[page], !files.isEmpty else { continue }
+            let name = page == .overview ? "Smart Scan" : page.rawValue
+            add(page, "Continue \(name)", "\(files.count.formatted()) selected for review · Still in place",
+                amount: files.values.reduce(0, +))
+        }
+        if let scan = workspace.smart {
+            if scan.suggestedFileCount > 0 {
+                add(.overview, "Review Smart Scan suggestions", "Older caches, logs or extra copies · Each file counted once",
+                    amount: scan.suggestedBytes)
+            } else if scan.isPartial {
+                add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")
+            }
+            if scan.largeOrOld.count > 0, workspace.reports[.files] == nil, let report = scan.downloads {
+                add(.files, "Review large or old downloads", "At least 100 MB or last changed 90 days ago or more",
+                    amount: scan.largeOrOld.bytes, report: report)
+            }
+            if !scan.xcode.isEmpty {
+                add(.developer, "Check Xcode build data", "Generated folders unchanged for at least seven days",
+                    amount: CleanupOutcome.total(scan.xcode.map(\.bytes)))
+            }
+        }
+        if let count = workspace.updates?.rows.filter(\.available).count, count > 0 {
+            add(.updates, "Review possible app updates", "\(count.formatted()) found in your last update check")
+        }
+        add(.space, "See what’s taking up space", "Explore a folder by size and track what grew.")
+        add(.downloads, "Sort through Downloads", "Filter by age and type, then preview files before you decide.")
+        add(.duplicates, "Find exact duplicates", "Compare matching files and choose which copies to keep.")
+        return items
     }
 
     private var banner: some View {
         ZStack(alignment: .leading) {
             Color(red: 0.78, green: 0.92, blue: 1)
             if let image = Bundle.main.image(forResource: "Cove") {
-                Image(nsImage: image).resizable().accessibilityHidden(true)
+                GeometryReader { size in
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: size.size.width, height: size.size.height, alignment: .trailing)
+                        .accessibilityHidden(true)
+                }
             }
-            LinearGradient(colors: [Color(red: 0.88, green: 0.96, blue: 1).opacity(0.65), .clear],
+            LinearGradient(colors: [Color(red: 0.88, green: 0.96, blue: 1).opacity(0.9), .clear],
                            startPoint: .leading, endPoint: .center)
             VStack(alignment: .leading, spacing: 0) {
                 Label("Mac storage", systemImage: "internaldrive.fill")
@@ -97,7 +162,7 @@ struct Overview: View {
                     .help("Review old caches, logs, installers, Downloads, exact duplicates in Downloads and Xcode output.")
             }
             .foregroundStyle(Color.ink)
-            .padding(.vertical, 21).padding(.leading, 26)
+            .padding(.vertical, 17).padding(.leading, 26)
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
     }

@@ -238,7 +238,9 @@ struct ReviewFooter: View {
         let items = workspace.picks[page] ?? [:]
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(items.count.formatted()) selected · \(bytes(items.values.reduce(0, +)))").font(.headline)
+                Text("\(items.count.formatted()) selected · \(bytes(items.values.reduce(0, +))) on disk")
+                    .font(.headline).monospacedDigit()
+                    .help("Moving items to Trash doesn’t free space immediately.")
                 Text(detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

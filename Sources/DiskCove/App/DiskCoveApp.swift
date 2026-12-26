@@ -53,11 +53,21 @@ struct DiskCoveApp: App {
                 Button("Find Similar Images…") { workspace.chooseFolder(.similar) }.disabled(workspace.locked)
                 Divider()
                 Button("Ignore List") { workspace.page = .ignored }.disabled(workspace.moving || workspace.reviewing)
-                Button("Open Trash") { workspace.openTrash() }
+                Button("Open Trash") { workspace.openTrash() }.disabled(workspace.reviewing)
+            }
+            CommandGroup(replacing: .help) {
+                Button("DiskCove Guide…") {
+                    openWindow(id: "main", value: "dashboard")
+                    workspace.showingGuide = true
+                    NSApp.activate()
+                }.disabled(workspace.locked)
             }
             CommandGroup(after: .windowArrangement) {
                 ForEach(Array(Page.allCases.prefix(10).enumerated()), id: \.element) { index, page in
-                    Button(page.rawValue) { workspace.page = page }
+                    Button(page.rawValue) {
+                        if page == .overview { workspace.showingSummary = false }
+                        workspace.page = page
+                    }
                         .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))))
                         .disabled(workspace.moving || workspace.reviewing)
                 }

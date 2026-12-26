@@ -3,7 +3,10 @@ import CoveCore
 
 @MainActor @Observable
 final class Workspace {
-    var page = Page.overview
+    var page = Page.overview {
+        didSet { if oldValue == .developer && page != .developer { showingDocker = false } }
+    }
+    var showingDocker = false
     var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
@@ -16,6 +19,9 @@ final class Workspace {
     var privacySearch = ""
     var includeBrew = false
     var showingSummary = false
+    var showingGuide = !UserDefaults.standard.bool(forKey: "hasSeenGuide")
+    var lastOutcome: CleanupOutcome?
+    var pendingReview: Report?
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
     private(set) var history: ActivityHistory?
@@ -71,16 +77,31 @@ final class Workspace {
 
     func clearHistory() {
         guard !locked, let history else { return }
-        moving = true
-        phase = "Clearing history"
-        count = -1
+        beginOperation("Clearing history")
         Task {
-            do { self.history = try await history.cleared() }
+            do {
+                self.history = try await history.cleared()
+                lastOutcome = nil
+            }
             catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen DiskCove if the history changed." }
             moving = false
+            startedAt = nil
         }
     }
 
+    func closeGuide() {
+        UserDefaults.standard.set(true, forKey: "hasSeenGuide")
+        showingGuide = false
+    }
+
+    struct ScanNotice: Identifiable {
+        let id = UUID()
+        let page: Page
+        let cancelled: Bool
+    }
+    var scanNotice: ScanNotice?
+    private(set) var startedAt: Date?
+    private(set) var moveTotal: Int?
     var error: String?
     var phase = ""
     var count = 0
@@ -89,7 +110,7 @@ final class Workspace {
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
-    var reviewing: Bool { plan != nil || toolRequest != nil }
+    var reviewing: Bool { plan != nil || toolRequest != nil || showingGuide || pendingReview != nil }
     var locked: Bool { moving || scanning || reviewing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
@@ -100,6 +121,7 @@ final class Workspace {
         }
         guard next != ignored else { return }
         next.save(to: .standard)
+        scanNotice = nil
         scanner.ignored = next
         smart = nil
         showingSummary = false
@@ -171,9 +193,20 @@ final class Workspace {
         }
     }
 
-    func review(_ report: Report) {
+    func showResults(_ page: Page) {
+        guard !moving, !reviewing else { return }
+        scanNotice = nil
+        if page == .overview { showingSummary = smart != nil }
+        self.page = page
+    }
+
+    func review(_ report: Report, replacingSelection: Bool = false) {
         let destination = report.scope.page
         if reports[destination]?.date != report.date {
+            if !replacingSelection, picks[destination]?.isEmpty == false {
+                pendingReview = report
+                return
+            }
             reports[destination] = report
             picks[destination] = [:]
         }
@@ -205,6 +238,8 @@ final class Workspace {
         guard !locked else { return }
         page = destination
         busy = destination
+        startedAt = .now
+        scanNotice = nil
         phase = "Preparing"
         count = 0
         let id = UUID()
@@ -221,32 +256,47 @@ final class Workspace {
                 await job.result
             } onCancel: { job.cancel() }
             guard token == id else { return }
-            do { receive(try result.get()) }
+            do {
+                receive(try result.get())
+                if page != destination { scanNotice = ScanNotice(page: destination, cancelled: false) }
+            }
             catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
             scanTask = nil
             busy = nil
+            startedAt = nil
             token = nil
         }
     }
 
     func cancel() {
+        guard let busy = self.busy else { return }
         scanTask?.cancel()
         scanTask = nil
-        busy = nil
+        self.busy = nil
+        startedAt = nil
         token = nil
+        scanNotice = ScanNotice(page: busy, cancelled: true)
+    }
+
+    private func beginOperation(_ message: String, total: Int? = nil) {
+        moving = true
+        startedAt = .now
+        scanNotice = nil
+        moveTotal = total
+        count = total == nil ? -1 : 0
+        phase = message
     }
 
     func confirm(_ plan: TrashPlan) {
         guard self.plan?.id == plan.id, !moving, !scanning else { return }
         self.plan = nil
         guard rulesAreCurrent() else { return }
-        moving = true
-        count = 0
-        phase = "Moving \(plan.files.count.formatted()) files to Trash"
+        let total = plan.files.count
+        beginOperation("Moving \(total.formatted()) \(total == 1 ? "file" : "files") to Trash", total: total)
         Task {
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
                 plan.moveToTrash(ignoring: ignored) { number in
-                    Task { @MainActor in if moving { count = number } }
+                    Task { @MainActor in if moveTotal != nil { count = max(count, number) } }
                 }.map(ActivityRecord.file)
             }.value
             await finish(results)
@@ -261,9 +311,7 @@ final class Workspace {
             error = "Your selection overlaps the Ignore List. No changes were made. Scan again."
             return
         }
-        moving = true
-        count = -1
-        phase = request.progress
+        beginOperation(request.progress)
         Task {
             let results = await Task.detached(priority: .userInitiated) {
                 [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy] () -> [ActivityRecord] in
@@ -313,9 +361,11 @@ final class Workspace {
 
     private func finish(_ results: [ActivityRecord]) async {
         phase = "Saving activity"
+        moveTotal = nil
         count = -1
         await loadHistory()
         history = await history?.adding(results)
+        lastOutcome = CleanupOutcome(results)
         smart = nil
         updates = nil
         cloudReport = nil
@@ -324,7 +374,9 @@ final class Workspace {
         reports.removeAll()
         picks.removeAll()
         moving = false
+        startedAt = nil
         page = .activity
+        guard lastOutcome == nil else { return }
         let failures = results.filter { $0.failure != nil }
         if let first = failures.first?.failure {
             error = results.count == 1 ? first : "\(failures.count) of \(results.count) items couldn’t be processed. See Activity for details."

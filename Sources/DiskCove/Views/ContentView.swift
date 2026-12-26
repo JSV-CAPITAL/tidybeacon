@@ -5,6 +5,7 @@ struct ContentView: View {
     @Bindable var workspace: Workspace
     let metrics: Metrics
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -65,15 +66,52 @@ struct ContentView: View {
         .onAppear { metrics.start() }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
+        .onChange(of: workspace.page) { workspace.scanNotice = nil }
+        .sheet(isPresented: $workspace.showingGuide) {
+            WelcomeGuide(workspace: workspace)
+        }
         .sheet(item: $workspace.plan) { plan in
             Confirmation(plan: plan) { workspace.confirm(plan) }
         }
         .sheet(item: $workspace.toolRequest) { request in
             ToolConfirmation(request: request) { workspace.confirm(request) }
         }
+        .confirmationDialog("Replace your current selection?", isPresented: Binding(
+            get: { workspace.pendingReview != nil },
+            set: { if !$0 { workspace.pendingReview = nil } }
+        ), titleVisibility: .visible, presenting: workspace.pendingReview) { report in
+            Button("Continue Current Review") { workspace.page = report.scope.page }
+            Button("Replace Selection", role: .destructive) { workspace.review(report, replacingSelection: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { report in
+            Text("You already selected files in \(report.scope.page.rawValue). Opening these Smart Scan results clears that selection. Your files stay in place.")
+        }
         .alert("DiskCove", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
             Button("OK") { workspace.error = nil }
         } message: { Text(workspace.error ?? "") }
+    }
+
+    private func scanNotice(_ notice: Workspace.ScanNotice) -> some View {
+        let title = notice.page == .overview ? "Smart Scan" : notice.page.rawValue
+        return HStack(spacing: 12) {
+            Image(systemName: notice.cancelled ? "stop.circle" : "checkmark.circle.fill")
+                .foregroundStyle(notice.cancelled ? Color.secondary : .teal).accessibilityHidden(true)
+            Text(notice.cancelled ? "Scan cancelled. No files changed." : "\(title) finished")
+                .font(.headline).lineLimit(1)
+            if !notice.cancelled {
+                Button("View Results") { workspace.showResults(notice.page) }
+                    .buttonStyle(.borderedProminent)
+            }
+            Button { workspace.scanNotice = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).accessibilityLabel("Dismiss scan message")
+        }
+        .padding(.horizontal, 16).frame(height: 40)
+        .background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .transition(.opacity)
+        .task(id: notice.id) {
+            try? await Task.sleep(for: .seconds(notice.cancelled ? 5 : 12))
+            if !Task.isCancelled, workspace.scanNotice?.id == notice.id { workspace.scanNotice = nil }
+        }
     }
 
     private var header: some View {
@@ -81,7 +119,9 @@ struct ContentView: View {
             let summary = workspace.page == .overview && (workspace.showingSummary || workspace.busy == .overview)
             Text(summary ? "Smart Scan" : workspace.page.rawValue).font(.system(size: 26, weight: .bold))
             Spacer()
-            if workspace.page == .overview && summary && !workspace.locked {
+            if let notice = workspace.scanNotice {
+                scanNotice(notice)
+            } else if workspace.page == .overview && summary && !workspace.locked {
                 Button("Back to Overview") { workspace.showingSummary = false }
                 Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             } else if workspace.page == .overview && !summary {
@@ -89,6 +129,9 @@ struct ContentView: View {
                     .foregroundStyle(.secondary).font(.callout)
                 Button { metrics.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }
                     .buttonStyle(.borderless).accessibilityLabel("Refresh storage").help("Refresh storage")
+                Button { workspace.showingGuide = true } label: { Image(systemName: "questionmark.circle").frame(width: 22, height: 22) }
+                    .buttonStyle(.borderless).disabled(workspace.locked)
+                    .accessibilityLabel("DiskCove Guide").help("Open DiskCove Guide")
             } else if workspace.page == .monitor {
                 Label("Live", systemImage: "circle.fill").font(.callout.weight(.medium)).foregroundStyle(.green)
             } else if let report = workspace.reports[workspace.page], !workspace.moving && !workspace.scanning {
@@ -98,89 +141,13 @@ struct ContentView: View {
                 Button { workspace.start(report.scope) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.scanNotice?.id)
         .frame(height: 46)
         .padding(.top, 6)
         .padding(.bottom, 14)
     }
 }
 
-private struct Sidebar: View {
-    let workspace: Workspace
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 7) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
-                Text("DiskCove").font(.system(size: 20, weight: .bold, design: .rounded))
-            }
-            .padding(.leading, 3).padding(.top, 18).padding(.bottom, 8)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 1) {
-                        row(.overview)
-                        row(.monitor)
-                        section("Storage")
-                        row(.downloads)
-                        ForEach(Page.tools) { row($0) }
-                        row(.files)
-                        row(.similar)
-                        row(.cloud)
-                        row(.browser)
-                        row(.mail)
-                        row(.ai)
-                        row(.trash)
-                        section("Tools")
-                        row(.integrity)
-                        row(.privacy)
-                        row(.startup)
-                        row(.updates)
-                        row(.uninstaller)
-                        row(.leftovers)
-                        row(.developer)
-                    }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .onChange(of: workspace.page) { proxy.scrollTo(workspace.page) }
-            }
-            row(.ignored)
-            row(.activity)
-            Divider().padding(.vertical, 4)
-            Button { workspace.openTrash() } label: {
-                HStack(spacing: 11) {
-                    Image(systemName: "trash").frame(width: 20)
-                    Text("Open Trash")
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption)
-                }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 13).padding(.bottom, 12)
-    }
-
-    private func section(_ title: String) -> some View {
-        Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-            .padding(.leading, 12).padding(.top, 9).padding(.bottom, 3)
-    }
-
-    private func row(_ page: Page) -> some View {
-        let active = workspace.page == page
-        return Button { workspace.page = page } label: {
-            HStack(spacing: 11) {
-                Image(systemName: page.icon).font(.system(size: 15, weight: .medium))
-                    .frame(width: 20).foregroundStyle(active ? .white : .secondary)
-                    .accessibilityHidden(true)
-                Text(page.rawValue).font(.system(size: 14, weight: active ? .semibold : .medium))
-                Spacer(minLength: 0)
-                if workspace.busy == page { ProgressView().controlSize(.small) }
-            }
-            .padding(.horizontal, 12).frame(height: 29)
-            .foregroundStyle(active ? Color.white : .primary)
-            .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(page)
-    }
-}
 
 extension View {
     func panel(_ radius: CGFloat = 16) -> some View {

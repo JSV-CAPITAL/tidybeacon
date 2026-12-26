@@ -6,30 +6,15 @@ struct SmartSummary: View {
     let workspace: Workspace
     let report: SmartReport
 
-    private var partial: Bool {
-        report.cleanup.skipped > 0 || (report.duplicates?.skipped ?? 1) > 0 || report.xcodeSkipped > 0
-    }
-
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showSkipped = false
     @State private var expanded = Set<Kind>()
     @State private var preview: URL?
     private var picked: [URL: Int64] { workspace.picks[.overview] ?? [:] }
 
     var body: some View {
-        let total = report.suggestions.reduce(0) { $0 + $1.bytes }
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                Image(systemName: partial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 32)).foregroundStyle(partial ? Color.orange : .teal)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(report.suggestions.isEmpty ? "No suggested cleanup" : "\(bytes(total)) to review")
-                        .font(.title.bold())
-                    Text(partial ? "Some items couldn’t be checked. See scan details below." : "Scan complete · Each suggested file is counted once.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(report.date.formatted(date: .omitted, time: .shortened)).foregroundStyle(.secondary)
-            }.padding(16).panel()
+            summary
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if !report.suggestions.isEmpty {
@@ -49,7 +34,7 @@ struct SmartSummary: View {
                         }
                     }
                     Text("All scan results").font(.title2.bold()).padding(.top, 6)
-                    Text("These reviews have separate selections. The same file can appear in multiple results.")
+                    Text("Each review has its own selection. Totals overlap, so adding them can count a file twice.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     row(.cleanup, "Quick Cleanup", "Caches, logs and installers",
                         report.cleanup.groups.reduce(0) { $0 + $1.bytes }, report.cleanup.skipped) {
@@ -85,8 +70,11 @@ struct SmartSummary: View {
             if !report.suggestions.isEmpty {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(picked.count.formatted()) selected · \(bytes(picked.values.reduce(0, +)))").font(.headline)
-                        Text("Review paths and retained copies before moving files to Trash.")
+                        Text("\(picked.count.formatted()) selected · \(bytes(picked.values.reduce(0, +))) on disk")
+                            .font(.headline).monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picked.count)
+                        Text("Review before moving to Trash. Space stays occupied until Trash is emptied.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -99,6 +87,62 @@ struct SmartSummary: View {
             }
         }
         .quickLookPreview($preview)
+    }
+
+    private var summary: some View {
+        let partial = report.isPartial
+        let tint: Color = partial ? .orange : .teal
+        let count = report.suggestedFileCount
+        return HStack(spacing: 14) {
+            Image(systemName: partial ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 28)).foregroundStyle(tint)
+                .frame(width: 54, height: 54).background(tint.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(count == 0 ? "No suggested cleanup" : "\(bytes(report.suggestedBytes)) to review")
+                    .font(.title.bold())
+                Text(count == 0 ? "No files were moved." : "\(count.formatted()) \(count == 1 ? "file" : "files") · Each file counted once")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 5) {
+                Text(partial ? "Partial scan" : "Scan complete").font(.headline)
+                if partial {
+                    Button("What was skipped?") { showSkipped = true }
+                        .buttonStyle(.link).popover(isPresented: $showSkipped) { skippedChecks }
+                } else {
+                    Text(report.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .background(LinearGradient(colors: [tint.opacity(0.10), .clear], startPoint: .leading, endPoint: .trailing),
+                    in: RoundedRectangle(cornerRadius: 16))
+        .panel()
+    }
+
+    private var skippedChecks: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Skipped checks").font(.headline)
+            Text(report.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+            if report.cleanup.skipped > 0 {
+                LabeledContent("Quick Cleanup", value: "\(report.cleanup.skipped.formatted()) skipped")
+            }
+            if let files = report.downloads {
+                if files.skipped > 0 {
+                    LabeledContent("Downloads", value: "\(files.skipped.formatted()) skipped")
+                }
+                if report.comparisonSkipped > 0 {
+                    LabeledContent("Duplicate comparisons", value: "\(report.comparisonSkipped.formatted()) skipped")
+                }
+            } else {
+                Text("The Downloads folder was unavailable or excluded. Check folder access and the Ignore List.")
+            }
+            if report.xcodeSkipped > 0 {
+                LabeledContent("Xcode build data", value: "\(report.xcodeSkipped.formatted()) skipped")
+            }
+            Text("Open the individual reviews for details, then rescan.").foregroundStyle(.secondary)
+        }.frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
     }
 
     @ViewBuilder private func suggestion(_ section: SmartReport.Suggestion) -> some View {
@@ -123,8 +167,10 @@ struct SmartSummary: View {
                 if open { expanded.remove(kind) } else { expanded.insert(kind) }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 12)
+                    Image(systemName: "chevron.right").frame(width: 12)
                         .font(.caption.bold()).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: open)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.headline)
                         Text(kind == .copies ? "Keep the earliest modification date in each group." : "Last modified at least 30 days ago.")

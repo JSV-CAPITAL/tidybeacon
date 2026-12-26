@@ -70,7 +70,8 @@ extension ActivityRecord {
     }
 
     static func cloud(_ result: CloudReceipt) -> Self {
-        Self(.cloud, title: result.file.url.lastPathComponent, detail: result.file.url.path, failure: result.failure)
+        Self(.cloud, title: result.file.url.lastPathComponent, detail: result.file.url.path,
+             bytes: result.file.allocated, failure: result.failure)
     }
 
     static func privacy(_ entry: PrivacyDeclaration, error: String?) -> Self {

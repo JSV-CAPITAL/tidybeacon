@@ -64,16 +64,72 @@ struct StartPanel: View {
 
 struct ProgressPanel: View {
     let workspace: Workspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rotating = false
+
+    private var activeStep: Page? {
+        guard workspace.busy == .overview else { return nil }
+        switch workspace.phase {
+        case Kind.caches.rawValue, Kind.logs.rawValue, Kind.installers.rawValue: return .cleanup
+        case "Reading Downloads": return .downloads
+        case "Comparing file contents": return .duplicates
+        case "Checking Xcode build folders": return .developer
+        default: return nil
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 16) {
-            ProgressView().controlSize(.large)
-            Text(workspace.phase).font(.title2.bold())
-            if workspace.count >= 0 {
-                Text(workspace.moving ? "\(workspace.count.formatted()) processed" : "\(workspace.count.formatted()) checked")
-                    .foregroundStyle(.secondary).monospacedDigit()
+        VStack(spacing: 21) {
+            ZStack {
+                Circle().fill(Color.ocean.opacity(0.08))
+                Circle().stroke(Color.ocean.opacity(0.14), lineWidth: 5)
+                if !reduceMotion && workspace.moveTotal == nil {
+                    Circle().trim(from: 0, to: 0.35)
+                        .stroke(AngularGradient(colors: [.teal, .ocean], center: .center,
+                                                startAngle: .zero, endAngle: .degrees(126)),
+                                style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(rotating ? 360 : 0))
+                        .animation(.linear(duration: 1.7).repeatForever(autoreverses: false), value: rotating)
+                        .onAppear { rotating = true }
+                        .onDisappear { rotating = false }
+                }
+                Image(systemName: activeStep?.icon ?? workspace.busy?.icon ?? "gearshape")
+                    .font(.system(size: 38, weight: .medium)).foregroundStyle(Color.ocean)
+            }.frame(width: 104, height: 104).accessibilityHidden(true)
+            VStack(spacing: 9) {
+                Text(workspace.phase).font(.title.bold()).multilineTextAlignment(.center)
+                    .lineLimit(3).truncationMode(.middle)
+                HStack(spacing: 16) {
+                    if let started = workspace.startedAt {
+                        Label { Text(started, style: .timer).fixedSize() } icon: { Image(systemName: "timer") }
+                            .accessibilityLabel("Elapsed time \(Text(started, style: .timer))")
+                    }
+                    if let total = workspace.moveTotal, workspace.moving && workspace.count >= 0 {
+                        Text("\(workspace.count.formatted()) of \(total.formatted()) processed")
+                    } else if workspace.count > 0 && !workspace.moving {
+                        Text("\(workspace.count.formatted()) checked")
+                    }
+                }.monospacedDigit().foregroundStyle(.secondary)
             }
-            if !workspace.moving {
-                Button("Cancel Scan") { workspace.cancel() }.keyboardShortcut(.cancelAction)
+            if let activeStep {
+                HStack(spacing: 18) {
+                    ForEach([Page.cleanup, .downloads, .duplicates, .developer]) { step in
+                        Label(step == .developer ? "Xcode" : step.rawValue, systemImage: step.icon)
+                            .foregroundStyle(activeStep == step ? Color.ocean : .secondary)
+                            .accessibilityAddTraits(activeStep == step ? .isSelected : [])
+                    }
+                }.font(.callout.weight(.semibold)).padding(14).panel(12)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: activeStep)
+            }
+            if workspace.moving {
+                if let total = workspace.moveTotal, total > 0, workspace.count >= 0 {
+                    ProgressView(value: Double(workspace.count), total: Double(total)).frame(maxWidth: 360)
+                }
+                Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
+            } else {
+                Text("You can switch views while this scan runs. Scanning leaves files in place.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("Cancel Scan") { workspace.cancel() }.keyboardShortcut(.cancelAction).controlSize(.large)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

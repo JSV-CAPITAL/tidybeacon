@@ -14,6 +14,9 @@ struct Activity: View {
     var body: some View {
         if let history = workspace.history {
             VStack(alignment: .leading, spacing: 14) {
+                if let outcome = workspace.lastOutcome {
+                    completion(outcome)
+                }
                 HStack {
                     Label("Last 30 days", systemImage: "clock.arrow.circlepath").font(.title2.bold())
                     Spacer()
@@ -47,6 +50,51 @@ struct Activity: View {
                 Text("This removes saved paths and Put Back options from DiskCove. Files in Trash stay there and can still be restored through Finder.")
             }
         } else { ProgressView("Loading activity…") }
+    }
+
+    private func completion(_ outcome: CleanupOutcome) -> some View {
+        let issue = outcome.failed > 0
+        let color = issue ? Color.orange : .teal
+        let count = outcome.completed.formatted()
+        let amount = outcome.amount.map(bytes)
+        let title: String = switch outcome.kind {
+        case _ where outcome.completed == 0: "No changes confirmed"
+        case .trash: "\(count) \(outcome.completed == 1 ? "item" : "items") moved to Trash"
+        case .cloud: "\(count) local \(outcome.completed == 1 ? "download" : "downloads") removed"
+        case .docker: "Docker prune complete"
+        case .restore: "File restored"
+        default: "Completed"
+        }
+        let detail: String = switch outcome.kind {
+        case _ where outcome.completed == 0: "Check the errors below before trying again."
+        case .trash: "Trash still uses space. Restore eligible files below or in Finder."
+        case .cloud: "Originals remain in iCloud. Open them in Finder to download again."
+        case .docker: "Docker reports space reclaimed inside its VM. Mac free space may differ."
+        case .restore: "The file is back in its original folder."
+        default: ""
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: issue ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.title).foregroundStyle(color).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(title).font(.title3.bold())
+                    if let amount { Text("· \(amount)").font(.headline).monospacedDigit() }
+                }
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if issue {
+                Button("\(outcome.failed.formatted()) failed") { filter = .failed; search = "" }
+                    .help("Show all failed actions in Activity")
+            } else if outcome.kind == .trash {
+                Button("Review Trash") { workspace.page = .trash }.disabled(workspace.locked)
+            }
+            Button { workspace.lastOutcome = nil } label: {
+                Image(systemName: "xmark").frame(width: 22, height: 22)
+            }.buttonStyle(.borderless).accessibilityLabel("Dismiss result")
+        }
+        .padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 
     @ViewBuilder private func results(_ records: [ActivityRecord]) -> some View {

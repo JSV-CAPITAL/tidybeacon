@@ -2,21 +2,20 @@ import SwiftUI
 import CoveCore
 
 struct DeveloperStorage: View {
-    let workspace: Workspace
-    @State private var docker = false
+    @Bindable var workspace: Workspace
     @State private var revision = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             HStack {
-                Picker("Developer storage", selection: $docker) {
+                Picker("Developer storage", selection: $workspace.showingDocker) {
                     Text("Xcode").tag(false)
                     Text("Docker").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
                 Spacer()
                 Button { revision += 1 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
-            if docker {
+            if workspace.showingDocker {
                 description("shippingbox.fill", "Docker build cache",
                     "Local Docker Desktop only. Review unused build cache older than seven days. Images, volumes and containers stay in place.")
                 Inspection(title: "Reading local build cache…", load: { [engine = workspace.docker] in

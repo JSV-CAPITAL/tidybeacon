@@ -19,6 +19,18 @@ The bundle is for local use. Public distribution requires a separate signing and
 
 DiskCove 0.11.0 and later allow one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
+## Getting around in 0.12.0
+
+On your first launch after installing or upgrading, choose **Next** for a short tour or **Skip Guide** to go straight to work. Reopen it from **Help → DiskCove Guide**. The guide never starts a scan or requests folder access.
+
+Press **⌘1** for Overview. **Recommended next** prioritizes active health alerts, unfinished selections and findings from your latest scans. Each row opens a review. Storage amounts describe files on disk, and different reviews can include the same file.
+
+Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Docker” or “Network” to go directly to those tabs. Return opens the first match and Escape clears the search. Use **View active scan** to return to a scan running in another view. A completion message links to the results.
+
+**Smart Scan** shows the current stage and elapsed time. A partial result identifies checks that were skipped. Scanning never moves files. DiskCove respects Reduce Motion for its scan animation and transitions.
+
+Check the action and selected size before confirming. **Activity** separates completed items from failures. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
+
 ## What you can do
 
 | Tool | How it works |

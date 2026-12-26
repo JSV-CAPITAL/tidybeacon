@@ -26,7 +26,6 @@ enum Page: String, Identifiable, CaseIterable {
     case trash = "Trash Review"
 
     var id: Self { self }
-    static var tools: [Page] { [.cleanup, .space, .duplicates] }
     var icon: String {
         switch self {
         case .overview: "square.grid.2x2.fill"
@@ -63,12 +62,30 @@ enum Page: String, Identifiable, CaseIterable {
         default: .ocean
         }
     }
-    var summary: String {
+    var searchTerms: String {
         switch self {
-        case .cleanup: "Review old caches, logs and installers."
-        case .space: "See what takes up space and what grew."
-        case .duplicates: "Compare files and choose which copies to keep."
-        default: ""
+        case .overview: "dashboard smart scan home"
+        case .cleanup: "cache logs installers clutter junk"
+        case .space: "disk map storage folder what grew"
+        case .downloads: "installers archives documents"
+        case .files: "big files unused last used"
+        case .duplicates: "identical files copies"
+        case .similar: "photos pictures"
+        case .monitor: "cpu ram memory battery health alerts network running apps"
+        case .activity: "history undo restore put back recovery"
+        case .uninstaller: "remove delete apps"
+        case .leftovers: "orphaned files app remnants"
+        case .updates: "versions homebrew upgrade"
+        case .startup: "login items launch agents background"
+        case .integrity: "signature signing security"
+        case .privacy: "permissions reset access"
+        case .cloud: "sync cloud files"
+        case .browser: "cache safari chrome firefox"
+        case .mail: "attachments email"
+        case .developer: "xcode deriveddata docker build cache"
+        case .ai: "models ollama hugging face lm studio"
+        case .ignored: "exclude exceptions protect"
+        case .trash: "bin external drives"
         }
     }
 }
