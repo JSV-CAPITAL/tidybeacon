@@ -123,7 +123,13 @@ struct ProgressPanel: View {
                 if let total = workspace.moveTotal, total > 0, workspace.count >= 0 {
                     ProgressView(value: Double(workspace.count), total: Double(total)).frame(maxWidth: 360)
                 }
-                Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
+                if workspace.cleanupStop != nil {
+                    Text("Stopping leaves completed moves in Trash. Remaining items stay in place.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Stop Cleanup") { workspace.stopCleanup() }.keyboardShortcut(.cancelAction).controlSize(.large)
+                } else {
+                    Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
+                }
             } else {
                 Text("You can switch views while this scan runs. Scanning leaves files in place.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)

@@ -76,14 +76,60 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
-            case .restore(let record):
-                Text("Put this file back?").font(.title.bold())
-                Text("DiskCove will restore the file from Trash to its original location. It won’t replace an existing item. Restoring a synced file can affect other devices.")
-                Text("From Trash").font(.headline)
-                paths([record.trashed])
-                Text("Original location").font(.headline)
-                Text(shortPath(record.original)).textSelection(.enabled)
+            case .smart(let plan):
+                Text("Move selected items to Trash?").font(.title.bold())
+                TrashImpact(amount: plan.bytes, count: plan.count)
+                Text("Quit affected apps. Check the paths below, including any copies you’re keeping. Moving synced files can affect other devices.")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(plan.sections) { section in
+                            Text(section.id.rawValue).font(.headline).foregroundStyle(Color.ocean)
+                            Text(section.id.reason).font(.callout).foregroundStyle(.secondary)
+                            ForEach(section.items) { item in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(shortPath(item.url))
+                                        if let keeper = item.keeper {
+                                            Text("Keep · \(shortPath(keeper.url))").foregroundStyle(.secondary)
+                                        }
+                                    }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                    Text(bytes(item.bytes)).monospacedDigit().fixedSize()
+                                    RevealButton(url: item.url)
+                                }
+                                Divider()
+                            }
+                        }
+                    }.padding(12)
+                }.frame(height: 225).panel(12)
+                actions("Clean Selected")
+            case .restore(let files):
+                Text(files.count == 1 ? "Put this file back?" : "Put \(files.count.formatted()) files back?").font(.title.bold())
+                Text("DiskCove checks each file and its original folder again. Existing items won’t be replaced. Restoring synced files can affect other devices.")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(files, id: \.id) { record in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("From Trash · \(shortPath(record.trashed))").foregroundStyle(.secondary)
+                                Text("Restore to · \(shortPath(record.original))")
+                            }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Divider()
+                        }
+                    }.padding(12)
+                }.frame(height: min(240, CGFloat(files.count) * 110 + 30)).panel(12)
                 actions("Put Back", destructive: false)
+            case .manageApps(let plan):
+                if plan.isLeftovers {
+                    Text("Move related files to Trash?").font(.title.bold())
+                    Text("DiskCove will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings.")
+                } else if plan.isReset {
+                    Text("Reset selected app data?").font(.title.bold())
+                    Text("The app stays installed. Only checked items move to Trash. Settings may be lost and macOS can recreate preferences. Quit the app first.")
+                } else {
+                    Text("Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
+                    Text("Quit the selected apps first. Each app moves to Trash before its checked files. If the app can’t move, its related files stay in place.")
+                }
+                trash(plan.items)
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. DiskCove leaves mailboxes alone.")

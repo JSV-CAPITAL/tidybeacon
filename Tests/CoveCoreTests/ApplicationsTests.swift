@@ -107,7 +107,7 @@ final class ApplicationsTests: XCTestCase {
         _ = try install(root, name: "System", identifier: "com.apple.Finder")
         _ = try install(root, name: "Self", identifier: "org.diskcove.app")
         _ = try install(root, name: "Invalid", identifier: "org.bad/../../Documents")
-        _ = try install(root, name: "Nested/Other")
+        _ = try install(root, name: "Nested/Other", identifier: "org.unrelated.App")
         try write(root, "NotABundle.app/note")
         try fm.createSymbolicLink(at: root.appending(path: "Link.app"), withDestinationURL: app)
         let plist = try write(home, "Library/Preferences/\(id).plist")
@@ -120,6 +120,10 @@ final class ApplicationsTests: XCTestCase {
                                   withDestinationURL: unrelated.deletingLastPathComponent())
         let result = try apps.scan()
         XCTAssertEqual(result.apps.map(\.url), [app])
+        // The link and incomplete bundle make it impossible to rule out a shared installation.
+        XCTAssertTrue(try apps.prepare(XCTUnwrap(result.apps.first)).extras.isEmpty)
+        try fm.removeItem(at: root.appending(path: "Link.app"))
+        try fm.removeItem(at: root.appending(path: "NotABundle.app"))
         let review = try apps.prepare(XCTUnwrap(result.apps.first))
         XCTAssertEqual(review.version, "2.0")
         XCTAssertNil(review.blocked)
@@ -208,5 +212,113 @@ final class ApplicationsTests: XCTestCase {
         }
         XCTAssertEqual(results.map { $0.failure == nil }, [true, false])
         XCTAssertTrue(fm.fileExists(atPath: prefs.path))
+    }
+
+    func testFootprintCountsCodeCachesOnceAndKeepsPersonalStorageProtected() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let appURL = try install(root)
+        let support = home.appending(path: "Library/Application Support/\(id)", directoryHint: .isDirectory)
+        let container = home.appending(path: "Library/Containers/\(id)", directoryHint: .isDirectory)
+        try write(support, "GPUCache/index")
+        let gpu = try write(support, "GPUCache/data_0").deletingLastPathComponent()
+        try write(support, "Code Cache/js/index")
+        try write(support, "Code Cache/js/index-dir/the-real-index")
+        let code = try write(support, "Code Cache/js/1234567890abcdef_0").deletingLastPathComponent()
+        try write(support, "Documents/table")
+        try write(container, "Data/Documents/important")
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let review = try apps.prepare(app)
+        XCTAssertEqual(Set(review.extras.map(\.url)), [gpu, code])
+        XCTAssertEqual(Set(review.protectedData.map(\.url)), [support, container])
+        XCTAssertEqual(review.footprint, try [appURL, support, container].map { try XCTUnwrap(ToolItem.allocatedSize($0)) }.reduce(0, +))
+        XCTAssertNil(AppPlan([review], extras: [support]))
+        XCTAssertNil(AppPlan([review], extras: [container], reset: true))
+        let reset = try XCTUnwrap(AppPlan([review], extras: [gpu], reset: true))
+        let protected = try write(gpu, "notes.rtf")
+        XCTAssertTrue(reset.conflicts(with: IgnoreList(paths: [protected.path])))
+        XCTAssertFalse(try apps.prepare(app).extras.contains(where: { $0.url == gpu }))
+        let receipts = apps.execute(reset, isRunning: { _ in false }) { _ in XCTFail("Changed cache") }
+        XCTAssertNotNil(receipts.first?.failure)
+    }
+
+    func testResetRequiresExplicitChoicesAndRechecksOwnershipAndProcess() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let url = try install(root)
+        let log = try write(home, "Library/Logs/\(id)/test").deletingLastPathComponent()
+        let cache = try write(home, "Library/Caches/\(id)/file").deletingLastPathComponent()
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let review = try apps.prepare(app)
+        XCTAssertNil(AppPlan([review], extras: [], reset: true))
+        XCTAssertNil(AppPlan([review], extras: [log], reset: true))
+        let reset = try XCTUnwrap(AppPlan([review], extras: [prefs, cache], reset: true))
+        XCTAssertEqual(reset.items.map(\.url), [cache, prefs])
+        let active = apps.execute(reset, isRunning: { _ in true }) { _ in XCTFail() }
+        XCTAssertEqual(active.compactMap(\.failure).count, 2)
+        let receipts = apps.execute(reset, isRunning: { _ in false }) { target in
+            XCTAssertEqual(target, cache)
+            try self.fm.moveItem(at: target, to: home.appending(path: "moved"))
+            _ = try self.install(root, name: "Nested/Other", identifier: self.id.lowercased())
+        }
+        XCTAssertEqual(receipts.map { $0.failure == nil }, [true, false])
+        XCTAssertTrue(try apps.prepare(app).sharedData)
+        for kept in [log, url, prefs] { XCTAssertTrue(fm.fileExists(atPath: kept.path)) }
+    }
+
+    func testBatchSkipsRunningAppAndDoesNotTouchItsExtras() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let a = try install(root, name: "A")
+        let b = try install(root, name: "B", identifier: "org.other.B")
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let reviews = try apps.scan().apps.map { try apps.prepare($0) }
+        XCTAssertNil(AppPlan(reviews, extras: [prefs], reset: true))
+        XCTAssertNil(AppPlan([reviews[0], reviews[0]], extras: []))
+        let batch = try XCTUnwrap(AppPlan(reviews, extras: [prefs]))
+        XCTAssertTrue(batch.conflicts(with: IgnoreList(paths: [b.path])))
+        XCTAssertEqual(batch.items.map(\.url), [a, prefs, b])
+        let receipts = apps.execute(batch, isRunning: { $0 == self.id }) { target in
+            XCTAssertEqual(target, b)
+            try self.fm.moveItem(at: target, to: home.appending(path: "gone"))
+        }
+        XCTAssertEqual(receipts.map { $0.failure == nil }, [false, false, true])
+        XCTAssertTrue(fm.fileExists(atPath: prefs.path))
+    }
+
+    func testFinderRemovalRequiresSameBundleInTrashAndRejectsReinstalls() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let trash = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        let original = try install(root)
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let previous = try apps.scan().apps
+        var inventory = AppWatchInventory()
+        XCTAssertTrue(try inventory.poll(apps, ignoring: .init()).isEmpty)
+        _ = try install(trash, name: "Different")
+        let outside = home.appending(path: "Moved.app", directoryHint: .isDirectory)
+        try fm.moveItem(at: original, to: outside)
+        XCTAssertTrue(try apps.removals(since: previous, current: [], ignoring: .init()).isEmpty)
+        let destination = trash.appending(path: "Sample 2.app", directoryHint: .isDirectory)
+        try fm.moveItem(at: outside, to: destination)
+        let ignored = IgnoreList(paths: [original.path])
+        XCTAssertTrue(try apps.removals(since: previous, current: [], ignoring: ignored).isEmpty)
+        let removal = try XCTUnwrap(inventory.poll(apps, ignoring: .init()).first)
+        XCTAssertTrue(try inventory.poll(apps, ignoring: .init()).isEmpty)
+        XCTAssertEqual(removal.url.path, destination.path)
+        let found = try apps.prepare(removal, ignoring: .init())
+        let plan = try XCTUnwrap(AppPlan([found], extras: [prefs]))
+        XCTAssertTrue(plan.isLeftovers)
+        XCTAssertEqual(plan.items.map(\.url), [prefs])
+        try fm.moveItem(at: destination, to: original)
+        XCTAssertFalse(removal.isCurrent(in: apps))
+        XCTAssertThrowsError(try apps.prepare(removal, ignoring: .init()))
+        let receipts = apps.execute(plan, isRunning: { _ in false }) { _ in XCTFail("Reinstalled") }
+        XCTAssertNotNil(receipts.first?.failure)
     }
 }

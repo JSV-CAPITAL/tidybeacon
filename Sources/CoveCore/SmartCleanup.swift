@@ -1,0 +1,185 @@
+import Foundation
+
+/// Only Trash operations participate. Each section keeps its own move-time checks.
+public struct SmartCleanup: Sendable {
+    public enum Category: String, Sendable {
+        case caches = "App caches"
+        case logs = "Old logs"
+        case copies = "Extra copies in Downloads"
+        case browser = "Browser caches"
+        case installers = "Installers"
+        case xcode = "Xcode build data"
+        case mail = "Mail downloads"
+
+        public var recommended: Bool { self == .caches || self == .logs || self == .copies }
+    }
+
+    public struct Entry: Identifiable, Sendable {
+        public var id: URL { url }
+        public let url: URL
+        public let bytes: Int64
+        public let title: String
+        public let previewFile: FileItem?
+        public let keeper: FileItem?
+        fileprivate let tool: ToolItem?
+    }
+
+    public struct Section: Identifiable, Sendable {
+        public let id: Category
+        public let items: [Entry]
+        public let bytes: Int64
+    }
+
+    public let sections: [Section]
+    public let count: Int
+    public let bytes: Int64
+    private let smart: SmartReport
+
+    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem]) throws {
+        self.smart = smart
+        var seen = Set<String>()
+        var sections = [Section]()
+        // Browser, Mail and Xcode own separate trees. Keep those roots out of file selections.
+        let roots = Set((browsers + smart.xcode).map { $0.url.path })
+        let shortestRoot = roots.map(\.utf8.count).min() ?? Int.max
+        func append(_ category: Category, _ entries: [Entry]) throws {
+            let items = try entries.filter { entry in
+                try Task.checkCancellation()
+                let path = entry.url.path
+                var parent = path[...]
+                while parent.utf8.count > shortestRoot, let slash = parent.lastIndex(of: "/") {
+                    parent = parent[..<slash]
+                    if roots.contains(String(parent)) { return false }
+                }
+                return seen.insert(path).inserted
+            }
+            guard !items.isEmpty else { return }
+            sections.append(Section(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }))
+        }
+        func files(_ items: [FileItem], keeping: [URL: FileItem] = [:]) -> [Entry] {
+            items.map { Entry(url: $0.url, bytes: $0.allocated, title: $0.url.lastPathComponent,
+                              previewFile: $0, keeper: keeping[$0.url], tool: nil) }
+        }
+        func tools(_ items: [ToolItem]) -> [Entry] {
+            items.compactMap { item in
+                guard let bytes = item.bytes, bytes > 0 else { return nil }
+                return Entry(url: item.url, bytes: bytes, title: item.label, previewFile: nil, keeper: nil, tool: item)
+            }
+        }
+        for group in smart.suggestions {
+            let category: Category
+            switch group.id {
+            case .caches: category = .caches
+            case .logs: category = .logs
+            case .copies: category = .copies
+            default: continue
+            }
+            try append(category, files(group.files, keeping: group.keepers))
+        }
+        try append(.browser, tools(browsers))
+        try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
+        try append(.xcode, tools(smart.xcode))
+        try append(.mail, tools(mail))
+        self.sections = sections
+        count = seen.count
+        bytes = sections.reduce(0) { $0 + $1.bytes }
+    }
+
+    public func plan(selecting selection: Set<URL>) -> Plan? {
+        guard !selection.isEmpty else { return nil }
+        var files = Set<URL>()
+        var installers = Set<URL>()
+        var groups = [Section]()
+        var plans = [TrashPlan]()
+        for section in sections {
+            let items = section.items.filter { selection.contains($0.url) }
+            guard !items.isEmpty else { continue }
+            if section.id.recommended { files.formUnion(items.map(\.url)) }
+            if section.id == .installers { installers.formUnion(items.map(\.url)) }
+            groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }))
+        }
+        guard groups.reduce(0, { $0 + $1.items.count }) == selection.count else { return nil }
+        if !files.isEmpty {
+            guard let plan = TrashPlan(smart: smart, selection: files),
+                  plan.keepers.values.allSatisfy({ !selection.contains($0.url) }) else { return nil }
+            plans.append(plan)
+        }
+        if !installers.isEmpty {
+            guard let plan = TrashPlan(report: smart.cleanup, selection: installers) else { return nil }
+            plans.append(plan)
+        }
+        return Plan(sections: groups, count: selection.count, filePlans: plans)
+    }
+
+    public struct Plan: Sendable {
+        public let sections: [Section]
+        public let count: Int
+        public var bytes: Int64 { sections.reduce(0) { $0 + $1.bytes } }
+        fileprivate let filePlans: [TrashPlan]
+
+        public func conflicts(with ignored: IgnoreList) -> Bool {
+            sections.contains { group in group.items.contains {
+                ignored.overlaps($0.url) || $0.keeper.map { ignored.contains($0.url) } == true
+            } }
+        }
+
+        public func clean(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage,
+                          mail: MailDownloads, isRunning: @Sendable (String) -> Bool, xcodeIsBusy: @Sendable () -> Bool,
+                          shouldStop: @Sendable () -> Bool, progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
+            execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
+                    isRunning: isRunning, xcodeIsBusy: xcodeIsBusy, shouldStop: shouldStop,
+                    progress: progress, moveFile: TrashRecovery.trash) { url in
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            }
+        }
+
+        func execute(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage,
+                     mail: MailDownloads, isRunning: (String) -> Bool, xcodeIsBusy: () -> Bool,
+                     shouldStop: () -> Bool, progress: (Int, String) -> Void,
+                     moveFile: (URL) throws -> TrashRecovery?, moveFolder: (URL) throws -> Void) -> [ActivityRecord] {
+            var records = [ActivityRecord]()
+            for plan in filePlans {
+                let offset = records.count
+                let results = plan.process(ignoring: ignored, shouldStop: shouldStop, progress: {
+                    progress(offset + $0, "Moving selected files to Trash")
+                }, move: moveFile)
+                records.append(contentsOf: results.map(ActivityRecord.file))
+                if results.count < plan.files.count { return records }
+            }
+            for section in sections {
+                for entry in section.items {
+                    guard let item = entry.tool else { continue }
+                    if shouldStop() { return records }
+                    let phase = "Checking \(section.id.rawValue.lowercased())"
+                    progress(records.count, phase)
+                    let results: [ToolReceipt]
+                    if ignored.overlaps(item.url) {
+                        results = [ToolReceipt(item: item, failure: "Protected by the Ignore List.")]
+                    } else {
+                        switch section.id {
+                        case .browser: results = browsers.clean([item], isRunning: isRunning, move: moveFolder)
+                        case .xcode: results = xcode.clean([item], isBusy: xcodeIsBusy, move: moveFolder)
+                        case .mail: results = mail.clean([item], isRunning: isRunning, move: moveFile)
+                        default: continue
+                        }
+                    }
+                    records.append(contentsOf: results.map(ActivityRecord.tool))
+                    progress(records.count, phase)
+                }
+            }
+            return records
+        }
+    }
+}
+
+public extension ActivityRecord {
+    static func file(_ result: Receipt) -> Self {
+        Self(.trash, title: result.file.url.lastPathComponent, detail: result.file.url.path,
+             bytes: result.file.allocated, failure: result.failure, receipt: result.recovery)
+    }
+
+    static func tool(_ result: ToolReceipt) -> Self {
+        Self(.trash, title: result.item.label, detail: result.item.url.path,
+             bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
+    }
+}

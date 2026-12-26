@@ -54,7 +54,9 @@ struct StorageChanges: View {
                         }.panel()
                     }
                 }
-                Text("DiskCove saves one baseline on this Mac with folder details, scan time, top-level names and allocated sizes. Totals include scanned subfolders. A decrease can mean items moved or stopped qualifying.")
+                Text(comparison.wholeVolume
+                    ? "Each identified drive gets a local baseline with its name, scan time, top-level names and measured sizes. Only matching scan coverage can be compared."
+                    : "One folder baseline is saved locally with its name, scan time, top-level names and allocated sizes. A decrease can mean items moved or stopped qualifying.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             } else if let error {
                 ContentUnavailableView {

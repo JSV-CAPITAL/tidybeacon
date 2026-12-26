@@ -6,6 +6,7 @@ struct ToolRequest: Identifiable, Sendable {
     let action: Action
 
     enum Action: Sendable {
+        case smart(SmartCleanup.Plan)
         case uninstall(InstalledApp, Set<URL>)
         case leftovers([ToolItem])
         case browser([ToolItem])
@@ -13,7 +14,8 @@ struct ToolRequest: Identifiable, Sendable {
         case cloud([CloudFile])
         case ai([ToolItem])
         case mail([ToolItem])
-        case restore(TrashRecovery)
+        case restore([TrashRecovery])
+        case manageApps(AppPlan)
         case privacy(PrivacyDeclaration)
         case upgrade(BrewUpdate)
         case xcode([ToolItem])
@@ -23,18 +25,21 @@ struct ToolRequest: Identifiable, Sendable {
 
     func conflicts(with ignored: IgnoreList) -> Bool {
         switch action {
+        case .smart(let plan): plan.conflicts(with: ignored)
         case .uninstall(let app, let extras):
             ignored.overlaps(app.url) || extras.contains(where: ignored.overlaps)
         case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items), .mail(let items), .advanced(let items):
             items.contains { ignored.overlaps($0.url) }
         case .cloud(let files): files.contains { ignored.contains($0.url) }
-        case .restore(let file): ignored.overlaps(file.original) || ignored.overlaps(file.trashed)
+        case .restore(let files): files.contains { $0.isIgnored(by: ignored) }
+        case .manageApps(let plan): plan.conflicts(with: ignored)
         case .startup, .privacy, .upgrade, .docker: false
         }
     }
 
     var progress: String {
         switch action {
+        case .smart: "Moving selected items to Trash"
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
         case .leftovers: "Rechecking apps and moving selected leftovers to Trash"
         case .browser: "Rechecking browsers and moving selected caches to Trash"
@@ -42,7 +47,11 @@ struct ToolRequest: Identifiable, Sendable {
         case .cloud: "Checking sync status and removing local downloads"
         case .ai: "Checking model files and moving the selection to Trash"
         case .mail: "Checking Mail downloads and moving the selection to Trash"
-        case .restore: "Checking the file and its original folder"
+        case .restore: "Checking files and their original folders"
+        case .manageApps(let plan):
+            if plan.isLeftovers { "Rechecking removed apps and their files" }
+            else if plan.isReset { "Checking selected app data and resetting settings" }
+            else { "Checking and uninstalling apps" }
         case .privacy(let declaration): "Rechecking \(declaration.app.name) and requesting the reset"
         case .upgrade(let update): "Verifying and updating \(update.appURL.deletingPathExtension().lastPathComponent) with Homebrew"
         case .xcode: "Checking Xcode folders and moving to Trash"
@@ -53,20 +62,6 @@ struct ToolRequest: Identifiable, Sendable {
 }
 
 extension ActivityRecord {
-    static func file(_ result: Receipt) -> Self {
-        Self(.trash, title: result.file.url.lastPathComponent, detail: result.file.url.path,
-             bytes: result.file.allocated, failure: result.failure, receipt: result.recovery)
-    }
-
-    static func tool(_ result: ToolReceipt) -> Self {
-        Self(.trash, title: result.item.label, detail: result.item.url.path,
-             bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
-    }
-
-    static func restore(_ receipt: TrashRecovery, error: String?) -> Self {
-        Self(.restore, title: receipt.original.lastPathComponent, failure: error, receipt: receipt)
-    }
-
     static func startup(_ item: StartupItem, enabled: Bool, error: String?) -> Self {
         Self(enabled ? .startupOn : .startupOff, title: item.label, detail: item.url.path, failure: error)
     }

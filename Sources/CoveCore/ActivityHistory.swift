@@ -13,13 +13,14 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
     public let bytes: Int64?
     public let failed: Bool
     public let restoredID: UUID?
+    public fileprivate(set) var cleanupID: UUID?
     private let ticket: TrashRecovery.Ticket?
     public private(set) var recovery: TrashRecovery?
     public private(set) var failure: String?
 
     // Diagnostic text may include command output. Keep it in memory only.
     private enum CodingKeys: CodingKey {
-        case id, date, kind, title, detail, bytes, failed, restoredID, ticket
+        case id, date, kind, title, detail, bytes, failed, restoredID, ticket, cleanupID
     }
 
     public init(_ kind: Kind, title: String, detail: String? = nil, bytes: Int64? = nil,
@@ -91,11 +92,27 @@ public struct ActivityHistory: Sendable {
     public func adding(_ entries: [ActivityRecord], now: Date = .now) async -> Self {
         var next = self
         // Even when one cleanup exceeds the archive limit, show every result until the next operation.
-        let recent = entries.reversed() + records
+        var recent = Array(entries.reversed())
+        // Earlier archives have no grouping. Never guess which moves belonged together by timestamp.
+        for index in recent.indices where recent[index].kind == .trash {
+            recent[index].cleanupID = entries.first?.id
+        }
+        recent.append(contentsOf: records)
         next.records = Array(recent.lazy.filter { now.timeIntervalSince($0.date) < Self.lifetime }
             .prefix(max(Self.limit, entries.count)))
         if next.readable { next.save() }
         return next
+    }
+
+    public func recoverable(cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [ActivityRecord] {
+        var seen = Set(records.compactMap(\.restoredID))
+        return try records.filter { record in
+            try Task.checkCancellation()
+            guard cleanupID == nil || cleanupID == record.cleanupID,
+                  let file = record.recovery, seen.insert(file.id).inserted,
+                  !file.isIgnored(by: ignored) else { return false }
+            return file.canRestore
+        }
     }
 
     private mutating func save() {

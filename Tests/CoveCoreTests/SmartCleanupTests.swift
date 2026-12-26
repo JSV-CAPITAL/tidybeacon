@@ -1,0 +1,108 @@
+import Foundation
+import XCTest
+@testable import CoveCore
+
+final class SmartCleanupTests: XCTestCase {
+    private let chrome = "Library/Caches/Google/Chrome/Default/Cache/Cache_Data"
+    private let modules = "Library/Developer/Xcode/DerivedData/ModuleCache.noindex"
+
+    private func mail(in home: URL) -> MailDownloads {
+        MailDownloads(home: home, now: { Date(timeIntervalSinceNow: 35 * 86_400) })
+    }
+
+    private func prepare() throws -> (URL, SmartCleanup) {
+        let home = try fixture()
+        let fm = FileManager.default
+        let old = Date(timeIntervalSinceNow: -45 * 86_400)
+        let attachment = "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/\(UUID())/document.pdf"
+        let paths = ["Library/Logs/example.log", "Library/Caches/Example/thumbnail", "Downloads/Installer.dmg",
+                     "Downloads/image.png", "Downloads/copy.png", chrome + "/item", modules + "/object", attachment]
+        for (index, path) in paths.enumerated() {
+            let file = home.appending(path: path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: UInt8(index == 4 ? 3 : index), count: 16_384).write(to: file)
+            try fm.setAttributes([.modificationDate: index == 4 ? Date() : old], ofItemAtPath: file.path)
+        }
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: home.appending(path: modules).path)
+        let report = try CoveCore.Scanner(home: home).smartScan()
+        let browser = try BrowserStorage(home: home).scan { _ in false }
+        let downloads = try mail(in: home).scan { _ in false }
+        return try (home, SmartCleanup(smart: report, browsers: browser.items + browser.items, mail: downloads.items))
+    }
+
+    func testOneTotalAcrossSevenCategoriesAndExplicitOptIns() throws {
+        let (home, review) = try prepare()
+        XCTAssertEqual(review.sections.map(\.id), [.caches, .logs, .copies, .browser, .installers, .xcode, .mail])
+        let entries = review.sections.flatMap(\.items)
+        XCTAssertEqual(Set(entries.map(\.url)).count, 7)
+        XCTAssertEqual(review.count, 7)
+        XCTAssertEqual(review.bytes, entries.reduce(0) { $0 + $1.bytes })
+        let recommended = review.sections.filter(\.id.recommended).flatMap(\.items)
+        let keys = Set(recommended.map(\.url))
+        XCTAssertEqual(Set(keys.map(\.lastPathComponent)), ["example.log", "thumbnail", "copy.png"])
+        XCTAssertEqual(review.plan(selecting: keys)?.bytes, recommended.reduce(0) { $0 + $1.bytes })
+        XCTAssertNil(review.plan(selecting: []))
+        XCTAssertNil(review.plan(selecting: keys.union([home.appending(path: "Downloads/image.png")])))
+        let plan = try XCTUnwrap(review.plan(selecting: Set(entries.map(\.url))))
+        XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [home.appending(path: chrome + "/item").path])))
+        XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [home.appending(path: "Downloads/image.png").path])))
+    }
+
+    func testMixedPlanMovesAndRecoversOnlyEligibleFiles() throws {
+        let (home, review) = try prepare()
+        let fm = FileManager.default
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+        let plan = try XCTUnwrap(review.plan(selecting: Set(review.sections.flatMap(\.items).map(\.url))))
+        var progress = [Int]()
+        let results = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home),
+            xcode: XcodeStorage(home: home), mail: mail(in: home), isRunning: { _ in false },
+            xcodeIsBusy: { false }, shouldStop: { false }, progress: { n, _ in progress.append(n) },
+            moveFile: { url in
+                try TrashRecovery.record(url, bin: bin) {
+                    let dest = bin.appending(path: $0.lastPathComponent)
+                    try fm.moveItem(at: $0, to: dest)
+                    return dest
+                }
+            }, moveFolder: { try fm.moveItem(at: $0, to: bin.appending(path: $0.lastPathComponent)) })
+        XCTAssertEqual(progress, progress.sorted())
+        XCTAssertEqual(progress.last, 7)
+        XCTAssertEqual(results.compactMap(\.failure), [])
+        XCTAssertEqual(CleanupOutcome(results)?.amount, review.bytes)
+        XCTAssertTrue(fm.fileExists(atPath: home.appending(path: "Downloads/image.png").path))
+        let restores = results.compactMap(\.recovery)
+        XCTAssertEqual(restores.count, 5)
+        XCTAssertEqual(TrashRecovery.restore(restores, ignoring: .init()).filter { !$0.failed }.count, 5)
+        XCTAssertTrue(restores.allSatisfy { fm.fileExists(atPath: $0.original.path) })
+    }
+
+    func testChangedKeeperBusyToolsAndIgnoredFileStayInPlace() throws {
+        let (home, review) = try prepare()
+        let selected = review.sections.filter { $0.id != .logs && $0.id != .caches }.flatMap(\.items)
+        let plan = try XCTUnwrap(review.plan(selecting: Set(selected.map(\.url))))
+        try Data("changed".utf8).write(to: home.appending(path: "Downloads/image.png"))
+        let ignore = IgnoreList(paths: [home.appending(path: "Downloads/Installer.dmg").path])
+        let results = plan.execute(ignoring: ignore, browsers: BrowserStorage(home: home),
+            xcode: XcodeStorage(home: home), mail: mail(in: home), isRunning: { _ in true },
+            xcodeIsBusy: { true }, shouldStop: { false }, progress: { _, _ in },
+            moveFile: { _ in XCTFail("Protected file"); return nil }, moveFolder: { _ in XCTFail("Busy folder") })
+        XCTAssertEqual(results.filter(\.failed).count, 5)
+        XCTAssertNil(CleanupOutcome(results)?.amount)
+    }
+
+    func testStoppingBetweenItemsKeepsAccurateOutcome() throws {
+        let (home, review) = try prepare()
+        let plan = try XCTUnwrap(review.plan(selecting: Set(review.sections.flatMap(\.items).map(\.url))))
+        for allowed in [0, 1, 4, 5] {
+            var handled = 0
+            let results = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home),
+                xcode: XcodeStorage(home: home), mail: mail(in: home), isRunning: { _ in false },
+                xcodeIsBusy: { false }, shouldStop: { handled >= allowed }, progress: { _, _ in },
+                moveFile: { _ in handled += 1; return nil }, moveFolder: { _ in handled += 1 })
+            let outcome = try XCTUnwrap(CleanupOutcome(results, skipped: plan.count - results.count))
+            XCTAssertEqual(outcome.skipped, 7 - allowed)
+            XCTAssertEqual(outcome.completed, allowed)
+            XCTAssertEqual(outcome.failed, 0)
+        }
+    }
+}

@@ -1,71 +1,225 @@
 import SwiftUI
+import QuickLook
 import CoveCore
 
-private enum ExplorerMode: String { case map, folders, files, changes }
+private enum ExplorerMode: String { case map, folders, files, categories, changes }
+
+extension Workspace {
+    func explore(_ root: URL) {
+        runScan(.space) { scanner, progress in
+            try scanner.explore(root, progress: progress)
+        } receive: { self.exploration = $0 }
+    }
+}
 
 struct Explorer: View {
-    let report: Report
-    let root: URL
-    let ignored: IgnoreList
-    @State private var trail: [URL] = []
-    @SceneStorage("explorerMode") private var mode = ExplorerMode.map
-    private var folder: URL { trail.last ?? root }
+    let workspace: Workspace
+    @State private var drives = [URL]()
+    @State private var revision = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ReportLine(report: report)
+        Group {
+            if let report = workspace.exploration {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Label(report.name, systemImage: report.wholeVolume ? "internaldrive" : "folder")
+                            .font(.headline).lineLimit(1).truncationMode(.middle).help(report.root.path)
+                        Spacer()
+                        Menu("Scan Drive") { driveChoices }.fixedSize().disabled(workspace.locked)
+                        choose
+                        Button { workspace.explore(report.root) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                            .disabled(workspace.locked)
+                    }
+                    SpaceResults(workspace: workspace, report: report).id(report.date)
+                }
+            } else {
+                VStack(spacing: 16) {
+                    TileIcon(page: .space).scaleEffect(1.3).padding(.bottom, 8)
+                    Text("Explore your storage").font(.title.bold())
+                    Text("Map a drive or folder, see what grew and find the right cleanup tool. DiskCove reads local file metadata and leaves your files in place. macOS may ask for access.")
+                        .font(.system(size: 14)).lineSpacing(3).multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary).frame(maxWidth: 430)
+                    HStack {
+                        Button("Scan Startup Disk") { workspace.explore(SpaceInventory.startup) }
+                            .buttonStyle(.borderedProminent).disabled(workspace.locked)
+                        choose
+                    }.controlSize(.large)
+                    if !drives.isEmpty {
+                        Menu("Scan Connected Drive") { externalChoices }.fixedSize().disabled(workspace.locked)
+                    } else {
+                        Text("Connect a local drive to see it here.").font(.callout).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: revision) {
+            let mounted = await SpaceInventory.mountedDrives()
+            if !Task.isCancelled { drives = mounted }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in revision += 1 }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in revision += 1 }
+    }
+
+    private var choose: some View {
+        Button("Choose Folder…") { workspace.chooseFolder(.space) }.disabled(workspace.locked)
+    }
+
+    @ViewBuilder private var driveChoices: some View {
+        Button("Startup Disk") { workspace.explore(SpaceInventory.startup) }
+        if !drives.isEmpty { Divider(); externalChoices }
+    }
+
+    private var externalChoices: some View {
+        ForEach(drives, id: \.self) { drive in
+            Button(drive.lastPathComponent) { workspace.explore(drive) }
+        }
+    }
+}
+
+private struct SpaceResults: View {
+    let workspace: Workspace
+    let report: SpaceInventory
+    @State private var trail: [URL] = []
+    @State private var details = false
+    @SceneStorage("explorerMode") private var mode = ExplorerMode.map
+    private var root: URL { report.root }
+    private var folder: URL { trail.last ?? root }
+    private var atRoot: Bool { mode == .categories || mode == .changes }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(bytes(report.measured)) measured").fontWeight(.medium)
+                if let used = report.used {
+                    if used >= report.measured {
+                        Text("· \(bytes(used - report.measured)) unaccounted for")
+                    } else {
+                        Text("· \(bytes(report.measured - used)) above volume usage")
+                    }
+                }
+                Spacer()
+                Button(report.skipped > 0 ? "\(report.skipped.formatted()) skipped" : "Scan details") {
+                    details.toggle()
+                }.popover(isPresented: $details) { coverage }
+            }.font(.callout).foregroundStyle(.secondary)
+            if report.summarized {
+                Label("Large scan · Open a folder to scan it in detail.", systemImage: "folder.badge.magnifyingglass")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack(spacing: 10) {
                 Button { _ = trail.popLast() } label: { Image(systemName: "chevron.left") }
                     .keyboardShortcut("[", modifiers: .command)
-                    .disabled(trail.isEmpty || mode == .changes).accessibilityLabel("Back to parent folder")
-                if !trail.isEmpty && mode != .changes {
-                    Button(root.lastPathComponent) { trail.removeAll() }
-                        .buttonStyle(.link).lineLimit(1).truncationMode(.middle)
-                        .accessibilityLabel("Back to \(root.lastPathComponent)").help(root.path)
-                    if trail.count > 1 {
-                        Menu {
-                            ForEach(trail.dropLast(), id: \.self) { ancestor in
-                                Button(ancestor.lastPathComponent) {
-                                    trail = Array(trail.prefix { $0 != ancestor }) + [ancestor]
-                                }
+                    .disabled(trail.isEmpty || atRoot).accessibilityLabel("Back to parent folder")
+                if !trail.isEmpty && !atRoot {
+                    Menu {
+                        Button(report.name) { trail.removeAll() }
+                        ForEach(trail.dropLast(), id: \.self) { ancestor in
+                            Button(ancestor.lastPathComponent) {
+                                trail = Array(trail.prefix { $0 != ancestor }) + [ancestor]
                             }
-                        } label: { Image(systemName: "ellipsis") }
-                        .fixedSize().accessibilityLabel("Enclosing folders")
-                    }
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .fixedSize().accessibilityLabel("Enclosing folders")
                 }
-                let current = mode == .changes ? root : folder
-                Text(current.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
-                    .help(current.path)
+                Text(atRoot || trail.isEmpty ? "All items" : folder.lastPathComponent)
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(atRoot ? root.path : folder.path)
                 Spacer()
                 Picker("Show", selection: $mode) {
                     Text("Map").tag(ExplorerMode.map)
-                    Text("By folder").tag(ExplorerMode.folders)
+                    Text("List").tag(ExplorerMode.folders)
                     Text("Largest files").tag(ExplorerMode.files)
+                    Text("Categories").tag(ExplorerMode.categories)
                     Text("What Grew?").tag(ExplorerMode.changes)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             if mode == .changes {
-                StorageChanges(comparison: StorageComparison(report: report, ignored: ignored), date: report.date) {
-                    trail = [$0]
-                    mode = .folders
+                StorageChanges(comparison: StorageComparison(inventory: report), date: report.date) {
+                    if report.summarized { workspace.explore($0) }
+                    else { trail = [$0]; mode = .folders }
                 }
+            } else if mode == .categories {
+                categories
             } else {
-                Breakdown(files: report.files, folder: folder, mode: $mode) { trail.append($0) }
+                Breakdown(workspace: workspace, report: report, folder: folder, mode: $mode) {
+                    if report.summarized { workspace.explore($0) }
+                    else { trail.append($0) }
+                }
                     .id(folder).id(mode == .files)
             }
+        }
+    }
+
+    private var coverage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Read-only scan · \(report.files.formatted()) files").font(.headline)
+            Text(report.date.formatted())
+            Text("Allocated blocks can overlap on APFS. Snapshots, file system data, protected locations and ignored paths can leave part of the volume unaccounted for.")
+            Text("Links, online-only items, other mounts and volume indexes are excluded. Hard links count once. \(report.ignored.formatted()) ignored.")
+            if report.wholeVolume || report.protected > 0 {
+                Text("Scans skip other users’ private homes on this Mac, selected system databases and credential folders. \(report.protected.formatted()) protected locations excluded.")
+            }
+            if report.summarized {
+                Text("This large scan keeps top-level sizes, categories and the largest 1,000 files. Scanning a folder replaces this map.")
+            }
+            if report.wholeVolume && report.used == nil { Text("Volume usage is unavailable.") }
+            if report.skipped > 0 {
+                Text("Couldn’t inspect \(report.skipped.formatted()) locations").fontWeight(.semibold)
+                ScrollView { Text(report.issues.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 155)
+            }
+        }.padding(18).frame(width: 365)
+    }
+
+    private var categories: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("By category").font(.title2.bold())
+            Text("Estimates use folder names and file types. Review tools scan their own locations on this Mac.")
+                .font(.callout).foregroundStyle(.secondary)
+            ScrollView {
+                ForEach(SpaceCategory.allCases.sorted { size($0) > size($1) }, id: \.self) { category in
+                    let page = tool(category)
+                    HStack(spacing: 12) {
+                        Image(systemName: page.icon).foregroundStyle(page.color).frame(width: 26)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(category.rawValue).fontWeight(.medium)
+                                Spacer()
+                                Text(bytes(size(category))).monospacedDigit()
+                            }
+                            ProgressView(value: Double(size(category)), total: Double(max(1, report.measured)))
+                                .tint(page.color).accessibilityHidden(true)
+                        }
+                        Button(page.rawValue) { workspace.page = page }
+                            .frame(width: 150, alignment: .trailing)
+                    }.frame(height: 48)
+                }
+            }
+        }.padding(18).panel()
+    }
+
+    private func size(_ category: SpaceCategory) -> Int64 { report.categories[category] ?? 0 }
+
+    private func tool(_ category: SpaceCategory) -> Page {
+        switch category {
+        case .applications: .uninstaller
+        case .developer: .developer
+        case .documents: .files
+        case .media: .similar
+        case .caches: .cleanup
+        case .models: .ai
+        case .other: .advanced
         }
     }
 }
 
 private struct Breakdown: View {
-    let files: [FileItem]
+    let workspace: Workspace
+    let report: SpaceInventory
     let folder: URL
     @Binding var mode: ExplorerMode
     private var largest: Bool { mode == .files }
     let enter: (URL) -> Void
     @State private var entries: [SpaceEntry]?
+    @State private var preview: URL?
     @State private var map = SpaceMap([])
     private let colors: [Color] = [.ocean, .teal, .purple, .orange, .pink, .indigo]
 
@@ -74,11 +228,12 @@ private struct Breakdown: View {
             if let entries {
                 if entries.isEmpty {
                     ContentUnavailableView("No files to show", systemImage: "folder",
-                                           description: Text("No eligible files were found in this folder."))
+                                           description: Text("No local files could be measured here. Check Scan details for skipped locations."))
                 } else if mode == .map && map.total > 0 {
-                    FolderMap(entries: entries, map: map, enter: enter, showList: { mode = .folders })
+                    FolderMap(entries: entries, map: map, enter: enter, preview: showPreview, showList: { mode = .folders })
                 } else {
-                    Text("\(bytes(map.total)) on disk").font(.title2.bold())
+                    Text(largest ? "\(bytes(map.total)) · \(entries.count.formatted()) largest files" : "\(bytes(map.total)) on disk")
+                        .font(.title2.bold())
                     if map.total == 0 {
                         Text("These files have no allocated blocks to show on the map.")
                             .font(.callout).foregroundStyle(.secondary)
@@ -100,11 +255,20 @@ private struct Breakdown: View {
         }
         .padding(18).panel()
         .task {
-            let rows = await SpaceEntry.summarize(files, in: folder, largest: largest)
+            let rows = await report.entries(in: folder, largest: largest)
             guard !Task.isCancelled else { return }
             map = SpaceMap(rows)
             entries = rows
         }
+        .quickLookPreview($preview)
+    }
+
+    private func showPreview(_ entry: SpaceEntry) {
+        guard let url = entry.previewURL() else {
+            workspace.error = "This file changed or is no longer accessible. Rescan before previewing it."
+            return
+        }
+        preview = url
     }
 
     private func share(_ entry: SpaceEntry) -> Double {
@@ -147,9 +311,11 @@ private struct Breakdown: View {
                     Text(bytes(entry.allocated)).fontWeight(.medium).frame(width: 95, alignment: .trailing)
                 }.monospacedDigit().frame(height: 52).contentShape(Rectangle())
             }.buttonStyle(.plain).help(entry.id.path)
-            Button { reveal(entry.id) } label: { Image(systemName: "magnifyingglass") }
-                .buttonStyle(.borderless).accessibilityLabel("Reveal \(entry.id.lastPathComponent) in Finder")
-                .help("Reveal in Finder")
+            if entry.canPreview {
+                Button { showPreview(entry) } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
+                    .accessibilityLabel("Preview \(entry.id.lastPathComponent)").help("Quick Look")
+            }
+            RevealButton(url: entry.id)
         }.padding(.trailing, 8)
     }
 }

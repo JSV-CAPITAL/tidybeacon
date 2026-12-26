@@ -70,6 +70,7 @@ public struct CareCheck: Identifiable, Sendable {
 
 public struct CareReport: Sendable {
     public let smart: SmartReport
+    public let cleanup: SmartCleanup
     public let options: CareOptions
     public let browsers: BrowserReport?
     public let mail: MailDownloadReport?
@@ -181,7 +182,8 @@ public extension Scanner {
             .leftovers(remnants), .files(smart), .duplicates(smart.duplicates), .developer(smart)
         ]
         try Task.checkCancellation()
-        return CareReport(smart: smart, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
+        let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [])
+        return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           startup: helpers, startupFlags: flags, heavyApps: samples.apps, updates: updates,
                           unusedApps: unused, leftovers: remnants?.items ?? [], checks: checks, date: .now)
     }

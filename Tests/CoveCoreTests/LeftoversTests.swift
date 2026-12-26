@@ -147,4 +147,22 @@ final class LeftoversTests: XCTestCase {
         XCTAssertEqual(receipts.map { $0.failure == nil }, [true, false])
         XCTAssertTrue(fm.fileExists(atPath: pair[1].path))
     }
+
+    func testRecognizedSupportCachesCanCorroborateButNeverReplaceTwoLocationEvidence() throws {
+        let (home, scan) = try setupScan()
+        let root = "Library/Application Support/\(id)"
+        try write(home, root + "/GPUCache/index")
+        let gpu = try write(home, root + "/GPUCache/data_0").deletingLastPathComponent()
+        let personal = try write(home, root + "/Records")
+        XCTAssertTrue(try scan.scan { _ in false }.items.isEmpty)
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let items = try scan.scan { _ in false }.items
+        XCTAssertEqual(items.map(\.url), [prefs, gpu])
+        let receipts = scan.clean(items.filter { $0.url == gpu }, isKnown: { _ in false }) { target in
+            try fm.moveItem(at: target, to: home.appending(path: "moved"))
+        }
+        XCTAssertNil(try XCTUnwrap(receipts.first).failure)
+        XCTAssertTrue(fm.fileExists(atPath: personal.path))
+        XCTAssertTrue(fm.fileExists(atPath: prefs.path))
+    }
 }

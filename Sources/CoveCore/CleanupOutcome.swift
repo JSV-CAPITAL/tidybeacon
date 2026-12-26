@@ -3,11 +3,14 @@ public struct CleanupOutcome {
     public let kind: ActivityRecord.Kind
     public let completed: Int
     public let failed: Int
+    public let skipped: Int
     public let amount: Int64?
 
-    public init?(_ records: [ActivityRecord]) {
-        guard let kind = records.first?.kind, [.trash, .restore, .cloud, .docker].contains(kind),
+    public init?(_ records: [ActivityRecord], skipped: Int = 0) {
+        guard skipped >= 0, let kind = records.first?.kind ?? (skipped > 0 ? .trash : nil),
+              [.trash, .restore, .cloud, .docker].contains(kind),
               records.allSatisfy({ $0.kind == kind }) else { return nil }
+        self.skipped = skipped
         let sizes = records.lazy.filter { !$0.failed }.map(\.bytes)
         self.kind = kind
         completed = sizes.count

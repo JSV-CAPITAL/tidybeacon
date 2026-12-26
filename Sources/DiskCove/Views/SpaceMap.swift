@@ -5,6 +5,7 @@ struct FolderMap: View {
     let entries: [SpaceEntry]
     let map: SpaceMap
     let enter: (URL) -> Void
+    let preview: (SpaceEntry) -> Void
     let showList: () -> Void
     @State private var hover: SpaceMap.Tile?
     private let colors: [Color] = [
@@ -32,7 +33,7 @@ struct FolderMap: View {
                     Text(detail(hover)).monospacedDigit()
                 }.font(.callout.weight(.medium))
             } else {
-                Text("Area shows space on disk. Open a folder to explore it or click a file to reveal it in Finder.")
+                Text("Area shows space on disk. Click a folder to explore or a file to preview or reveal it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -57,6 +58,7 @@ struct FolderMap: View {
         return Button {
             if other { showList() }
             else if entry.folder { enter(entry.id) }
+            else if entry.canPreview { preview(entry) }
             else { reveal(entry.id) }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
@@ -89,7 +91,7 @@ struct FolderMap: View {
         }
         .help(other ? "List all items" : entry.id.path)
         .accessibilityLabel("\(name(tile)), \(detail(tile))")
-        .accessibilityHint(other ? "List all items" : entry.folder ? "Explore folder" : "Reveal file in Finder")
+        .accessibilityHint(other ? "List all items" : entry.folder ? "Explore folder" : entry.canPreview ? "Quick Look" : "Reveal file in Finder")
         .position(x: frame.midX, y: frame.midY)
     }
 }

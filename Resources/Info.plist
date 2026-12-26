@@ -7,13 +7,14 @@
   <key>CFBundleName</key><string>DiskCove</string>
   <key>CFBundleDisplayName</key><string>DiskCove</string>
   <key>CFBundleIconFile</key><string>DiskCove</string>
-  <key>CFBundleShortVersionString</key><string>0.13.0</string>
-  <key>CFBundleVersion</key><string>13</string>
+  <key>CFBundleShortVersionString</key><string>0.14.0</string>
+  <key>CFBundleVersion</key><string>14</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© 2026 DiskCove contributors. MIT License.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Measure storage and compare changes on the local drive or folder you choose in Space Explorer.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Review installers, large or old files and duplicates in Downloads, or compare images in the folder you choose.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Inspect the folder you chose for large files, older files, duplicates or similar images.</string>

@@ -69,11 +69,27 @@ public struct TrashRecovery: Identifiable, Sendable {
             && stamp.birth == now.birth && stamp.birthNanos == now.birthNanos
     }
 
-    public func isAvailable() async -> Bool {
-        (try? checkAndRestore(move: false)) != nil
-    }
+    var canRestore: Bool { (try? checkAndRestore(move: false)) != nil }
+    public func isAvailable() async -> Bool { canRestore }
 
     public func restore() throws { try checkAndRestore(move: true) }
+
+    public func isIgnored(by ignored: IgnoreList) -> Bool {
+        ignored.overlaps(original) || ignored.overlaps(trashed)
+    }
+
+    public static func restore(_ files: [Self], ignoring ignored: IgnoreList) -> [ActivityRecord] {
+        files.map { file in
+            let failure: String?
+            do {
+                try Task.checkCancellation()
+                guard !file.isIgnored(by: ignored) else { throw RecoveryError.ignored }
+                try file.restore()
+                failure = nil
+            } catch { failure = error.localizedDescription }
+            return ActivityRecord(.restore, title: file.original.lastPathComponent, failure: failure, receipt: file)
+        }
+    }
 
     private func checkAndRestore(move: Bool) throws {
         func openFolder(_ url: URL) throws -> Int32 {
@@ -108,10 +124,11 @@ public struct TrashRecovery: Identifiable, Sendable {
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed
+        case occupied, changed, ignored
 
         var errorDescription: String? {
             switch self {
+            case .ignored: "The file or its location is on the Ignore List."
             case .occupied: "Another item already uses that name. Nothing was replaced. Review both copies in Finder."
             case .changed: "The file or its original folder changed or is unavailable. Check Trash in Finder."
             }

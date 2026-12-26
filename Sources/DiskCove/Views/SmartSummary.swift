@@ -2,13 +2,32 @@ import SwiftUI
 import QuickLook
 import CoveCore
 
+extension SmartCleanup.Category {
+    var reason: String {
+        switch self {
+        case .caches: "Unchanged for 30 days or more. Apps may rebuild caches."
+        case .logs: "At least 30 days old. Keep any needed for troubleshooting."
+        case .copies: "Keep the oldest exact copy. Tags and other metadata can differ."
+        case .browser: "Quit browsers first. Pages may load more slowly."
+        case .installers: "At least seven days old. Eject mounted installers first."
+        case .xcode: "Quit Xcode and finish builds. Generated files may need rebuilding."
+        case .mail: "Quit Mail and editors. These files could contain your only edits."
+        }
+    }
+}
+
 struct SmartSummary: View {
     let workspace: Workspace
-    let report: SmartReport
+    let care: CareReport
+    private var report: SmartReport { care.smart }
+    private var cleanup: SmartCleanup { care.cleanup }
+    private var otherSkipped: [CareCheck] {
+        care.checks.filter { ($0.id == .browser || $0.id == .mail) && ($0.status == .partial || $0.status == .unavailable) }
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSkipped = false
-    @State private var expanded = Set<Kind>()
+    @State private var expanded = Set<SmartCleanup.Category>()
     @State private var preview: URL?
     private var picked: [URL: Int64] { workspace.picks[.overview] ?? [:] }
 
@@ -17,24 +36,26 @@ struct SmartSummary: View {
             summary
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if !report.suggestions.isEmpty {
+                    if !cleanup.sections.isEmpty {
                         HStack {
-                            Text("Suggested cleanup").font(.title2.bold())
+                            Text("Smart Cleanup").font(.title2.bold())
                             Spacer()
-                            Button("Select All Suggestions") {
-                                var next = [URL: Int64]()
-                                for section in report.suggestions {
-                                    for file in section.files { next[file.url] = file.allocated }
-                                }
-                                workspace.picks[.overview] = next
-                            }.disabled(workspace.locked)
+                            if cleanup.sections.contains(where: { $0.id.recommended }) {
+                                Button("Select Recommended") {
+                                    var next = picked
+                                    for section in cleanup.sections where section.id.recommended {
+                                        for item in section.items { next[item.url] = item.bytes }
+                                    }
+                                    workspace.picks[.overview] = next
+                                }.disabled(workspace.locked)
+                            }
                         }
-                        ForEach(report.suggestions) { section in
+                        ForEach(cleanup.sections) { section in
                             suggestion(section)
                         }
                     }
-                    Text("All scan results").font(.title2.bold()).padding(.top, 6)
-                    Text("Each review has its own selection. Totals overlap, so adding them can count a file twice.")
+                    Text("Individual file reports").font(.title2.bold()).padding(.top, 6)
+                    Text("These separate reviews keep their own selections. Smart Cleanup only uses the items checked above.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     row(.cleanup, "Quick Cleanup", "Caches, logs and installers",
                         report.cleanup.groups.reduce(0) { $0 + $1.bytes }, report.cleanup.skipped) {
@@ -67,7 +88,7 @@ struct SmartSummary: View {
                     }
                 }.padding(1)
             }
-            if !report.suggestions.isEmpty {
+            if !cleanup.sections.isEmpty {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(picked.count.formatted()) selected · \(bytes(picked.values.reduce(0, +))) on disk")
@@ -80,8 +101,11 @@ struct SmartSummary: View {
                     Spacer()
                     Button("Clear") { workspace.picks[.overview] = nil }.disabled(picked.isEmpty)
                     Button("Review Selection…") {
-                        workspace.plan = TrashPlan(smart: report, selection: Set(picked.keys))
-                        if workspace.plan == nil { workspace.error = "This selection is out of date. Please rescan." }
+                        guard let plan = cleanup.plan(selecting: Set(picked.keys)) else {
+                            workspace.error = "This selection is out of date. Please rescan."
+                            return
+                        }
+                        workspace.toolRequest = ToolRequest(action: .smart(plan))
                     }.buttonStyle(.borderedProminent).controlSize(.large).disabled(picked.isEmpty || workspace.locked)
                 }
             }
@@ -90,18 +114,18 @@ struct SmartSummary: View {
     }
 
     private var summary: some View {
-        let partial = report.isPartial
+        let partial = report.isPartial || !otherSkipped.isEmpty
         let tint: Color = partial ? .orange : .teal
-        let count = report.suggestedFileCount
+        let count = cleanup.count
         return HStack(spacing: 14) {
             Image(systemName: partial ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 28)).foregroundStyle(tint)
                 .frame(width: 54, height: 54).background(tint.opacity(0.12), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(count == 0 ? "No suggested cleanup" : "\(bytes(report.suggestedBytes)) to review")
+                Text(count == 0 ? "No cleanup items" : "\(bytes(cleanup.bytes)) to review")
                     .font(.title.bold())
-                Text(count == 0 ? "No files were moved." : "\(count.formatted()) \(count == 1 ? "file" : "files") · Each file counted once")
+                Text(count == 0 ? "No files were moved." : "\(count.formatted()) \(count == 1 ? "item" : "items") · Each counted once")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -141,28 +165,31 @@ struct SmartSummary: View {
             if report.xcodeSkipped > 0 {
                 LabeledContent("Xcode build data", value: "\(report.xcodeSkipped.formatted()) skipped")
             }
+            ForEach(otherSkipped) { check in
+                Text("\(check.title) · \(check.detail)")
+            }
             Text("Open the individual reviews for details, then rescan.").foregroundStyle(.secondary)
         }.frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
     }
 
-    @ViewBuilder private func suggestion(_ section: SmartReport.Suggestion) -> some View {
+    @ViewBuilder private func suggestion(_ section: SmartCleanup.Section) -> some View {
         let kind = section.id
-        let title = kind == .copies ? "Extra copies in Downloads" : kind.rawValue
+        let title = kind.rawValue
         let open = expanded.contains(kind)
         let selection = picked
-        let count = selection.isEmpty ? 0 : section.files.reduce(0) { $0 + (selection[$1.url] == nil ? 0 : 1) }
-        let all = count == section.files.count
+        let count = selection.isEmpty ? 0 : section.items.reduce(0) { $0 + (selection[$1.url] == nil ? 0 : 1) }
+        let all = count == section.items.count
         HStack(spacing: 14) {
             Button {
                 var next = selection
-                for file in section.files { next[file.url] = all ? nil : file.allocated }
+                for file in section.items { next[file.url] = all ? nil : file.bytes }
                 workspace.picks[.overview] = next
             } label: {
                 Image(systemName: all ? "checkmark.square.fill" : count == 0 ? "square" : "minus.square.fill")
                     .font(.system(size: 17)).foregroundStyle(count == 0 ? Color.secondary : .ocean)
             }.buttonStyle(.plain)
                 .accessibilityLabel("\(all ? "Deselect" : "Select") \(title)")
-                .accessibilityValue("\(count) of \(section.files.count) selected")
+                .accessibilityValue("\(count) of \(section.items.count) selected")
             Button {
                 if open { expanded.remove(kind) } else { expanded.insert(kind) }
             } label: {
@@ -172,38 +199,43 @@ struct SmartSummary: View {
                         .rotationEffect(.degrees(open ? 90 : 0))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: open)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.headline)
-                        Text(kind == .copies ? "Keep the earliest modification date in each group." : "Last modified at least 30 days ago.")
+                        HStack {
+                            Text(title).font(.headline)
+                            if kind.recommended {
+                                Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(Color.ocean)
+                            }
+                        }
+                        Text(kind.reason)
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if count > 0 { Text("\(count) selected").foregroundStyle(Color.ocean).font(.callout) }
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(bytes(section.bytes)).fontWeight(.semibold).monospacedDigit()
-                        Text("\(section.files.count.formatted()) \(section.files.count == 1 ? "file" : "files")")
+                        Text("\(section.items.count.formatted()) \(section.items.count == 1 ? "item" : "items")")
                             .foregroundStyle(.secondary).font(.callout)
                     }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint("Show or hide individual files")
+            }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
         }.padding(.horizontal, 16).frame(minHeight: 64).panel(12)
         if open {
-            ForEach(section.files) { file in
+            ForEach(section.items) { file in
                 HStack(spacing: 12) {
                     Toggle("Select \(file.url.lastPathComponent)", isOn: Binding(get: {
                         workspace.picks[.overview]?[file.url] != nil
                     }, set: { on in
-                        workspace.picks[.overview, default: [:]][file.url] = on ? file.allocated : nil
+                        workspace.picks[.overview, default: [:]][file.url] = on ? file.bytes : nil
                     })).toggleStyle(.checkbox).labelsHidden()
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(file.url.lastPathComponent).fontWeight(.medium)
-                        Text(shortPath(file.url.deletingLastPathComponent())).foregroundStyle(.secondary).font(.callout)
-                        if let keeper = section.keepers[file.url] {
+                        Text(file.title).fontWeight(.medium)
+                        Text(shortPath(file.url)).foregroundStyle(.secondary).font(.callout)
+                        if let keeper = file.keeper {
                             Text("Keep · \(shortPath(keeper.url))").font(.callout).foregroundStyle(.secondary).help(keeper.url.path)
                         }
                     }.lineLimit(1).truncationMode(.middle).help(file.url.path)
                     Spacer()
-                    Text(bytes(file.allocated)).monospacedDigit()
-                    if kind == .copies { QuickLookButton(file: file, workspace: workspace, preview: $preview) }
+                    Text(bytes(file.bytes)).monospacedDigit()
+                    if kind == .copies, let item = file.previewFile { QuickLookButton(file: item, workspace: workspace, preview: $preview) }
                     RevealButton(url: file.url)
                 }.padding(.leading, 46).padding(.trailing, 16).padding(.vertical, 4)
                 Divider()

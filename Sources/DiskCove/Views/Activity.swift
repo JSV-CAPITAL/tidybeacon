@@ -5,6 +5,7 @@ struct Activity: View {
     let workspace: Workspace
     @State private var search = ""
     @State private var clearing = false
+    @State private var choosingRecovery = false
     @State private var filter = Filter.all
 
     private enum Filter: String, CaseIterable {
@@ -12,7 +13,10 @@ struct Activity: View {
     }
 
     var body: some View {
-        if let history = workspace.history {
+        if let history = workspace.history, choosingRecovery {
+            RecoveryPicker(workspace: workspace, history: history) { choosingRecovery = false }
+        } else if let history = workspace.history {
+            let restored = Set(history.records.compactMap(\.restoredID))
             VStack(alignment: .leading, spacing: 14) {
                 if let outcome = workspace.lastOutcome {
                     completion(outcome)
@@ -20,6 +24,9 @@ struct Activity: View {
                 HStack {
                     Label("Last 30 days", systemImage: "clock.arrow.circlepath").font(.title2.bold())
                     Spacer()
+                    if history.records.contains(where: { $0.recovery.map { !restored.contains($0.id) } == true }) {
+                        Button("Put Back Files…") { choosingRecovery = true }.disabled(workspace.locked)
+                    }
                     Button("Clear History…") { clearing = true }
                         .disabled(!history.canClear || workspace.locked)
                 }
@@ -41,7 +48,7 @@ struct Activity: View {
                         TextField("Search name or path", text: $search)
                             .textFieldStyle(.roundedBorder).frame(maxWidth: 250)
                     }
-                    results(history.records)
+                    results(history.records, restored: restored)
                 }
             }.confirmationDialog("Clear all activity history?", isPresented: $clearing, titleVisibility: .visible) {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
@@ -53,7 +60,7 @@ struct Activity: View {
     }
 
     private func completion(_ outcome: CleanupOutcome) -> some View {
-        let issue = outcome.failed > 0
+        let issue = outcome.failed > 0 || outcome.skipped > 0
         let color = issue ? Color.orange : .teal
         let count = outcome.completed.formatted()
         let amount = outcome.amount.map(bytes)
@@ -62,15 +69,16 @@ struct Activity: View {
         case .trash: "\(count) \(outcome.completed == 1 ? "item" : "items") moved to Trash"
         case .cloud: "\(count) local \(outcome.completed == 1 ? "download" : "downloads") removed"
         case .docker: "Docker prune complete"
-        case .restore: "File restored"
+        case .restore: "\(count) \(outcome.completed == 1 ? "file" : "files") restored"
         default: "Completed"
         }
         let detail: String = switch outcome.kind {
-        case _ where outcome.completed == 0: "Check the errors below before trying again."
+        case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
+        case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Restore eligible files below or in Finder."
         case .cloud: "Originals remain in iCloud. Open them in Finder to download again."
         case .docker: "Docker reports space reclaimed inside its VM. Mac free space may differ."
-        case .restore: "The file is back in its original folder."
+        case .restore: outcome.completed == 1 ? "The file is back in its original folder." : "Files are back in their original folders."
         default: ""
         }
         return HStack(spacing: 12) {
@@ -84,10 +92,13 @@ struct Activity: View {
                 Text(detail).font(.callout).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if issue {
+            if outcome.skipped > 0 {
+                Text("\(outcome.skipped.formatted()) skipped").foregroundStyle(.secondary).fixedSize()
+            }
+            if outcome.failed > 0 {
                 Button("\(outcome.failed.formatted()) failed") { filter = .failed; search = "" }
                     .help("Show all failed actions in Activity")
-            } else if outcome.kind == .trash {
+            } else if outcome.kind == .trash && outcome.completed > 0 {
                 Button("Review Trash") { workspace.page = .trash }.disabled(workspace.locked)
             }
             Button { workspace.lastOutcome = nil } label: {
@@ -97,8 +108,7 @@ struct Activity: View {
         .padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    @ViewBuilder private func results(_ records: [ActivityRecord]) -> some View {
-        let restored = Set(records.compactMap(\.restoredID))
+    @ViewBuilder private func results(_ records: [ActivityRecord], restored: Set<UUID>) -> some View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = records.filter { record in
             if filter == .failed && !record.failed { return false }
@@ -168,9 +178,99 @@ private struct RecoveryAction: View {
                   systemImage: "checkmark.circle").foregroundStyle(.secondary)
             Spacer()
             if available == true {
-                Button("Put Back…") { workspace.toolRequest = ToolRequest(action: .restore(receipt)) }
+                Button("Put Back…") { workspace.toolRequest = ToolRequest(action: .restore([receipt])) }
                     .disabled(workspace.locked).accessibilityHint(receipt.original.lastPathComponent)
             }
-        }.task(id: receipt.id) { available = await receipt.isAvailable() }
+        }.task(id: receipt.id) {
+            if receipt.isIgnored(by: workspace.ignored) { available = false }
+            else { available = await receipt.isAvailable() }
+        }
+    }
+}
+
+private struct RecoveryPicker: View {
+    let workspace: Workspace
+    let history: ActivityHistory
+    let back: () -> Void
+    @State private var latestOnly = true
+
+    var body: some View {
+        let latest = history.records.first(where: { $0.kind == .trash })?.cleanupID
+        let scope = latestOnly ? latest : nil
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button(action: back) { Label("Activity", systemImage: "chevron.left") }
+                Spacer()
+                if latest != nil {
+                    Picker("Show", selection: $latestOnly) {
+                        Text("Latest cleanup").tag(true)
+                        Text("All activity").tag(false)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
+            }
+            Text("Put Back Files").font(.title2.bold())
+            Text("Choose files still in Trash with an available original location. For folders, missing files or name conflicts, check Finder.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Inspection(title: "Checking files in Trash…", load: { [history, ignored = workspace.ignored] in
+                try history.recoverable(cleanupID: scope, ignoring: ignored)
+            }) { records in
+                RecoveryRows(workspace: workspace, records: records)
+            }.id(scope)
+        }
+    }
+}
+
+private struct RecoveryRows: View {
+    let workspace: Workspace
+    let records: [ActivityRecord]
+    @State private var selected: [URL: UUID] = [:]
+
+    var body: some View {
+        if records.isEmpty {
+            ContentUnavailableView("No eligible files", systemImage: "trash",
+                description: Text("Check Trash in Finder if you still need to restore an item."))
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(records) { record in
+                        if let file = record.recovery {
+                            HStack {
+                                Toggle(isOn: Binding(get: { selected[file.original] == file.id }, set: { on in
+                                    selected[file.original] = on ? file.id : nil
+                                })) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(record.title).font(.headline)
+                                        Text(shortPath(file.original)).foregroundStyle(.secondary).font(.callout)
+                                    }.lineLimit(1).truncationMode(.middle).help(file.original.path)
+                                }.toggleStyle(.checkbox)
+                                Spacer()
+                                if let size = record.bytes { Text(bytes(size)).monospacedDigit() }
+                                Text(record.date, format: .dateTime.month().day().hour().minute())
+                                    .foregroundStyle(.secondary).font(.callout).fixedSize()
+                                RevealButton(url: file.trashed)
+                            }
+                            Divider()
+                        }
+                    }
+                }.padding(16)
+            }.panel()
+            let files = records.compactMap(\.recovery)
+            let unique = Set(files.map(\.original)).count == files.count
+            if !unique {
+                Text("Some files share an original location. Choose one version per location.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            HStack {
+                Button("Select All") {
+                    selected = Dictionary(files.map { ($0.original, $0.id) }, uniquingKeysWith: { first, _ in first })
+                }.disabled(!unique || selected.count == files.count)
+                Button("Clear") { selected.removeAll() }.disabled(selected.isEmpty)
+                Spacer()
+                Button("Review Put Back (\(selected.count.formatted()))") {
+                    let batch = files.filter { selected[$0.original] == $0.id }
+                    workspace.toolRequest = ToolRequest(action: .restore(batch))
+                }.buttonStyle(.borderedProminent).disabled(selected.isEmpty || workspace.locked)
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@ public struct SpaceEntry: Identifiable, Sendable {
     public let folder: Bool
     public private(set) var allocated: Int64 = 0
     public private(set) var count = 0
+    var preview: SpacePreview?
 
     public static func summarize(_ files: [FileItem], in folder: URL, largest: Bool) async -> [SpaceEntry] {
         let prefix = folder.pathComponents
@@ -65,9 +66,10 @@ public struct StorageComparison: Sendable {
 
         var valid: Bool {
             func safe(_ name: String) -> Bool {
-                !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\0")
+                !name.isEmpty && name != "." && name != ".." && (version == 2 || !name.hasPrefix(".")) &&
+                    !name.contains("/") && !name.contains("\0")
             }
-            guard version == 1, safe(name), root.count == 32, rules.count == 32,
+            guard (1...2).contains(version), safe(name), root.count == 32, rules.count == 32,
                   date.timeIntervalSince1970 > 0, date <= Date.now else { return false }
             var total: Int64 = 0
             for (name, size) in entries {
@@ -91,10 +93,20 @@ public struct StorageComparison: Sendable {
 
     private let report: Report
     private let ignored: IgnoreList
+    private let inventory: SpaceInventory?
+    public var wholeVolume: Bool { inventory?.wholeVolume == true }
 
     public init(report: Report, ignored: IgnoreList) {
         self.report = report
         self.ignored = ignored
+        inventory = nil
+    }
+
+    public init(inventory: SpaceInventory) {
+        self.inventory = inventory
+        ignored = inventory.rules
+        report = Report(scope: .space(inventory.root), home: inventory.home, spaceRootStamp: inventory.stamp,
+                        date: inventory.date)
     }
 
     // The directory's change time normally advances between scans. Birth time and inode identify it.
@@ -102,11 +114,20 @@ public struct StorageComparison: Sendable {
         guard let stamp = report.spaceRootStamp, let info = directoryInfo(root),
               stamp.device == info.st_dev, stamp.inode == info.st_ino,
               stamp.birth == info.st_birthtimespec.tv_sec, stamp.birthNanos == info.st_birthtimespec.tv_nsec else { return nil }
-        let key = "\(root.path)\0\(stamp.inode):\(stamp.birth):\(stamp.birthNanos)"
+        var key = "\(root.path)\0\(stamp.inode):\(stamp.birth):\(stamp.birthNanos)"
+        if let inventory {
+            let current = try? URL(filePath: root.path).resourceValues(forKeys: [.volumeUUIDStringKey])
+            guard current?.volumeUUIDString == inventory.volumeID else { return nil }
+            key += "\0\(inventory.volumeID ?? "")"
+        }
         return Data(SHA256.hash(data: Data(key.utf8)))
     }
 
     public func review() async throws -> Review {
+        if wholeVolume, inventory?.volumeID?.isEmpty != false {
+            return Review(message: "This drive has no stable identifier. Choose a folder to compare instead.",
+                          saved: nil, stamp: nil, current: nil)
+        }
         let (stamp, data) = try baseline { try $0.read() }
         let snapshot = data.flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
         let saved = snapshot?.valid == true ? snapshot : nil
@@ -115,18 +136,32 @@ public struct StorageComparison: Sendable {
             return Review(message: "This scan is incomplete, ignored or no longer current. Choose a readable folder and rescan.",
                           saved: saved, stamp: stamp, current: nil)
         }
-        let rows = await SpaceEntry.summarize(report.files, in: root, largest: false)
+        let rows: [SpaceEntry]
+        var coverage = ignored.paths
+        if let inventory {
+            guard inventory.skipped == inventory.missing.count, wholeVolume || inventory.skipped == 0 else {
+                return Review(message: "Some locations were inaccessible. Choose a smaller readable folder for comparison.",
+                              saved: saved, stamp: stamp, current: nil)
+            }
+            // A volume normally contains protected locations. Only compare equally covered scans.
+            coverage += ["Skipped"] + inventory.missing
+            rows = await inventory.entries(in: root, largest: false)
+        } else {
+            rows = await SpaceEntry.summarize(report.files, in: root, largest: false)
+        }
         try Task.checkCancellation()
-        let rules = Data(SHA256.hash(data: Data(ignored.paths.joined(separator: "\0").utf8)))
+        let rules = Data(SHA256.hash(data: Data(coverage.joined(separator: "\0").utf8)))
         var entries = [String: Int64]()
         for row in rows { entries[row.id.lastPathComponent] = row.allocated }
-        let current = Snapshot(version: 1, name: root.lastPathComponent, date: report.date, root: identity,
+        let current = Snapshot(version: inventory == nil ? 1 : 2, name: inventory?.name ?? root.lastPathComponent,
+                               date: report.date, root: identity,
                                rules: rules, entries: entries)
         guard current.valid, entries.count == rows.count else { throw Failure.stale }
         let reason: String?
         if let saved {
-            if saved.root != identity { reason = "The saved baseline belongs to a different folder." }
-            else if saved.rules != rules { reason = "The Ignore List changed. Replace the baseline to start a fresh comparison." }
+            if saved.version != current.version { reason = "Scan coverage changed in this version. Replace the baseline to start a fresh comparison." }
+            else if saved.root != identity { reason = "The saved baseline belongs to a different location." }
+            else if saved.rules != rules { reason = "Access or the Ignore List changed. Replace the baseline to start a fresh comparison." }
             else if saved.date > report.date {
                 return Review(message: "The saved baseline is newer than this scan. Rescan to compare.",
                               saved: saved, stamp: stamp, current: nil)
@@ -152,7 +187,13 @@ public struct StorageComparison: Sendable {
     }
 
     private func baseline<T>(_ operation: (SupportFile) throws -> T) throws -> T {
-        do { return try operation(SupportFile(home: report.home, filename: "SpaceBaseline.json")) }
+        var filename = "SpaceBaseline.json"
+        if wholeVolume {
+            guard let id = inventory?.volumeID, !id.isEmpty else { throw Failure.storage }
+            let key = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+            filename = "SpaceBaseline-\(key).json"
+        }
+        do { return try operation(SupportFile(home: report.home, filename: filename)) }
         catch SupportFile.Failure.storage { throw Failure.storage }
         catch SupportFile.Failure.stale { throw Failure.stale }
         catch SupportFile.Failure.tooLarge { throw Failure.tooLarge }

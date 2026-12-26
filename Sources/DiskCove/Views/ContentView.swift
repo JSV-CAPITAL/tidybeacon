@@ -16,6 +16,7 @@ struct ContentView: View {
             Divider()
             VStack(spacing: 0) {
                 header
+                if !workspace.locked { RemovalBanner(workspace: workspace) }
                 if workspace.busy == workspace.page || workspace.moving {
                     ProgressPanel(workspace: workspace)
                 } else {
@@ -24,6 +25,7 @@ struct ContentView: View {
                         if let report = workspace.care, workspace.showingSummary {
                             CareSummary(workspace: workspace, report: report).id(report.date)
                         } else { Overview(workspace: workspace, metrics: metrics) }
+                    case .space: Explorer(workspace: workspace)
                     case .assistant: AssistantView(workspace: workspace, metrics: metrics)
                     case .advanced: AdvancedCleanup(workspace: workspace)
                     case .monitor: Monitor(metrics: metrics, tab: $workspace.monitorTab)
@@ -43,9 +45,7 @@ struct ContentView: View {
                     case .trash: TrashReview(workspace: workspace)
                     default:
                         if let report = workspace.reports[workspace.page] {
-                            if case .space(let root) = report.scope {
-                                Explorer(report: report, root: root, ignored: workspace.ignored).id(report.date)
-                            } else if [.files, .downloads].contains(report.scope.page) {
+                            if [.files, .downloads].contains(report.scope.page) {
                                 FileReview(workspace: workspace, report: report).id(report.date)
                             } else if case .similar = report.scope {
                                 SimilarReview(workspace: workspace, report: report).id(report.date)
@@ -67,6 +67,7 @@ struct ContentView: View {
         .tint(.ocean)
         .onAppear {
             metrics.start()
+            workspace.removals.start(workspace: workspace)
             workspace.maintenance.start(workspace: workspace, metrics: metrics)
         }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }

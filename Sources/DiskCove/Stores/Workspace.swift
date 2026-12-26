@@ -1,5 +1,6 @@
 import SwiftUI
 import CoveCore
+import os
 
 @MainActor @Observable
 final class Workspace {
@@ -10,6 +11,8 @@ final class Workspace {
         }
     }
     var showingDocker = false
+    var exploration: SpaceInventory?
+    let removals = AppRemovalWatch()
     var monitorTab = MonitorTab.system
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
@@ -112,6 +115,7 @@ final class Workspace {
     var scanNotice: ScanNotice?
     private(set) var startedAt: Date?
     private(set) var moveTotal: Int?
+    private(set) var cleanupStop: OSAllocatedUnfairLock<Bool>?
     var error: String?
     var phase = ""
     var count = 0
@@ -133,6 +137,7 @@ final class Workspace {
         next.save(to: .standard)
         scanNotice = nil
         scanner.ignored = next
+        exploration = nil
         care = nil
         maintenance.invalidate()
         showingSummary = false
@@ -157,6 +162,7 @@ final class Workspace {
         let saved = IgnoreList(defaults: .standard)
         guard ignored != saved else { return true }
         scanner.ignored = saved
+        exploration = nil
         reports.removeAll()
         picks.removeAll()
         care = nil
@@ -174,7 +180,8 @@ final class Workspace {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.directoryURL = page == .cloud ? cloud.root : FileManager.default.homeDirectoryForCurrentUser
-        panel.message = page == .cloud ? "Choose a folder in iCloud Drive." : "Choose a folder in your home directory."
+        panel.message = page == .cloud ? "Choose a folder in iCloud Drive." :
+            page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if panel.runModal() == .OK, let folder = panel.url {
             switch page {
@@ -182,7 +189,7 @@ final class Workspace {
             case .similar: start(.similar(folder))
             case .files: start(.files(folder))
             case .cloud: scanCloud(folder)
-            default: start(.space(folder))
+            default: explore(folder)
             }
         }
     }
@@ -269,7 +276,7 @@ final class Workspace {
         } receive: { self.updates = $0 }
     }
 
-    private func runScan<T: Sendable>(_ destination: Page,
+    func runScan<T: Sendable>(_ destination: Page,
         operation: @escaping @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> T,
         receive: @escaping (T) -> Void) {
         guard !locked else { return }
@@ -318,6 +325,7 @@ final class Workspace {
 
     private func beginOperation(_ message: String, total: Int? = nil) {
         maintenance.invalidate()
+        removals.pause()
         moving = true
         startedAt = .now
         scanNotice = nil
@@ -350,20 +358,34 @@ final class Workspace {
             error = "Your selection overlaps the Ignore List. No changes were made. Scan again."
             return
         }
-        beginOperation(request.progress)
+        let total: Int?
+        if case .smart(let plan) = request.action {
+            total = plan.count
+            cleanupStop = OSAllocatedUnfairLock(initialState: false)
+        } else { total = nil }
+        beginOperation(request.progress, total: total)
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
+                [self, stop = cleanupStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
                 switch request.action {
+                case .smart(let plan):
+                    return plan.clean(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
+                                      isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
+                                      shouldStop: { stop?.withLock { $0 } ?? true }) { number, stage in
+                        Task { @MainActor in
+                            guard cleanupStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
+                            phase = stage
+                            count = number
+                        }
+                    }
                 case .advanced(let items):
                     return advanced.clean(items, ignoring: ignored).map(ActivityRecord.tool)
                 case .mail(let items):
                     return mail.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
-                case .restore(let receipt):
-                    do {
-                        try receipt.restore()
-                        return [.restore(receipt, error: nil)]
-                    } catch { return [.restore(receipt, error: error.localizedDescription)] }
+                case .restore(let receipts):
+                    return TrashRecovery.restore(receipts, ignoring: ignored)
+                case .manageApps(let plan):
+                    return applications.execute(plan, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .ai(let items):
                     return models.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
                 case .privacy(let declaration):
@@ -396,17 +418,29 @@ final class Workspace {
                     catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                 }
             }.value
-            await finish(results)
+            cleanupStop = nil
+            if case .manageApps(let plan) = request.action, let removal = plan.apps.first?.removed,
+               !results.isEmpty, results.allSatisfy({ !$0.failed }) {
+                removals.dismiss(removal)
+            }
+            await finish(results, skipped: total.map { $0 - results.count } ?? 0)
         }
     }
 
-    private func finish(_ results: [ActivityRecord]) async {
+    func stopCleanup() {
+        guard let cleanupStop else { return }
+        cleanupStop.withLock { $0 = true }
+        self.cleanupStop = nil
+        phase = "Stopping after the current item"
+    }
+
+    private func finish(_ results: [ActivityRecord], skipped: Int = 0) async {
         phase = "Saving activity"
         moveTotal = nil
         count = -1
         await loadHistory()
         history = await history?.adding(results)
-        lastOutcome = CleanupOutcome(results)
+        lastOutcome = CleanupOutcome(results, skipped: skipped)
         care = nil
         maintenance.invalidate()
         updates = nil
@@ -414,6 +448,7 @@ final class Workspace {
         integrityReport = nil
         showingSummary = false
         reports.removeAll()
+        exploration = nil
         picks.removeAll()
         moving = false
         startedAt = nil

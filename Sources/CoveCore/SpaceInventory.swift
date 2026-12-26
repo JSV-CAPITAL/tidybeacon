@@ -1,0 +1,333 @@
+import Darwin
+import Foundation
+
+public enum SpaceCategory: String, Sendable, CaseIterable {
+    case applications = "Applications"
+    case developer = "Developer files"
+    case documents = "Documents"
+    case media = "Photos, video & audio"
+    case caches = "Caches & logs"
+    case models = "AI models"
+    case other = "Other measured files"
+
+    fileprivate static func folder(_ name: String, parent: Self?) -> Self? {
+        if parent == .applications || parent == .models || parent == .media { return parent }
+        switch name {
+        case ".ollama", "huggingface", ".lmstudio": return .models
+        case "Caches", "Logs", ".cache": return .caches
+        case "Developer", "DerivedData", "node_modules", ".git", ".swiftpm", ".build", "Xcode", ".cargo":
+            return .developer
+        default:
+            if name.hasSuffix(".app") { return .applications }
+            if name.hasSuffix(".photoslibrary") { return .media }
+            return parent
+        }
+    }
+
+    fileprivate static func file(_ ext: String) -> Self {
+        switch ext {
+        case "gguf", "safetensors", "mlmodel": .models
+        case "doc", "docx", "pages", "numbers", "key", "pdf", "txt", "md", "csv", "xls", "xlsx", "ppt", "pptx", "rtf":
+            .documents
+        case "png", "jpg", "jpeg", "heic", "gif", "webp", "tif", "tiff", "mov", "mp4", "m4v", "mkv", "avi", "wav", "mp3", "m4a", "flac":
+            .media
+        case "swift", "py", "js", "ts", "rs", "go", "cpp", "java", "o": .developer
+        case "log", "crash", "ips": .caches
+        default: .other
+        }
+    }
+}
+
+/// Keep only relative names in memory. Store identity for files eligible for a preview.
+final class SpacePreview: Sendable {
+    let stamp: Stamp
+    init(_ info: stat) { stamp = Stamp(info) }
+}
+
+public extension SpaceEntry {
+    var canPreview: Bool { preview != nil }
+
+    func previewURL() -> URL? {
+        guard let preview, directoryInfo(id.deletingLastPathComponent()) != nil,
+              let info = metadata(id), FileItem.eligible(info), Stamp(info) == preview.stamp else { return nil }
+        return id
+    }
+}
+
+private struct Node: Sendable {
+    let name: String
+    var allocated: Int64 = 0
+    var count = 0
+    var children: [Node]?
+    var preview: SpacePreview?
+
+    func entry(in directory: URL) -> SpaceEntry {
+        let url = directory.appending(component: name, directoryHint: children == nil ? .notDirectory : .isDirectory)
+        return SpaceEntry(id: url, folder: children != nil, allocated: allocated, count: count, preview: preview)
+    }
+}
+
+// At most two batches of file URLs are resident, even during a volume scan.
+private struct LargestFiles: Sendable {
+    var rows = [SpaceEntry]()
+    var threshold: Int64 = -1
+
+    mutating func consider(_ file: Node, in directory: URL) {
+        guard file.allocated > threshold else { return }
+        rows.append(file.entry(in: directory))
+        if rows.count == 2 * SpaceInventory.largestLimit {
+            rows.sort { $0.allocated > $1.allocated }
+            rows.removeLast(SpaceInventory.largestLimit)
+            threshold = rows.last?.allocated ?? -1
+        }
+    }
+
+    var sorted: [SpaceEntry] {
+        Array(rows.sorted { $0.allocated > $1.allocated }.prefix(SpaceInventory.largestLimit))
+    }
+}
+
+/// Read-only inventory. This is deliberately separate from movable file reports.
+public struct SpaceInventory: Sendable {
+    public let root: URL
+    public let name: String
+    public let wholeVolume: Bool
+    public let used: Int64?
+    public let date: Date
+    public let skipped: Int
+    public let ignored: Int
+    public let protected: Int
+    public let summarized: Bool
+    private let largestFiles: [SpaceEntry]
+    public let categories: [SpaceCategory: Int64]
+    public var issues: [String] { Array(missing.prefix(12)) }
+    public var measured: Int64 { tree.allocated }
+    public var files: Int { tree.count }
+    private let tree: Node
+    let volumeID: String?
+    let stamp: Stamp
+    let home: URL
+    let rules: IgnoreList
+    let missing: [String]
+
+    public static var startup: URL { URL(filePath: "/", directoryHint: .isDirectory) }
+
+    public static func mountedDrives() async -> [URL] {
+        let keys: Set<URLResourceKey> = [.volumeIsLocalKey]
+        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys),
+                                                            options: .skipHiddenVolumes) ?? []
+        return volumes.filter {
+            $0.pathComponents.count == 3 && $0.path.hasPrefix("/Volumes/") &&
+                (try? $0.resourceValues(forKeys: keys))?.volumeIsLocal == true
+        }.sorted { $0.path < $1.path }
+    }
+
+    enum Failure: LocalizedError {
+        case inaccessible, changed, tooMany
+        var errorDescription: String? {
+            switch self {
+            case .inaccessible: "Select a readable local folder or volume outside the Ignore List. Links and online-only folders are excluded."
+            case .changed: "The selected location changed or could not be read. Check your access or reconnect the drive and try again."
+            case .tooMany: "This location has too many direct children or hard links to map safely. Choose a smaller folder."
+            }
+        }
+    }
+
+    init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
+         progress: @Sendable (String, Int) -> Void) throws {
+        try Task.checkCancellation()
+        guard url.isFileURL, (url.host() ?? "").isEmpty, !url.pathComponents.contains(".."),
+              !rules.contains(url), !Walk.protectedRoot(url),
+              let info = directoryInfo(url), info.st_flags & UInt32(SF_DATALESS) == 0,
+              let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeURLKey, .volumeUUIDStringKey,
+                                                             .volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
+              values.volumeIsLocal == true else { throw Failure.inaccessible }
+        self.home = home
+        self.rules = rules
+        root = url
+        stamp = Stamp(info)
+        wholeVolume = url.path == "/" || (volumeRoot ?? values.volume)?.path == url.path
+        name = url.path == "/" ? "Startup Disk" : url.lastPathComponent
+        volumeID = values.volumeUUIDString
+        if wholeVolume, let total = values.volumeTotalCapacity, let free = values.volumeAvailableCapacity,
+           total >= free, free >= 0 { used = Int64(total - free) }
+        else { used = nil }
+        var walk = Walk(device: info.st_dev, rules: rules, hasRules: !rules.paths.isEmpty,
+                        volume: wholeVolume, budget: detailBudget)
+        let rootCategory = url.pathComponents.dropFirst(wholeVolume ? url.pathComponents.count : 1)
+            .reduce(nil as SpaceCategory?) { SpaceCategory.folder($1, parent: $0) }
+        progress("Measuring \(name)", 0)
+        guard let tree = try walk.folder(url, expected: info, category: rootCategory, depth: 0, progress: progress),
+              let end = directoryInfo(url), info.st_dev == end.st_dev, info.st_ino == end.st_ino,
+              info.st_birthtimespec.tv_sec == end.st_birthtimespec.tv_sec,
+              info.st_birthtimespec.tv_nsec == end.st_birthtimespec.tv_nsec else { throw Failure.changed }
+        try Task.checkCancellation()
+        self.tree = tree
+        categories = walk.categories
+        skipped = walk.skipped
+        ignored = walk.ignored
+        protected = walk.protected
+        summarized = walk.budget < 0
+        largestFiles = walk.largest.sorted
+        missing = walk.missing.sorted()
+        date = Date()
+    }
+
+    public static let largestLimit = 1000
+
+    public func entries(in folder: URL, largest: Bool) async -> [SpaceEntry] {
+        guard folder.pathComponents.starts(with: root.pathComponents) else { return [] }
+        if largest, folder.path == root.path { return largestFiles }
+        var node = tree
+        for name in folder.pathComponents.dropFirst(root.pathComponents.count) {
+            guard let next = node.children?.first(where: { $0.name == name }) else { return [] }
+            node = next
+        }
+        guard largest else {
+            return (node.children ?? []).map { $0.entry(in: folder) }.sorted { $0.allocated > $1.allocated }
+        }
+        var result = LargestFiles()
+        func collect(_ current: Node, in dir: URL) {
+            for item in current.children ?? [] {
+                if Task.isCancelled { return }
+                if item.allocated <= result.threshold { continue }
+                if item.children != nil {
+                    collect(item, in: dir.appending(component: item.name, directoryHint: .isDirectory))
+                } else {
+                    result.consider(item, in: dir)
+                }
+            }
+        }
+        collect(node, in: folder)
+        return result.sorted
+    }
+}
+
+public extension Scanner {
+    func explore(_ url: URL, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SpaceInventory {
+        try SpaceInventory(url, home: home, rules: ignored, progress: progress)
+    }
+}
+
+private struct Walk {
+    let device: dev_t
+    let rules: IgnoreList
+    let hasRules: Bool
+    let volume: Bool
+    var budget: Int
+    var largest = LargestFiles()
+    var examined = 0
+    var skipped = 0
+    var ignored = 0
+    var protected = 0
+    var missing = [String]()
+    var links = Set<ino_t>()
+    var categories = [SpaceCategory: Int64]()
+    private static let restricted = Set(["/private/var/db", "/private/var/root", "/private/var/audit",
+                                         "/private/var/protected", "/private/etc", "/Library/Keychains"])
+    private static let privateNames: Set<String> = ["Keychains", ".ssh", ".gnupg"]
+
+    static func protectedRoot(_ url: URL) -> Bool {
+        // A focused scan must respect the same exclusions as traversal from the volume root.
+        let parts = url.pathComponents
+        if !privateNames.isDisjoint(with: parts) { return true }
+        if parts.count >= 3, parts[1] == "Users", parts[2] != "Shared" {
+            let home = URL(filePath: "/Users").appending(component: parts[2], directoryHint: .isDirectory)
+            guard let owner = directoryInfo(home), owner.st_uid == getuid() else { return true }
+        }
+        let path = url.path
+        return restricted.union(["/System/Volumes"]).contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
+
+    mutating func skip(_ url: URL) {
+        skipped += 1
+        if missing.count < 4096 { missing.append(url.path) }
+    }
+
+    // Hold each directory open and reject replaced parents. Never open file contents.
+    mutating func folder(_ url: URL, expected: stat, category: SpaceCategory?, depth: Int,
+                         progress: @Sendable (String, Int) -> Void) throws -> Node? {
+        try Task.checkCancellation()
+        guard depth < 80 else { return nil }
+        let fd = Darwin.open(url.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        guard let stream = fdopendir(fd) else { close(fd); return nil }
+        defer { closedir(stream) }
+        var current = stat()
+        guard fstat(fd, &current) == 0, current.st_dev == device, current.st_ino == expected.st_ino else { return nil }
+        var result = Node(name: url.lastPathComponent, children: [])
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let next = readdir(stream) else {
+                if errno != 0 { skip(url) }
+                break
+            }
+            let count = Int(next.pointee.d_namlen)
+            let component = withUnsafeBytes(of: &next.pointee.d_name) { String(bytes: $0.prefix(count), encoding: .utf8) }
+            guard let name = component else { skip(url); continue }
+            if name == "." || name == ".." { continue }
+            examined += 1
+            if examined.isMultiple(of: 4096) { progress("Measuring storage", examined) }
+            if hasRules && rules.contains(url.appending(component: name, directoryHint: .notDirectory)) {
+                ignored += 1
+                continue
+            }
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                skip(url.appending(component: name, directoryHint: .notDirectory))
+                continue
+            }
+            guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else { continue }
+            let child: Node
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
+                // macOS exposes the startup Data tree twice through firmlinks.
+                if name == "Volumes" && (url.path == "/" || url.path == "/System") { continue }
+                if [".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100"].contains(name) { continue }
+                let folderURL = url.appending(component: name, directoryHint: .isDirectory)
+                if (depth <= 1 && url.lastPathComponent == "Users" && name != "Shared" && info.st_uid != getuid() &&
+                    (volume || url.path == "/Users")) || (depth <= 2 && Self.restricted.contains(folderURL.path)) ||
+                    Self.privateNames.contains(name) {
+                    protected += 1
+                    continue
+                }
+                guard let nested = try folder(folderURL, expected: info, category: SpaceCategory.folder(name, parent: category),
+                                              depth: depth + 1, progress: progress) else { skip(folderURL); continue }
+                guard nested.count > 0 else { continue }
+                child = nested
+            case S_IFREG:
+                guard info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
+                      info.st_nlink == 1 || links.insert(info.st_ino).inserted else { continue }
+                guard links.count < 1_000_000 else { throw SpaceInventory.Failure.tooMany }
+                let allocated = info.st_blocks * 512
+                let kind = category ?? SpaceCategory.file((name as NSString).pathExtension.lowercased())
+                guard allocated <= Int64.max - categories[kind, default: 0] else { throw SpaceInventory.Failure.changed }
+                categories[kind, default: 0] += allocated
+                let previewable = category == nil && (kind == .documents || kind == .media) &&
+                    !name.hasPrefix(".") && FileItem.eligible(info)
+                child = Node(name: name, allocated: allocated, count: 1, preview: previewable ? SpacePreview(info) : nil)
+                largest.consider(child, in: url)
+            default: continue
+            }
+            guard child.allocated <= Int64.max - result.allocated else { throw SpaceInventory.Failure.changed }
+            result.count += child.count
+            result.allocated += child.allocated
+            // Keep measuring after the index budget fills. A focused scan can expand a summarized folder.
+            if depth > 0 {
+                if budget < 0 { continue }
+                budget -= 96 + count
+                if budget < 0 { continue }
+            } else {
+                guard (result.children?.count ?? 0) < 100_000 else { throw SpaceInventory.Failure.tooMany }
+            }
+            result.children?.append(child)
+        }
+        if depth == 0 && budget < 0 {
+            for index in 0..<(result.children?.count ?? 0) where result.children?[index].children != nil {
+                result.children?[index].children = []
+            }
+        }
+        return result
+    }
+}

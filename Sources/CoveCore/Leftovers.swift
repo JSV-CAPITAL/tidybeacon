@@ -6,6 +6,8 @@ public struct Leftovers: Sendable {
 
     public init() { apps = Applications() }
 
+    init(apps: Applications) { self.apps = apps }
+
     init(home: URL, applications: URL) {
         apps = Applications(home: home, applications: applications)
     }
@@ -22,7 +24,7 @@ public struct Leftovers: Sendable {
         id.lowercased().split(separator: ".").prefix(2).joined(separator: ".")
     }
 
-    private func permitted(_ id: String) -> Bool {
+    func permitted(_ id: String) -> Bool {
         let name = id.lowercased()
         let protected = ["apple", "icloud", "webkit", "diskcove", "system", "group", "shared", "common"]
         return name.wholeMatch(of: /[a-z]+(\.[a-z0-9][a-z0-9-]*){2,}/) != nil
@@ -66,7 +68,7 @@ public struct Leftovers: Sendable {
         }
     }
 
-    private func installedNamespaces() throws -> Set<String> {
+    func installedIdentifiers(except own: URL? = nil) throws -> Set<String> {
         var installed = Set<String>()
         var stack = apps.roots
         do {
@@ -85,7 +87,7 @@ public struct Leftovers: Sendable {
                         guard type == S_IFDIR, info.st_flags & UInt32(SF_DATALESS) == 0 else {
                             throw InventoryError.incomplete
                         }
-                        installed.insert(namespace(try identifier(child)))
+                        if child.path != own?.path { installed.insert(try identifier(child).lowercased()) }
                     } else if type == S_IFDIR {
                         stack.append(child)
                     }
@@ -96,11 +98,15 @@ public struct Leftovers: Sendable {
         return installed
     }
 
+    private func installedNamespaces() throws -> Set<String> {
+        Set(try installedIdentifiers().map(namespace))
+    }
+
     // A recent write, ambiguous path or inaccessible sibling disqualifies the whole ID.
     private func evidence(_ id: String, minimum: Int = 2) throws -> [ToolItem] {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         var paths = [(URL, String)]()
-        for (url, label) in apps.related(id) {
+        for (url, label, _) in apps.related(id) {
             guard directoryInfo(url.deletingLastPathComponent()) != nil else {
                 if errno == ENOENT { continue }
                 return []
@@ -116,10 +122,12 @@ public struct Leftovers: Sendable {
                   FileManager.default.isDeletableFile(atPath: url.path) else { return [] }
             paths.append((url, label))
         }
-        guard paths.count >= minimum else { return [] }
+        // Multiple code caches in the same support directory count as a single location.
+        let depth = apps.home.pathComponents.count + 1
+        guard Set(paths.map { $0.0.pathComponents[depth] }).count >= minimum else { return [] }
         var items = [ToolItem]()
         for (url, label) in paths {
-            guard let item = try ToolItem.capture(url, label: "\(id) · \(label)"),
+            guard let item = try apps.captureExtra(url, id: id, label: "\(id) · \(label)"),
                   item.modified <= cutoff, (item.bytes ?? 0) > 0 else { return [] }
             items.append(item)
         }
@@ -129,7 +137,7 @@ public struct Leftovers: Sendable {
     public func scan(ignoring ignored: IgnoreList = .init(), isKnown: @Sendable (String) -> Bool) throws -> (items: [ToolItem], skipped: Int) {
         let installed = try installedNamespaces()
         var ids = [String: [String]]()
-        for folder in ["Caches", "Logs", "Preferences"] {
+        for folder in ["Caches", "Logs", "Preferences", "Application Support"] {
             let root = apps.home.appending(path: "Library/\(folder)", directoryHint: .isDirectory)
             if metadata(root) == nil, errno == ENOENT { continue }
             for entry in try children(root) {
@@ -165,13 +173,14 @@ public struct Leftovers: Sendable {
         var remaining = [String: [ToolItem]]()
         return items.map { item in
             let url = item.url
-            let id = url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+            let id = apps.extraIdentifier(url)
             do {
                 guard permitted(id), apps.related(id).contains(where: { $0.0 == url }) else {
                     return ToolReceipt(item: item, failure: "This path isn’t eligible for leftover cleanup.")
                 }
                 let current = try evidence(id, minimum: remaining[id] == nil ? 2 : 1)
                 guard current.contains(item), remaining[id] == nil || remaining[id] == current,
+                      directoryIsIdle(url, regularFile: !url.hasDirectoryPath),
                       try !installedNamespaces().contains(namespace(id)), !isKnown(id), item.isCurrent() else {
                     return ToolReceipt(item: item, failure: "The app or its files may be in use or changed. Scan again.")
                 }

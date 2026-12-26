@@ -74,10 +74,11 @@ public struct TrashPlan: Identifiable, Sendable {
         process(ignoring: ignored, progress: progress) { try move($0); return nil }
     }
 
-    private func process(ignoring ignored: IgnoreList, progress: (Int) -> Void,
+    func process(ignoring ignored: IgnoreList, shouldStop: () -> Bool = { false }, progress: (Int) -> Void,
                          move: (URL) throws -> TrashRecovery?) -> [Receipt] {
         var receipts = [Receipt]()
         for file in files {
+            if shouldStop() { break }
             var recovery: TrashRecovery?
             let error: String? = autoreleasepool {
                 do {

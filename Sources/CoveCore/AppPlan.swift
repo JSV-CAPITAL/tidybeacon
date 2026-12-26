@@ -1,0 +1,139 @@
+import Darwin
+import Foundation
+
+public struct AppPlan: Sendable {
+    public let apps: [InstalledApp]
+    public let isReset: Bool
+    public let items: [ToolItem]
+    public var isLeftovers: Bool { apps.first?.removed != nil }
+
+    public init?(_ apps: [InstalledApp], extras: Set<URL>, reset: Bool = false) {
+        guard !apps.isEmpty, Set(apps.map(\.url)).count == apps.count else { return nil }
+        var selected = [ToolItem]()
+        for app in apps {
+            guard app.blocked == nil else { return nil }
+            if app.removed != nil {
+                guard apps.count == 1, !reset else { return nil }
+            } else {
+                guard let bundle = app.bundle else { return nil }
+                if reset {
+                    guard apps.count == 1 else { return nil }
+                } else { selected.append(bundle) }
+            }
+            selected += (reset ? app.resettable : app.extras).filter { extras.contains($0.url) }
+        }
+        let bundleCount = reset || apps.first?.removed != nil ? 0 : apps.count
+        guard !selected.isEmpty, Set(selected.map(\.url)).count == selected.count,
+              selected.count == extras.count + bundleCount
+        else { return nil }
+        self.apps = apps
+        isReset = reset
+        items = selected
+    }
+
+    public func conflicts(with ignored: IgnoreList) -> Bool {
+        apps.contains { ignored.overlaps($0.url) || $0.removed.map { ignored.overlaps($0.url) } == true }
+            || items.contains { ignored.overlaps($0.url) }
+    }
+}
+
+extension Applications {
+    public func execute(_ plan: AppPlan, isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {
+        execute(plan, isRunning: isRunning) { url in
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+    }
+
+    func execute(_ plan: AppPlan, isRunning: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+        if !plan.isReset && !plan.isLeftovers {
+            let picked = Set(plan.items.map(\.url))
+            return plan.apps.flatMap { app in
+                let extras = Set(app.extras.map(\.url)).intersection(picked)
+                return execute(app, extras: extras, isRunning: isRunning, move: move)
+            }
+        }
+        let app = plan.apps[0]
+        let allowed = Set(related(app.bundleID).map(\.0))
+        return plan.items.map { item in
+            do {
+                guard allowed.contains(item.url),
+                      try validExtra(item, app: app, isRunning: isRunning),
+                      app.removed?.isCurrent(in: self) ?? (stillInstalled(app) && app.bundle?.isCurrent() == true),
+                      !isRunning(app.bundleID), item.isCurrent() else {
+                    return ToolReceipt(item: item, failure: "App, ownership or files changed or in use. Kept in place.")
+                }
+                try move(item.url)
+                return ToolReceipt(item: item, failure: nil)
+            } catch {
+                return ToolReceipt(item: item, failure: error.localizedDescription)
+            }
+        }
+    }
+}
+
+// A disappearance from Applications is not evidence of a move to Trash.
+public final class AppRemoval: Identifiable, Sendable {
+    public let app: InstalledApp
+    public let url: URL
+    public let id = UUID()
+
+    init(app: InstalledApp, url: URL) {
+        self.app = app
+        self.url = url
+    }
+
+    public func isCurrent(in apps: Applications) -> Bool {
+        let trash = apps.home.appending(path: ".Trash", directoryHint: .isDirectory)
+        guard url.deletingLastPathComponent().path == trash.path,
+              let bin = directoryInfo(trash), bin.st_uid == getuid(),
+              metadata(app.url) == nil, errno == ENOENT,
+              let trashed = apps.inspect(url), trashed.bundleID == app.bundleID,
+              trashed.plistStamp == app.plistStamp else { return false }
+        let old = app.directoryStamp
+        let current = trashed.directoryStamp
+        return current.inode == old.inode && current.device == old.device &&
+            current.birth == old.birth && current.birthNanos == old.birthNanos
+    }
+}
+
+extension Applications {
+    func removals(since previous: [InstalledApp], current: [InstalledApp],
+                         ignoring ignored: IgnoreList) throws -> [AppRemoval] {
+        let installed = Set(current.map { $0.bundleID.lowercased() })
+        let missing = previous.filter {
+            $0.blocked == nil && !installed.contains($0.bundleID.lowercased()) && !ignored.overlaps($0.url)
+        }
+        guard !missing.isEmpty else { return [] }
+        let trash = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        guard let info = directoryInfo(trash), info.st_uid == getuid() else { throw CocoaError(.fileReadNoPermission) }
+        let files = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: [])
+        var found = [AppRemoval]()
+        for url in files where url.pathExtension.lowercased() == "app" && !ignored.overlaps(url) {
+            try Task.checkCancellation()
+            guard let info = metadata(url),
+                  let app = missing.first(where: { $0.directoryStamp.inode == info.st_ino && $0.directoryStamp.device == info.st_dev })
+            else { continue }
+            let removal = AppRemoval(app: app, url: url)
+            if removal.isCurrent(in: self) { found.append(removal) }
+        }
+        return found
+    }
+}
+
+public struct AppWatchInventory: Sendable {
+    private var roots = [Stamp?]()
+    private var previous = [InstalledApp]()
+
+    public init() {}
+
+    public mutating func poll(_ apps: Applications, ignoring ignored: IgnoreList) throws -> [AppRemoval] {
+        // The monitored app bundles are direct children. Avoid reopening every plist on an idle Mac.
+        let stamps = apps.roots.map { directoryInfo($0).map(Stamp.init) }
+        guard stamps != roots else { return [] }
+        let current = try apps.scan().apps
+        let found = try apps.removals(since: previous, current: current, ignoring: ignored)
+        previous = current
+        roots = stamps
+        return found
+    }
+}

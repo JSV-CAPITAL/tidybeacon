@@ -70,7 +70,7 @@ struct CareSummary: View {
                 Button { workspace.showingSuggestions = false } label: {
                     Label("All five categories", systemImage: "chevron.left")
                 }.buttonStyle(.link)
-                SmartSummary(workspace: workspace, report: report.smart)
+                SmartSummary(workspace: workspace, care: report)
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -94,7 +94,7 @@ struct CareSummary: View {
                         }
                     }.padding(1)
                 }.id(workspace.careCategory)
-                Text("Sizes can overlap across reviews. Only suggested files are counted together. No files have been moved.")
+                Text("Smart Cleanup counts each item once. Individual reports can overlap. Nothing has been moved.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -103,19 +103,19 @@ struct CareSummary: View {
     private var summary: some View {
         let selected = workspace.picks[.overview]?.count ?? 0
         let skipped = report.checks.filter { $0.status == .off }.count
-        let files = report.smart.suggestedFileCount
+        let files = report.cleanup.count
         return HStack(spacing: 15) {
             Image(systemName: report.isPartial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 32)).foregroundStyle(report.isPartial ? Color.orange : .teal)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                Text(files == 0 ? "No suggested files" : "\(bytes(report.smart.suggestedBytes)) in suggested files")
+                Text(files == 0 ? "No cleanup items" : "\(bytes(report.cleanup.bytes)) to review")
                     .font(.title2.bold())
                 Text("\(report.isPartial ? "Partial scan" : "Scan complete") · \(skipped) checks off · \(report.date.formatted(date: .abbreviated, time: .shortened))")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(selected > 0 ? "Continue (\(selected))" : files > 0 ? "Review Suggestions" : "File Reports") {
+            Button(selected > 0 ? "Continue (\(selected))" : files > 0 ? "Smart Cleanup" : "File Reports") {
                 workspace.showingSuggestions = true
             }.buttonStyle(.borderedProminent).controlSize(.large)
         }.padding(18).panel()

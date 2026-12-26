@@ -20,7 +20,7 @@ struct Overview: View {
                         if item.page != items.first?.page { Divider().padding(.leading, 66) }
                         Button {
                             if item.page == .monitor { workspace.monitorTab = metrics.trends.alert == nil ? .health : .storage }
-                            if item.page == .overview { workspace.showingSuggestions = workspace.smart?.suggestedFileCount ?? 0 > 0 }
+                            if item.page == .overview { workspace.showingSuggestions = workspace.care?.cleanup.count ?? 0 > 0 }
                             if let report = item.report { workspace.review(report) }
                             else { workspace.showResults(item.page) }
                         } label: {
@@ -102,10 +102,10 @@ struct Overview: View {
             add(page, "Continue \(name)", "\(files.count.formatted()) selected for review · Still in place",
                 amount: files.values.reduce(0, +))
         }
-        if let scan = workspace.smart {
-            if scan.suggestedFileCount > 0 {
-                add(.overview, "Review Smart Scan suggestions", "Older caches, logs or extra copies · Each file counted once",
-                    amount: scan.suggestedBytes)
+        if let scan = workspace.smart, let cleanup = workspace.care?.cleanup {
+            if cleanup.count > 0 {
+                add(.overview, "Review Smart Cleanup", "Review eligible files and folders together · Counted once",
+                    amount: cleanup.bytes)
             } else if scan.isPartial {
                 add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")
             }
@@ -124,7 +124,7 @@ struct Overview: View {
         if let report = workspace.care, report.checks.contains(where: { $0.count > 0 && $0.category != .storage }) {
             add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")
         }
-        add(.space, "See what’s taking up space", "Explore a folder by size and track what grew.")
+        add(.space, "See what’s taking up space", "Explore a drive or folder and track what grew.")
         add(.advanced, "Check developer caches and backups", "Inspect package caches, old installers and device storage.")
         add(.duplicates, "Find exact duplicates", "Compare matching files and choose which copies to keep.")
         return items
