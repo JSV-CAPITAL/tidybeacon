@@ -2,7 +2,7 @@ import SwiftUI
 import CoveCore
 
 enum Page: String, Identifiable, CaseIterable {
-    case overview = "Overview"
+    case overview = "Smart Care"
     case cleanup = "Quick Cleanup"
     case space = "Space Explorer"
     case duplicates = "Duplicates"
@@ -34,7 +34,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .overview: "square.grid.2x2.fill"
         case .assistant: "list.bullet.clipboard"
         case .advanced: "shippingbox.fill"
-        case .cleanup: "sparkles"
+        case .cleanup: "paintbrush"
         case .files: "doc.badge.clock.fill"
         case .similar: "photo.stack.fill"
         case .space: "chart.pie.fill"
@@ -58,21 +58,10 @@ enum Page: String, Identifiable, CaseIterable {
         case .developer: "hammer.fill"
         }
     }
-    var color: Color {
-        switch self {
-        case .duplicates: .purple
-        case .space: .teal
-        case .files: .orange
-        case .similar: .pink
-        case .assistant: .indigo
-        case .advanced: .orange
-        case .developer: .indigo
-        default: .ocean
-        }
-    }
+    var color: Color { .ocean }
     var searchTerms: String {
         switch self {
-        case .overview: "dashboard smart scan home"
+        case .overview: "dashboard smart scan home overview"
         case .assistant: "recommendations schedule reminders automation maintenance background smart scan options"
         case .advanced: "device backups iphone ipad ios simulator runtime archives xcode support installer package cache npm pnpm yarn homebrew pip python go build"
         case .cleanup: "cache logs installers clutter junk"
@@ -119,11 +108,6 @@ extension Scope {
         case .space(let root), .duplicates(let root), .files(let root), .similar(let root): root
         }
     }
-}
-
-extension Color {
-    static let ocean = Color(red: 0.09, green: 0.42, blue: 0.9)
-    static let ink = Color(red: 0.03, green: 0.16, blue: 0.29)
 }
 
 func bytes(_ count: Int64) -> String {

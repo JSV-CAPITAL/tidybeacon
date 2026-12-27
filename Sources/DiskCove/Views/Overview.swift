@@ -9,66 +9,84 @@ struct Overview: View {
 
     var body: some View {
         GeometryReader { frame in
-            let compact = frame.size.height < 615
-            VStack(alignment: .leading, spacing: 0) {
-                banner.frame(height: min(280, frame.size.height * 0.365))
-                Spacer(minLength: 14)
-                Text("Recommended next").font(.title2.bold()).padding(.bottom, 9)
-                let items = recommendations
-                VStack(spacing: 0) {
-                    ForEach(items, id: \.page) { item in
-                        if item.page != items.first?.page { Divider().padding(.leading, 66) }
-                        Button {
-                            if item.page == .monitor {
-                                workspace.monitorTab = metrics.trends.alert != nil || metrics.health.active[.storage] != nil
-                                    ? .storage : .health
-                            }
-                            if item.page == .overview { workspace.showingSuggestions = workspace.care?.cleanup.count ?? 0 > 0 }
-                            if let report = item.report { workspace.review(report) }
-                            else { workspace.showResults(item.page) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                TileIcon(page: item.page)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title).font(.system(size: 14, weight: .semibold))
-                                    Text(item.detail).foregroundStyle(.secondary)
-                                }.lineLimit(1)
-                                Spacer()
-                                if let amount = item.amount {
-                                    Text(bytes(amount)).font(.headline).monospacedDigit().fixedSize()
-                                }
-                                Image(systemName: "chevron.right").font(.callout.bold()).foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 14).frame(height: compact ? 58 : 66)
-                            .background(item.page.color.opacity(hovering == item.page ? 0.075 : 0))
-                            .contentShape(Rectangle())
+            let compact = frame.size.height < 625
+            ScrollView {
+                VStack(alignment: .leading, spacing: compact ? 14 : 20) {
+                    banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Recommended next").font(.headline)
+                            suggestions
                         }
-                        .buttonStyle(.plain)
-                        .onHover { hovering = $0 ? item.page : nil }
-                        .accessibilityElement(children: .combine)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Free space").font(.headline)
+                            Button {
+                                workspace.monitorTab = .storage
+                                workspace.page = .monitor
+                            } label: {
+                                StoragePreview(trends: metrics.trends, disk: metrics.disk)
+                            }.buttonStyle(.plain).help("Open storage history")
+                        }
+                        .frame(width: min(396, frame.size.width * 0.365))
+                    }.frame(height: compact ? 202 : 231)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("System monitor").font(.headline)
+                            Button {
+                                workspace.monitorTab = .health
+                                workspace.page = .monitor
+                            } label: { HealthBadge(health: metrics.health) }
+                                .buttonStyle(.plain).help("Open health monitoring and notification settings")
+                            Spacer()
+                            Button("View details") { workspace.monitorTab = .system; workspace.page = .monitor }
+                                .buttonStyle(.link).tint(.ocean)
+                        }
+                        Snapshot(metrics: metrics).frame(height: compact ? 78 : 95).panel()
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 16)).panel()
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-                Spacer(minLength: 14)
-                HStack {
-                    Text("System monitor").font(.title2.bold())
-                    Button {
-                        workspace.monitorTab = .health
-                        workspace.page = .monitor
-                    } label: { HealthBadge(health: metrics.health) }
-                        .buttonStyle(.plain).help("Open health monitoring and notification settings")
-                    Spacer()
-                    Button { workspace.monitorTab = .system; workspace.page = .monitor } label: {
-                        HStack(spacing: 4) {
-                            Text("View details")
-                            Image(systemName: "chevron.right").font(.caption.bold())
-                        }.foregroundStyle(Color.ocean)
-                    }.buttonStyle(.plain)
-                }.padding(.bottom, 9)
-                Snapshot(metrics: metrics).frame(height: compact ? 82 : 94).panel()
+                .frame(minHeight: frame.size.height, alignment: .center)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var suggestions: some View {
+        let items = recommendations
+        return VStack(spacing: 0) {
+            ForEach(items, id: \.page) { item in
+                if item.page != items.first?.page { Divider().padding(.leading, 55) }
+                Button {
+                    if item.page == .monitor {
+                        workspace.monitorTab = metrics.trends.alert != nil || metrics.health.active[.storage] != nil
+                            ? .storage : .health
+                    }
+                    if item.page == .overview { workspace.showingSuggestions = workspace.care?.cleanup.count ?? 0 > 0 }
+                    if let report = item.report { workspace.review(report) }
+                    else { workspace.showResults(item.page) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.page.icon).font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(Color.ocean).frame(width: 30, height: 32)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).font(.system(size: 13, weight: .semibold))
+                            Text(item.detail).font(.callout).foregroundStyle(.secondary)
+                        }.lineLimit(1)
+                        Spacer(minLength: 0)
+                        if let amount = item.amount {
+                            Text(bytes(amount)).monospacedDigit().fixedSize()
+                        }
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.ocean.opacity(hovering == item.page ? 0.075 : 0))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(item.detail)
+                .onHover { hovering = $0 ? item.page : nil }
+                .accessibilityElement(children: .combine)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 16)).panel()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
     }
 
     private struct Recommendation {
@@ -135,60 +153,88 @@ struct Overview: View {
         if let report = workspace.care, workspace.checks(for: report).contains(where: { $0.count > 0 && $0.category != .storage }) {
             add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")
         }
-        add(.space, "See what’s taking up space", "Explore a drive or folder and track what grew.")
-        add(.advanced, "Check developer caches and backups", "Inspect package caches, old installers and device storage.")
+        add(.space, "Explore storage", "See which files and folders grew.")
+        add(.advanced, "Review developer storage", "Inspect caches, backups and old installers.")
         add(.duplicates, "Find exact duplicates", "Compare matching files and choose which copies to keep.")
         return items
     }
 
     private var banner: some View {
         ZStack(alignment: .leading) {
-            Color(red: 0.78, green: 0.92, blue: 1)
-            if let image = Bundle.main.image(forResource: "Cove") {
-                GeometryReader { size in
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: size.size.width, height: size.size.height, alignment: .trailing)
-                        .accessibilityHidden(true)
-                }
+            LinearGradient(colors: [Color(red: 0.07, green: 0.17, blue: 0.24),
+                                    Color(red: 0.075, green: 0.215, blue: 0.26)],
+                           startPoint: .leading, endPoint: .trailing)
+            GeometryReader { proxy in
+                BeaconScene().frame(width: proxy.size.width * 0.57).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            LinearGradient(colors: [Color(red: 0.88, green: 0.96, blue: 1).opacity(0.9), .clear],
-                           startPoint: .leading, endPoint: .center)
             VStack(alignment: .leading, spacing: 0) {
-                Label("Mac storage", systemImage: "internaldrive.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                Label("Mac storage", systemImage: "internaldrive").font(.headline).foregroundStyle(.white.opacity(0.85))
                 if let disk = metrics.disk {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(bytes(disk.available)).font(.system(size: 40, weight: .bold, design: .rounded))
+                        Text(bytes(disk.available)).font(.system(size: 43, weight: .semibold)).monospacedDigit()
                         Text("free").font(.title2.weight(.medium))
-                    }.padding(.top, 4)
-                    GeometryReader { proxy in
-                        Capsule().fill(.white.opacity(0.78))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(Color.ocean)
-                                    .frame(width: proxy.size.width * (1 - Double(disk.available) / Double(disk.total)))
-                            }
-                    }.frame(width: 245, height: 8).padding(.vertical, 10)
+                    }
+                    .foregroundStyle(Color.lantern).lineLimit(1).minimumScaleFactor(0.75).padding(.top, 3)
                     Text("\(bytes(disk.total - disk.available)) used of \(bytes(disk.total))")
-                        .font(.system(size: 13, weight: .medium))
-                } else {
-                    Text("Storage unavailable").font(.title.bold()).padding(.top, 10)
-                }
-                Spacer(minLength: 10)
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.82)).padding(.top, 3)
+                } else { Text("Storage unavailable").font(.title.bold()).padding(.top, 10) }
+                Spacer(minLength: 15)
                 Button {
                     if let busy = workspace.busy { workspace.page = busy }
                     else if workspace.smart != nil { workspace.showingSummary = true }
                     else { workspace.startSmartScan() }
                 } label: {
                     Label(workspace.scanning ? "View scan" : workspace.smart == nil ? "Run Smart Scan" : "Review Smart Scan",
-                          systemImage: "sparkles")
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 20).frame(height: 39).background(Color.ocean, in: Capsule())
-                }.buttonStyle(.plain)
+                          systemImage: "viewfinder")
+                }.buttonStyle(BeaconButton(onNavy: true))
                     .help("Review files, app signatures, startup items, resource use and storage. Adjust optional checks in Scan Options.")
             }
-            .foregroundStyle(Color.ink)
-            .padding(.vertical, 17).padding(.leading, 26)
+            .foregroundStyle(.white).frame(maxWidth: 300, alignment: .leading)
+            .padding(.vertical, 23).padding(.leading, 28)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.lantern.opacity(0.15)))
+    }
+}
+
+private struct StoragePreview: View {
+    let trends: StorageTrends
+    let disk: Disk?
+
+    private var readings: [StorageTrend.Point] {
+        let start = Date.now.addingTimeInterval(-7 * 86_400)
+        var points = trends.history.points.filter { $0.date >= start }
+        if let current = trends.current, current.date > (points.last?.date ?? .distantPast) {
+            points.append(current)
+        }
+        return points
+    }
+
+    var body: some View {
+        let points = readings
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(trends.recording ? "Last 7 days" : "Current capacity").foregroundStyle(.secondary)
+                Spacer()
+                Image(systemName: "arrow.up.right").foregroundStyle(Color.ocean)
+            }
+            if trends.recording, let first = points.first, let last = points.last, last.date.timeIntervalSince(first.date) >= 3600 {
+                let delta = last.free - first.free
+                Text(delta == 0 ? "No change" : (delta < 0 ? "−" : "+") + bytes(abs(delta)))
+                    .font(.system(size: 24, weight: .semibold)).foregroundStyle(Color.ocean).monospacedDigit()
+                Trace(values: points.map { Double($0.free) }, dates: points.map(\.date), color: .ocean)
+                Text("Since \(first.date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let disk, disk.total > 0 {
+                let fraction = Double(disk.available) / Double(disk.total)
+                Text("\(fraction.formatted(.percent.precision(.fractionLength(1)))) free").font(.title2.weight(.semibold)).foregroundStyle(Color.ocean)
+                ProgressView(value: fraction).tint(.ocean).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Text(trends.recording ? "Hourly readings will appear here." : "History paused. View storage settings")
+                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else { Text("Storage unavailable") }
+        }
+        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .panel().contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 }

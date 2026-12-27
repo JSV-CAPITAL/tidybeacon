@@ -53,7 +53,7 @@ struct NetworkView: View {
                         LabeledContent("Received", value: bytes(current.received))
                         LabeledContent("Sent", value: bytes(current.sent))
                     }.monospacedDigit().padding(18).panel()
-                    Text("Samples the preferred Wi-Fi or Ethernet interface every two seconds, including local transfers. Totals skip gaps and reset on quit. Connection status comes from macOS. DiskCove sends no test traffic.")
+                    Text("Samples the preferred Wi-Fi or Ethernet interface every two seconds, including local transfers. Totals skip gaps and reset on quit. Connection status comes from macOS. TidyBeacon sends no test traffic.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(1)
             }

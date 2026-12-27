@@ -8,15 +8,14 @@ struct AdvancedCleanup: View {
     var body: some View {
         if revision == 0 {
             VStack(spacing: 18) {
-                Image(systemName: "shippingbox").font(.system(size: 40)).foregroundStyle(Color.ocean)
-                    .frame(width: 86, height: 86).background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+                ScanEmblem(symbol: "shippingbox")
                 Text("Review app, developer and device storage").font(.title.bold())
                 Text("Find older desktop app caches, package downloads, build caches and diagnostic reports. Backups, archives, shared stores and Xcode device data stay protected.")
                     .font(.system(size: 14)).foregroundStyle(.secondary)
                 Text("This local scan may ask for access to Downloads or backups. It queries Xcode for simulators and runtimes when available.")
                     .foregroundStyle(.secondary)
                 Button("Scan Advanced Storage") { revision += 1 }
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(workspace.locked)
+                    .buttonStyle(BeaconButton()).controlSize(.large).disabled(workspace.locked)
             }
             .lineSpacing(3).multilineTextAlignment(.center).frame(maxWidth: 460)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -53,7 +52,7 @@ private struct AdvancedReview: View {
                 Button(action: rescan) { Label("Rescan", systemImage: "arrow.clockwise") }
                     .disabled(workspace.locked)
             }
-            Label(managed ? "Manage these items in their original apps. DiskCove won’t move them."
+            Label(managed ? "Manage these items in their original apps. TidyBeacon won’t move them."
                           : "Review generated files and incomplete downloads unchanged for at least 30 days.",
                   systemImage: managed ? "lock" : "clock").foregroundStyle(.secondary)
             if report.skipped > 0 {

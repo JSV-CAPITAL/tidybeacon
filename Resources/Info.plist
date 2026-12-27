@@ -2,13 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>DiskCove</string>
+  <key>CFBundleExecutable</key><string>TidyBeacon</string>
   <key>CFBundleIdentifier</key><string>org.diskcove.app</string>
-  <key>CFBundleName</key><string>DiskCove</string>
-  <key>CFBundleDisplayName</key><string>DiskCove</string>
-  <key>CFBundleIconFile</key><string>DiskCove</string>
-  <key>CFBundleShortVersionString</key><string>0.19.0</string>
-  <key>CFBundleVersion</key><string>19</string>
+  <key>CFBundleName</key><string>TidyBeacon</string>
+  <key>CFBundleDisplayName</key><string>TidyBeacon</string>
+  <key>CFBundleIconFile</key><string>TidyBeacon</string>
+  <key>CFBundleShortVersionString</key><string>0.20.0</string>
+  <key>CFBundleVersion</key><string>20</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>

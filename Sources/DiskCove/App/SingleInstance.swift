@@ -11,7 +11,8 @@ enum SingleInstance {
         guard app.bundleIdentifier == identifier, app.processIdentifier != getpid(), !app.isTerminated,
               let url = app.bundleURL, url.pathExtension == "app", let bundle = Bundle(url: url),
               bundle.bundleIdentifier == identifier, let executable = app.executableURL,
-              executable.path == bundle.executableURL?.path, executable.lastPathComponent == Bundle.main.executableURL?.lastPathComponent,
+              executable.path == bundle.executableURL?.path,
+              ["TidyBeacon", "DiskCove"].contains(executable.lastPathComponent),
               let remote = bundle.infoDictionary?["CFBundleVersion"] as? String, let other = Int(remote),
               let local = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let own = Int(local)
         else { return nil }

@@ -114,7 +114,7 @@ private struct TrashResults: View {
                     Button("Review Deletion…") { preview = nil; review = plan }.foregroundStyle(.red)
                 }
             } else {
-                Text("Totals include all measured items. Only eligible individual files can be deleted. Put Back requires a verified DiskCove receipt. Use Finder for folders and other items.")
+                Text("Totals include all measured items. Only eligible individual files can be deleted. Put Back requires a verified TidyBeacon receipt. Use Finder for folders and other items.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }

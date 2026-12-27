@@ -143,7 +143,7 @@ struct ToolConfirmation: View {
                         disabled: (personal && !filesReviewed) || (plan.updates != nil && !appsReviewed))
             case .restore(let files):
                 Text(files.count == 1 ? "Put this file back?" : "Put \(files.count.formatted()) files back?").font(.title.bold())
-                Text("DiskCove checks each file and its original folder again. Existing items won’t be replaced. Restoring synced files can affect other devices.")
+                Text("TidyBeacon checks each file and its original folder again. Existing items won’t be replaced. Restoring synced files can affect other devices.")
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(files, id: \.id) { record in
@@ -159,7 +159,7 @@ struct ToolConfirmation: View {
             case .manageApps(let plan):
                 if plan.isLeftovers {
                     Text("Move related files to Trash?").font(.title.bold())
-                    Text("DiskCove will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings.")
+                    Text("TidyBeacon will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings.")
                 } else if plan.isReset {
                     Text("Reset selected app data?").font(.title.bold())
                     Text("The app stays installed. Only checked items move to Trash. Settings may be lost and macOS can recreate preferences. Quit the app first.")
@@ -170,7 +170,7 @@ struct ToolConfirmation: View {
                 trash(plan.items)
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
-                Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. DiskCove leaves mailboxes alone.")
+                Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")
                 trash(items)
             case .ai(let items):
                 Text("Move selected AI data to Trash?").font(.title.bold())
@@ -205,7 +205,7 @@ struct ToolConfirmation: View {
                 actions("Remove Downloads", destructive: false)
             case .upgrade(let queue):
                 Text(queue.items.count == 1 ? "Update this app?" : "Update \(queue.items.count) apps?").font(.title.bold())
-                Text("Save your work and quit these apps first. Homebrew replaces one app at a time. Running apps are skipped. DiskCove can stop between apps and can’t undo an update.")
+                Text("Save your work and quit these apps first. Homebrew replaces one app at a time. Running apps are skipped. TidyBeacon can stop between apps and can’t undo an update.")
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(queue.items) { update in
@@ -273,7 +273,7 @@ struct ToolConfirmation: View {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(title, role: destructive ? .destructive : nil, action: confirm)
-                .buttonStyle(.borderedProminent).tint(destructive ? .red : .ocean).disabled(disabled)
+                .buttonStyle(.borderedProminent).tint(destructive ? .red : .action).disabled(disabled)
         }.controlSize(.large)
     }
 }

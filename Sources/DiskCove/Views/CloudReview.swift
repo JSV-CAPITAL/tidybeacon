@@ -36,16 +36,14 @@ struct CloudReview: View {
             }
         } else {
             VStack(spacing: 16) {
-                Image(systemName: "icloud").font(.system(size: 40, weight: .medium))
-                    .foregroundStyle(Color.ocean).frame(width: 88, height: 88)
-                    .background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+                ScanEmblem(symbol: "icloud")
                 Text("See which cloud files use local storage").font(.title.bold())
-                Text("Compare iCloud Drive, Google Drive, Dropbox and OneDrive on this Mac. DiskCove reads file details without opening files or requesting downloads. macOS may ask for access.")
+                Text("Compare iCloud Drive, Google Drive, Dropbox and OneDrive on this Mac. TidyBeacon reads file details without opening files or requesting downloads. macOS may ask for access.")
                     .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
                 HStack {
                     Button("Scan Cloud Storage") { workspace.scanCloud() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(BeaconButton())
                     choose
                 }.controlSize(.large).padding(.top, 4).disabled(workspace.locked)
                 Label("Review iCloud downloads here. Manage other providers in Finder.", systemImage: "info.circle")

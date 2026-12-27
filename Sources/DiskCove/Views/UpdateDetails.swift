@@ -57,7 +57,7 @@ struct SystemUpdateCheck: View {
                     progress("Checking Apple software updates", -1)
                     return try SystemUpdateReport.check()
                 } receive: { workspace.systemUpdates = $0 }
-            }.disabled(workspace.locked).help("Ask Software Update for available updates. DiskCove won’t install anything.")
+            }.disabled(workspace.locked).help("Ask Software Update for available updates. TidyBeacon won’t install anything.")
             Button("Settings ↗") {
                 let settings = URL(string: "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")!
                 if !NSWorkspace.shared.open(settings) {

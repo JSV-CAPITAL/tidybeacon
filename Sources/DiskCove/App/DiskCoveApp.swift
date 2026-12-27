@@ -4,31 +4,33 @@ import UserNotifications
 
 @main
 @MainActor
-enum DiskCoveMain {
+enum TidyBeaconMain {
     static func main() {
         do {
             // Acquire ownership before SwiftUI constructs Workspace and reads saved activity.
             guard let lock = try SingleInstance.claim() else { return }
-            withExtendedLifetime(lock) { DiskCoveApp.main() }
+            withExtendedLifetime(lock) { TidyBeaconApp.main() }
         } catch {
             let alert = NSAlert(error: error)
-            alert.messageText = "DiskCove couldn’t establish a single session."
+            alert.messageText = "TidyBeacon couldn’t establish a single session."
             alert.runModal()
         }
     }
 }
 
-struct DiskCoveApp: App {
+struct TidyBeaconApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.openWindow) private var openWindow
     @State private var workspace = Workspace()
     @State private var metrics = Metrics()
+    @AppStorage("beaconAppearance") private var appearance = BeaconAppearance.night
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
 
     var body: some Scene {
-        WindowGroup("DiskCove", id: "main", for: String.self) { _ in
+        WindowGroup("TidyBeacon", id: "main", for: String.self) { _ in
             ContentView(workspace: workspace, metrics: metrics)
                 .environment(workspace)
+                .preferredColorScheme(appearance.scheme)
                 .frame(minWidth: 930, minHeight: 650)
                 .onAppear { [openWindow] in
                     delegate.workspace = workspace
@@ -37,7 +39,7 @@ struct DiskCoveApp: App {
                 }
         } defaultValue: { "dashboard" }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1060, height: 734)
+        .defaultSize(width: 1120, height: 768)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Storage") {
@@ -60,7 +62,7 @@ struct DiskCoveApp: App {
                 Button("Open Trash") { workspace.openTrash() }.disabled(workspace.reviewing)
             }
             CommandGroup(replacing: .help) {
-                Button("DiskCove Guide…") {
+                Button("TidyBeacon Guide…") {
                     openWindow(id: "main", value: "dashboard")
                     workspace.showingGuide = true
                     NSApp.activate()
@@ -78,8 +80,11 @@ struct DiskCoveApp: App {
             }
         }
 
+        Settings { BeaconSettings() }
+
         MenuBarExtra(isInserted: $showMenuMonitor) {
             MenuMonitor(workspace: workspace, metrics: metrics)
+                .preferredColorScheme(appearance.scheme)
         } label: {
             MenuReading(metrics: metrics, workspace: workspace)
         }

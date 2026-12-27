@@ -105,7 +105,7 @@ struct StorageTrendView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 folders
                 HStack(spacing: 18) {
-                    Text("Hourly free space and optional folder sizes stay on this Mac for up to 90 days. DiskCove saves no filenames here. Pausing keeps existing history.")
+                    Text("Hourly free space and optional folder sizes stay on this Mac for up to 90 days. TidyBeacon saves no filenames here. Pausing keeps existing history.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Clear History…") { confirming = true }
@@ -263,7 +263,7 @@ struct StorageTrendView: View {
                     }
                 }.fixedSize()
             }.disabled(!trends.recording)
-            Text("Selected folders are measured locally every six hours while DiskCove runs. macOS may ask for access. Deselect a folder to forget its readings.")
+            Text("Selected folders are measured locally every six hours while TidyBeacon runs. macOS may ask for access. Deselect a folder to forget its readings.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let largest = ranked.first(where: { !trends.unavailable.contains($0) }),
                let change = changes[largest], change > 0 {

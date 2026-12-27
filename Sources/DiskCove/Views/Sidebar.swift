@@ -2,53 +2,73 @@ import SwiftUI
 
 struct Sidebar: View {
     let workspace: Workspace
-    @State private var expanded: Group? = .storage
+    @State private var expanded: Group?
     @State private var query = ""
     @FocusState private var finding: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Group: String, CaseIterable {
-        case storage = "Storage"
-        case applications = "Applications"
-        case protection = "Protection"
-        case online = "Cloud, web & mail"
-        case development = "Development"
+        case home = "Smart Care", cleanup = "Cleanup", protection = "Protection", performance = "Performance"
+        case applications = "Applications", storage = "Storage", development = "Developer"
 
-        var pages: [Page] {
+        var primary: Page {
             switch self {
-            case .storage: [.cleanup, .advanced, .space, .downloads, .files, .duplicates, .similar, .trash]
-            case .applications: [.uninstaller, .leftovers, .updates, .startup]
-            case .protection: [.malware, .integrity, .privacy]
-            case .online: [.cloud, .browser, .mail]
-            case .development: [.developer, .ai]
+            case .home: .overview
+            case .cleanup: .cleanup
+            case .protection: .malware
+            case .performance: .monitor
+            case .applications: .uninstaller
+            case .storage: .space
+            case .development: .developer
             }
         }
+
+        var children: [Page] {
+            switch self {
+            case .home: [.assistant]
+            case .cleanup: [.advanced, .mail, .trash]
+            case .protection: [.integrity, .privacy, .browser]
+            case .performance: [.startup]
+            case .applications: [.updates, .leftovers]
+            case .storage: [.downloads, .files, .duplicates, .similar, .cloud]
+            case .development: [.ai]
+            }
+        }
+
+        var pages: [Page] { [primary] + children }
     }
 
     private static let destinations: [Page] = {
-        let pages: [Page] = [.overview, .assistant, .monitor] + Group.allCases.flatMap(\.pages) + [.activity, .ignored]
+        let pages = Group.allCases.flatMap(\.pages) + [.activity, .ignored]
         assert(pages.count == Page.allCases.count && Set(pages) == Set(Page.allCases))
         return pages
     }()
 
     private var searching: Bool { query.contains { !$0.isWhitespace } }
-
     private var matches: [Page] {
         let words = query.split(whereSeparator: \.isWhitespace)
-        return Self.destinations.filter { page in
-            let terms = "\(page.rawValue) \(page.searchTerms)"
-            return words.allSatisfy { terms.localizedStandardContains(String($0)) }
+        let matches = Self.destinations.filter { page in
+            let group = Group.allCases.first { $0.primary == page }
+            let terms = "\(group?.rawValue ?? "") \(page.rawValue) \(page.searchTerms)"
+            return words.allSatisfy { terms.localizedStandardContains($0) }
         }
+        // Favor the tool name and its first search term over incidental matches.
+        let term = words.joined(separator: " ")
+        func rank(_ page: Page) -> Int {
+            if page.rawValue.localizedStandardContains(term) { return 0 }
+            return page.searchTerms.hasPrefix(term.lowercased()) ? 1 : 2
+        }
+        return matches.sorted { rank($0) < rank($1) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
                     .accessibilityHidden(true)
-                Text("DiskCove").font(.system(size: 20, weight: .bold, design: .rounded))
-            }.padding(.leading, 5).padding(.top, 16).padding(.bottom, 9)
-            search.padding(.bottom, 8)
+                Text("TidyBeacon").font(.system(size: 19, weight: .semibold))
+            }.padding(.leading, 2).padding(.top, 13)
+            search.padding(.bottom, 5)
             if let busy = workspace.busy, workspace.page != busy {
                 Button { select(busy) } label: {
                     HStack(spacing: 9) {
@@ -60,47 +80,51 @@ struct Sidebar: View {
                         .background(Color.ocean.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).help(workspace.phase)
             }
-            if !searching {
-                row(.overview)
-                row(.assistant)
-                row(.monitor)
-                Divider().padding(.vertical, 6)
+            ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 1) {
-                        ForEach(Group.allCases, id: \.self) { group in
-                            section(group)
-                            if expanded == group { ForEach(group.pages) { row($0) } }
+                    VStack(alignment: .leading, spacing: 4) {
+                        if searching {
+                            if matches.isEmpty {
+                                Text("No matching tools").font(.headline)
+                                Text("Try “cache” or “photos”.").foregroundStyle(.secondary)
+                                Button("All tools") { resetSearch() }.buttonStyle(.link)
+                            } else {
+                                ForEach(matches) { page in row(page) }
+                            }
+                        } else {
+                            ForEach(Group.allCases, id: \.self) { group in
+                                section(group)
+                                if expanded == group {
+                                    ForEach(group.rawValue == group.primary.rawValue ? group.children : group.pages) { page in
+                                        row(page, nested: true)
+                                    }
+                                }
+                            }
                         }
-                    }
-                }.scrollBounceBehavior(.basedOnSize)
-                Divider().padding(.vertical, 5)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: workspace.page) { _, page in
+                    reveal(page)
+                    proxy.scrollTo(page)
+                }
+            }
+            Divider()
+            VStack(spacing: 1) {
                 row(.activity)
                 row(.ignored)
-            } else {
-                let results = matches
-                ScrollView {
-                    VStack(spacing: 1) {
-                        if results.isEmpty {
-                            Text("No matching tools").font(.headline)
-                            Text("Try “cache” or “photos”.").foregroundStyle(.secondary).font(.callout)
-                            Button("Show all tools") { resetSearch() }.buttonStyle(.link).padding(.top, 8)
-                        } else {
-                            ForEach(results) { row($0) }
-                        }
-                    }.padding(.top, results.isEmpty ? 26 : 0).frame(maxWidth: .infinity)
-                }.scrollBounceBehavior(.basedOnSize)
-            }
-            Button { workspace.openTrash() } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "trash").frame(width: 20)
-                    Text("Open Trash")
+                HStack {
+                    Button { workspace.openTrash() } label: {
+                        Label("Open Trash", systemImage: "trash")
+                    }.buttonStyle(.plain)
                     Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption)
-                }.padding(.horizontal, 10).frame(height: 30).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    SettingsLink { Image(systemName: "gearshape").frame(width: 28, height: 28) }
+                        .buttonStyle(.plain).accessibilityLabel("Settings").help("Appearance and menu bar")
+                }.foregroundStyle(.secondary).padding(.leading, 12).padding(.trailing, 4)
+            }
         }
-        .padding(.horizontal, 12).padding(.bottom, 12)
-        .onChange(of: workspace.page, initial: true) { _, page in reveal(page) }
+        .padding(.horizontal, 13).padding(.bottom, 12)
+        .onAppear { reveal(workspace.page) }
     }
 
     private var search: some View {
@@ -130,13 +154,16 @@ struct Sidebar: View {
 
     private func reveal(_ page: Page) {
         resetSearch()
-        if let group = Group.allCases.first(where: { $0.pages.contains(page) }) { expanded = group }
+        expanded = Group.allCases.first { $0.pages.contains(page) }
     }
 
     private func select(_ page: Page) {
         if page == .overview { workspace.showingSummary = false }
         if searching {
-            if page == .developer { workspace.showingDocker = query.localizedStandardContains("docker") }
+            if page == .developer {
+                workspace.showingDocker = query.localizedStandardContains("docker")
+                workspace.showingEnvironments = ["vm", "colima", "lima", "worktree", "environment"].contains(where: query.localizedStandardContains)
+            }
             if page == .monitor {
                 if ["storage", "trend", "growth", "history"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .storage }
                 else if query.localizedStandardContains("network") { workspace.monitorTab = .network }
@@ -150,34 +177,52 @@ struct Sidebar: View {
 
     private func section(_ group: Group) -> some View {
         let open = expanded == group
-        return Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { expanded = open ? nil : group }
-        } label: {
-            HStack {
-                Text(group.rawValue).font(.callout.weight(.semibold))
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption.bold()).rotationEffect(.degrees(open ? 90 : 0))
+        let active = group.pages.contains(workspace.page)
+        return HStack(spacing: 0) {
+            Button {
+                select(group.primary)
+                expanded = group
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: group.primary.icon).font(.system(size: 15, weight: .medium))
+                        .frame(width: 19).accessibilityHidden(true)
+                    Text(group.rawValue).font(.system(size: 13, weight: active ? .semibold : .medium))
+                    Spacer(minLength: 0)
+                }.padding(.leading, 11).frame(height: 37).contentShape(Rectangle())
             }
-            .padding(.horizontal, 11).frame(height: 29).contentShape(Rectangle())
-            .foregroundStyle(!open && group.pages.contains(workspace.page) ? Color.ocean : .secondary)
-        }.buttonStyle(.plain).accessibilityLabel(group.rawValue).accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .help("Open \(group.primary.rawValue)")
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { expanded = open ? nil : group }
+            } label: {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(open ? 90 : 0)).opacity(0.75)
+                    .frame(width: 31, height: 37).contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(group.rawValue) tools").accessibilityValue(open ? "Expanded" : "Collapsed")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.ocean : .primary)
+        .background(active ? Color.ocean.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private func row(_ page: Page) -> some View {
+    private func row(_ page: Page, nested: Bool = false) -> some View {
         let active = workspace.page == page
         return Button { select(page) } label: {
             HStack(spacing: 9) {
-                Image(systemName: page.icon).font(.system(size: 14, weight: .medium))
-                    .frame(width: 20).foregroundStyle(active ? .white : .secondary)
-                    .accessibilityHidden(true)
-                Text(page.rawValue).font(.system(size: 13, weight: active ? .semibold : .medium))
+                if nested {
+                    Circle().fill(active ? Color.ocean : .secondary.opacity(0.42))
+                        .frame(width: 5, height: 5).padding(.leading, 9)
+                } else {
+                    Image(systemName: page.icon).frame(width: 20).accessibilityHidden(true)
+                }
+                Text(page.rawValue).font(.system(size: nested ? 12 : 13, weight: active ? .semibold : .regular))
                 Spacer(minLength: 0)
-                if workspace.busy == page && active { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                if workspace.busy == page { ProgressView().controlSize(.small).accessibilityHidden(true) }
             }
-            .padding(.horizontal, 10).frame(height: 28)
-            .foregroundStyle(active ? Color.white : .primary)
-            .background(active ? Color.ocean : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 10).frame(height: nested ? 27 : 32)
+            .foregroundStyle(active ? Color.ocean : nested ? .secondary : .primary)
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(page)
     }
 }

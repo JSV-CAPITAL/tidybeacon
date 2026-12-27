@@ -236,7 +236,7 @@ private struct Breakdown: View {
     @State private var entries: [SpaceEntry]?
     @State private var preview: URL?
     @State private var map = SpaceMap([])
-    private let colors: [Color] = [.ocean, .teal, .purple, .orange, .pink, .indigo]
+    private let colors: [Color] = [.ocean, .tide, .teal, .indigo, .cyan, .orange]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

@@ -137,7 +137,7 @@ final class Workspace {
                 lastRun = nil
                 trashRevision += 1
             }
-            catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen DiskCove if the history changed." }
+            catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen TidyBeacon if the history changed." }
             moving = false
             startedAt = nil
         }

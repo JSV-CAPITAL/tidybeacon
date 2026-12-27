@@ -149,7 +149,7 @@ public struct ActivityHistory: Sendable {
         if let batch { next.lastBatch = batch.header.id }
         if next.readable, next.save(), let batch {
             do { try batch.remove() }
-            catch { next.warning = "The cleanup log could not be closed. Reopen DiskCove before starting another batch." }
+            catch { next.warning = "The cleanup log could not be closed. Reopen TidyBeacon before starting another batch." }
         }
         return next
     }

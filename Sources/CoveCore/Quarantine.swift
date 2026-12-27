@@ -28,11 +28,11 @@ public struct Quarantine: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Quarantine storage is unavailable. Check access to DiskCove’s Application Support folder."
+            case .unavailable: "Quarantine storage is unavailable. Check access to TidyBeacon’s Application Support folder."
             case .changed: "The file or its location changed, is busy or is protected. Review the file again."
             case .occupied: "The original name is in use. Nothing was replaced."
-            case .checkVault: "The move may have completed. Review DiskCove’s Quarantine folder before retrying."
-            case .checkDownloads: "Check Downloads. DiskCove couldn’t confirm the restored file and update its receipt."
+            case .checkVault: "The move may have completed. Review TidyBeacon’s Quarantine folder before retrying."
+            case .checkDownloads: "Check Downloads. TidyBeacon couldn’t confirm the restored file and update its receipt."
             }
         }
     }

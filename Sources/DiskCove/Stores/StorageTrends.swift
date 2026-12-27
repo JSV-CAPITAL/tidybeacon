@@ -153,7 +153,7 @@ final class StorageTrends {
                 defaults.removeObject(forKey: "storageFolders")
                 warning = nil
             } catch {
-                warning = "Couldn’t clear storage history. Recording is paused. Check access or reopen DiskCove and try again."
+                warning = "Couldn’t clear storage history. Recording is paused. Check access or reopen TidyBeacon and try again."
             }
         }
     }

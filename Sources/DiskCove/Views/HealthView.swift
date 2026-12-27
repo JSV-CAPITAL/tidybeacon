@@ -93,7 +93,7 @@ struct HealthView: View {
                 } else if health.notifications && health.paused {
                     Text("Notifications paused until \(health.pausedUntil.formatted(date: .omitted, time: .shortened)).")
                 }
-                Text("Checks run locally while DiskCove is open, even with its window closed. Each issue sends at most one notification per hour and must clear before another can be sent.")
+                Text("Checks run locally while TidyBeacon is open, even with its window closed. Each issue sends at most one notification per hour and must clear before another can be sent.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(1)
         }

@@ -1,14 +1,31 @@
 import SwiftUI
 import CoveCore
 
+struct ScanEmblem: View {
+    let symbol: String
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<3) { layer in
+                RoundedRectangle(cornerRadius: 21)
+                    .fill(layer == 2 ? Color.surface : Color.ocean.opacity(0.09))
+                    .stroke(Color.ocean.opacity(0.22 + 0.16 * Double(layer)), lineWidth: 1)
+                    .frame(width: 76, height: 76)
+                    .rotationEffect(.degrees(Double(layer - 2) * 8))
+                    .offset(x: CGFloat(layer - 2) * 6, y: CGFloat(2 - layer) * 5)
+            }
+            Image(systemName: symbol).font(.system(size: 33, weight: .medium)).foregroundStyle(Color.ocean)
+        }
+        .offset(x: 6, y: -5).frame(width: 110, height: 108).accessibilityHidden(true)
+    }
+}
+
 struct StartPanel: View {
     let workspace: Workspace
     private var page: Page { workspace.page }
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: page.icon).font(.system(size: 40, weight: .medium))
-                .foregroundStyle(page.color).frame(width: 88, height: 88)
-                .background(page.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+            ScanEmblem(symbol: page.icon)
             Text(title).font(.title.bold())
             Text(details).font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                 .foregroundStyle(.secondary).frame(maxWidth: 430)
@@ -16,7 +33,7 @@ struct StartPanel: View {
                 if page == .files && !workspace.scanning {
                     Button("Scan Downloads") {
                         workspace.start(.files(FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)))
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(.bordered)
                 }
                 Button {
                     if let busy = workspace.busy { workspace.page = busy }
@@ -26,7 +43,7 @@ struct StartPanel: View {
                 } label: {
                     Text(workspace.scanning ? "View current scan" : action)
                         .padding(.horizontal, 12)
-                }.buttonStyle(.borderedProminent).tint(page == .files ? .gray : .ocean)
+                }.buttonStyle(BeaconButton())
             }.controlSize(.large).padding(.top, 4)
             Label("Scans run locally on this Mac", systemImage: "lock")
                 .foregroundStyle(.secondary).font(.callout)
@@ -57,7 +74,7 @@ struct StartPanel: View {
         case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
         case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Privacy."
         case .space: "Choose a folder inside your home directory. Explore the storage map or save a baseline in What Grew? to compare later. Your files stay in place."
-        default: "Choose a folder inside your home directory. DiskCove compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
+        default: "Choose a folder inside your home directory. TidyBeacon compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."
         }
     }
 }
@@ -65,7 +82,6 @@ struct StartPanel: View {
 struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var rotating = false
 
     private var activeStep: CareCategory? {
         guard workspace.busy == .overview else { return nil }
@@ -79,22 +95,10 @@ struct ProgressPanel: View {
 
     var body: some View {
         VStack(spacing: 21) {
-            ZStack {
-                Circle().fill(Color.ocean.opacity(0.08))
-                Circle().stroke(Color.ocean.opacity(0.14), lineWidth: 5)
-                if !reduceMotion && workspace.moveTotal == nil {
-                    Circle().trim(from: 0, to: 0.35)
-                        .stroke(AngularGradient(colors: [.teal, .ocean], center: .center,
-                                                startAngle: .zero, endAngle: .degrees(126)),
-                                style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(rotating ? 360 : 0))
-                        .animation(.linear(duration: 1.7).repeatForever(autoreverses: false), value: rotating)
-                        .onAppear { rotating = true }
-                        .onDisappear { rotating = false }
-                }
-                Image(systemName: activeStep?.symbol ?? workspace.busy?.icon ?? "gearshape")
-                    .font(.system(size: 38, weight: .medium)).foregroundStyle(Color.ocean)
-            }.frame(width: 104, height: 104).accessibilityHidden(true)
+            BeaconScene(scanning: !reduceMotion && workspace.moveTotal == nil)
+                .frame(width: 288, height: 158)
+                .background(Color.ink, in: RoundedRectangle(cornerRadius: 20))
+                .clipShape(RoundedRectangle(cornerRadius: 20))
             VStack(spacing: 9) {
                 Text(workspace.phase).font(.title.bold()).multilineTextAlignment(.center)
                     .lineLimit(3).truncationMode(.middle)
@@ -134,14 +138,14 @@ struct ProgressPanel: View {
                 if workspace.operationStop != nil {
                     Text(workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
                          : workspace.runningTasks ? "Stopping lets the current task finish. Completed changes stay in effect."
-                         : workspace.updatingApps ? "An update in progress will finish. DiskCove won’t start another app."
+                         : workspace.updatingApps ? "An update in progress will finish. TidyBeacon won’t start another app."
                          : "Stopping lets the current item finish. Completed changes stay in effect.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button(workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
                             workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }
                         .keyboardShortcut(.cancelAction).controlSize(.large)
                 } else {
-                    Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
+                    Text("Keep TidyBeacon open until this finishes.").foregroundStyle(.secondary)
                 }
             } else {
                 Text("You can switch views while this scan runs. Scanning leaves files in place.")
@@ -160,7 +164,7 @@ struct ReportLine: View {
         HStack(spacing: 10) {
             Text(report.roots.count > 1 ? "\(report.roots.count) folders" : report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
                 .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
-            Text("·  \(report.examined.formatted()) entries checked").foregroundStyle(.secondary)
+            Text("·  \(report.examined.formatted()) \(report.examined == 1 ? "entry" : "entries") checked").foregroundStyle(.secondary)
             if report.ignored > 0 {
                 Label("\(report.ignored.formatted()) ignored", systemImage: "eye.slash")
                     .foregroundStyle(.secondary).help("Files and folders excluded by your Ignore List")

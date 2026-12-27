@@ -28,7 +28,7 @@ struct StartupReview: View {
                 }
                 if report.items.isEmpty {
                     ContentUnavailableView("No readable startup items", systemImage: "power",
-                        description: Text("DiskCove checks LaunchAgents in your Library and shared launch agents and daemons in /Library."))
+                        description: Text("TidyBeacon checks LaunchAgents in your Library and shared launch agents and daemons in /Library."))
                 } else {
                     let editable = report.items.filter { $0.blocked == nil }
                     let visible = (editableOnly ? editable : report.items).filter { item in

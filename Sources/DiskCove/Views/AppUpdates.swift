@@ -57,7 +57,7 @@ struct AppUpdates: View {
                             Spacer()
                             Button("Done") { showSources = false }.keyboardShortcut(.defaultAction)
                         }
-                        Text("DiskCove compares versions with the public Homebrew catalog. Choose additional sources for your next manual check.")
+                        Text("TidyBeacon compares versions with the public Homebrew catalog. Choose additional sources for your next manual check.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Divider()
                         ManualUpdateSources(workspace: workspace)
@@ -80,7 +80,7 @@ struct AppUpdates: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         detail("arrow.down.circle", "Compare locally by default",
-                               "DiskCove downloads the public Homebrew catalog and matches versions on this Mac. It sends no app identifiers for this comparison.")
+                               "TidyBeacon downloads the public Homebrew catalog and matches versions on this Mac. It sends no app identifiers for this comparison.")
                         detail("macwindow", "Expand your coverage",
                                "Open Sources to check purchases with Apple and supported releases with publishers, including selected Sparkle feeds. Review available updates and release notes before opening the official update channel.")
                         if workspace.brew.available {
@@ -272,7 +272,7 @@ struct VersionSchedule: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text("Scheduled checks use only the public catalog while DiskCove is open. They never install updates.")
+            Text("Scheduled checks use only the public catalog while TidyBeacon is open. They never install updates.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let problem = settings.versionProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

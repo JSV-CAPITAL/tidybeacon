@@ -9,7 +9,7 @@ struct LoginControl: View {
     @State private var issue: String?
 
     var body: some View {
-        Toggle("Open DiskCove at login", isOn: Binding(get: {
+        Toggle("Open TidyBeacon at login", isOn: Binding(get: {
             status == .enabled || status == .requiresApproval
         }, set: { enabled in
             guard !changing else { return }
@@ -20,7 +20,7 @@ struct LoginControl: View {
                     if enabled { try SMAppService.mainApp.register() }
                     else { try await SMAppService.mainApp.unregister() }
                 } catch {
-                    issue = "Couldn’t change Login Items. Keep DiskCove in Applications and try again. \(error.localizedDescription)"
+                    issue = "Couldn’t change Login Items. Keep TidyBeacon in Applications and try again. \(error.localizedDescription)"
                 }
                 status = SMAppService.mainApp.status
                 changing = false

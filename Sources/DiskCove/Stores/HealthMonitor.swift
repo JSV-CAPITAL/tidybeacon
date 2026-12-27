@@ -157,7 +157,7 @@ final class HealthMonitor {
 
     private func denied() {
         notifications = false
-        problem = "Allow DiskCove in System Settings → Notifications, then enable alerts here."
+        problem = "Allow TidyBeacon in System Settings → Notifications, then enable alerts here."
     }
 
     private func post(_ pending: [HealthSignal]) async {
@@ -169,7 +169,7 @@ final class HealthMonitor {
         content.title = issues.map(\.rawValue).joined(separator: " · ")
         let storage = issues == [.storage]
         content.body = storage ? "Review your free space target and cleanup options in Storage." :
-            "Open System Monitor → Health in DiskCove for details and suggestions."
+            "Open System Monitor → Health in TidyBeacon for details and suggestions."
         let request = UNNotificationRequest(identifier: storage ? "diskcove.storage" : "diskcove.health",
                                             content: content, trigger: nil)
         do {

@@ -84,7 +84,7 @@ public struct StorageComparison: Sendable {
         case storage, stale, tooLarge
         var errorDescription: String? {
             switch self {
-            case .storage: "Couldn’t access the baseline in DiskCove’s Application Support folder."
+            case .storage: "Couldn’t access the baseline in TidyBeacon’s Application Support folder."
             case .stale: "The folder or baseline changed. Rescan before trying again."
             case .tooLarge: "There are too many items to save. Scan a smaller folder."
             }

@@ -11,16 +11,6 @@ extension CareCategory {
         case .storage: "internaldrive"
         }
     }
-
-    var tint: Color {
-        switch self {
-        case .cleanup: .ocean
-        case .protection: .teal
-        case .performance: .orange
-        case .applications: .purple
-        case .storage: .indigo
-        }
-    }
 }
 
 extension CareTool {
@@ -113,7 +103,7 @@ struct CareSummary: View {
         let files = report.cleanup.count
         return HStack(spacing: 15) {
             Image(systemName: report.isPartial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 32)).foregroundStyle(report.isPartial ? Color.orange : .teal)
+                .font(.system(size: 32)).foregroundStyle(report.isPartial ? Color.orange : .ocean)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(files == 0 ? "No cleanup items" : "\(bytes(report.cleanup.bytes)) to review")
@@ -124,7 +114,7 @@ struct CareSummary: View {
             Spacer()
             Button(selected > 0 ? "Continue (\(selected))" : "Review Tasks") {
                 workspace.showingSuggestions = true
-            }.buttonStyle(.borderedProminent).controlSize(.large)
+            }.buttonStyle(BeaconButton())
         }.padding(18).panel()
     }
 
@@ -137,7 +127,7 @@ struct CareSummary: View {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { workspace.careCategory = category }
         } label: {
             VStack(spacing: 6) {
-                Image(systemName: category.symbol).font(.title2).foregroundStyle(category.tint)
+                Image(systemName: category.symbol).font(.title2).foregroundStyle(current ? Color.ocean : .secondary)
                     .accessibilityHidden(true)
                 Text(category.rawValue).font(.headline).lineLimit(1)
                 HStack(spacing: 4) {
@@ -145,10 +135,13 @@ struct CareSummary: View {
                     Text(count == 0 ? (partial ? "Incomplete" : "No findings") : "\(count) \(count == 1 ? "check" : "checks") to review")
                 }.font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity).frame(height: 88)
-            .background(category.tint.opacity(current ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity).frame(height: 80)
+            .overlay(alignment: .topTrailing) {
+                if current { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(Color.ocean).padding(8).accessibilityHidden(true) }
+            }
+            .background(Color.ocean.opacity(current ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 12))
             .panel(12)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? category.tint : .clear, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? Color.ocean : .clear, lineWidth: 1.5))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
     }

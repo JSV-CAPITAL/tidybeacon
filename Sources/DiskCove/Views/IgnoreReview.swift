@@ -14,7 +14,7 @@ struct IgnoreReview: View {
                     Label("Add Files or Folders…", systemImage: "plus")
                 }.buttonStyle(.borderedProminent).disabled(workspace.locked)
             }
-            Text("DiskCove skips these paths during file cleanup. Protecting a file also prevents its enclosing folder from being moved as a whole. Rules stay on this Mac and follow paths, so add a new rule if you rename or move something.")
+            Text("TidyBeacon skips these paths during file cleanup. Protecting a file also prevents its enclosing folder from being moved as a whole. Rules stay on this Mac and follow paths, so add a new rule if you rename or move something.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if paths.isEmpty {
                 ContentUnavailableView("Nothing on the Ignore List", systemImage: "eye.slash",

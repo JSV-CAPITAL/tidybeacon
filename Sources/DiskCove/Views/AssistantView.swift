@@ -174,7 +174,7 @@ struct AssistantView: View {
                         .disabled(workspace.locked || maintenance.checkingVersions)
                 }
             }
-            Text("Local checks run while DiskCove is open. Background scans skip Mail and online updates. They never remove files or quit apps.")
+            Text("Local checks run while TidyBeacon is open. Background scans skip Mail and online updates. They never remove files or quit apps.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack(alignment: .top, spacing: 18) {
@@ -188,7 +188,7 @@ struct AssistantView: View {
             VersionSchedule(workspace: workspace)
             Divider()
             HStack {
-                Text(metrics.health.notifications ? "Notifications enabled" : "Reminders appear in DiskCove.")
+                Text(metrics.health.notifications ? "Notifications enabled" : "Reminders appear in TidyBeacon.")
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Notification Settings") { workspace.monitorTab = .health; workspace.page = .monitor }

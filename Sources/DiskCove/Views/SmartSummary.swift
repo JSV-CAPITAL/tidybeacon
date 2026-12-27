@@ -129,7 +129,7 @@ struct SmartSummary: View {
                 Spacer()
                 Button("Clear") { workspace.clearTaskSelection() }.disabled(count == 0 || workspace.locked)
                 Button("Run Selected…") { workspace.reviewTasks() }
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(count == 0 || workspace.locked)
+                    .buttonStyle(BeaconButton()).disabled(count == 0 || workspace.locked)
             }
         }
         .quickLookPreview($preview)
@@ -137,7 +137,7 @@ struct SmartSummary: View {
 
     private var summary: some View {
         let partial = report.isPartial || !otherSkipped.isEmpty
-        let tint: Color = partial ? .orange : .teal
+        let tint: Color = partial ? .orange : .ocean
         let count = cleanup.count
         return HStack(spacing: 14) {
             Image(systemName: partial ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")

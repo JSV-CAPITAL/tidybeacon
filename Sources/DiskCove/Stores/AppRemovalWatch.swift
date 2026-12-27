@@ -87,6 +87,6 @@ struct WatchToggle: View {
     var body: some View {
         Toggle("Watch for apps moved to Trash", isOn: $watch.enabled)
             .toggleStyle(.switch).controlSize(.small)
-            .help("While DiskCove runs, compare installed apps with your Trash. Requires Trash access. No automatic removal.")
+            .help("While TidyBeacon runs, compare installed apps with your Trash. Requires Trash access. No automatic removal.")
     }
 }

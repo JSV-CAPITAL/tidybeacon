@@ -27,39 +27,70 @@ extension MacSample {
     }
 }
 
+struct Trace: View {
+    let values: [Double]
+    var dates: [Date] = []
+    let color: Color
+    var fraction = false
+
+    var body: some View {
+        Canvas { context, size in
+            guard let low = values.min(), let high = values.max(), values.count > 1, size.height > 6 else { return }
+            let span = max(1, high - low)
+            let start = dates.first ?? .distantPast
+            let duration = dates.last?.timeIntervalSince(start) ?? 0
+            let points = values.indices.map { index in
+                let x = dates.count == values.count && duration > 0
+                    ? dates[index].timeIntervalSince(start) / duration
+                    : Double(index) / Double(values.count - 1)
+                let y = fraction ? min(1, max(0, values[index])) : high == low ? 0.5 : (values[index] - low) / span
+                return CGPoint(x: 3 + max(0, size.width - 6) * x, y: 3 + (1 - y) * (size.height - 6))
+            }
+            var path = Path()
+            path.addLines(points)
+            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            if let last = points.last, let first = points.first {
+                context.fill(Path(ellipseIn: CGRect(x: last.x-2.6, y: last.y-2.6, width: 5.2, height: 5.2)), with: .color(color))
+                path.addLine(to: CGPoint(x: last.x, y: size.height))
+                path.addLine(to: CGPoint(x: first.x, y: size.height))
+                path.closeSubpath()
+                context.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(0.20), color.opacity(0.015)]),
+                                                        startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            }
+        }.accessibilityHidden(true)
+    }
+}
+
 struct Snapshot: View {
     let metrics: Metrics
     var body: some View {
         HStack(spacing: 0) {
             let s = metrics.latest
-            metric("CPU load", "cpu", s?.cpuText ?? "—", .ocean, s?.cpu)
+            metric("CPU load", "cpu", s?.cpuText ?? "—", .ocean, \.cpu)
             Divider().padding(.vertical, 19)
-            metric("Memory", "memorychip", s?.memoryText ?? "—", .purple, s?.memory)
+            metric("Memory", "memorychip", s?.memoryText ?? "—", .tide, \.memory)
             Divider().padding(.vertical, 19)
-            metric("Thermal state", "thermometer.medium", s?.state ?? "—", .teal, nil)
+            metric("Thermal state", "thermometer.medium", s?.state ?? "—", .ocean, nil)
         }
     }
 
-    private func metric(_ name: String, _ icon: String, _ value: String, _ color: Color, _ load: Double?) -> some View {
+    private func metric(_ name: String, _ icon: String, _ value: String, _ color: Color,
+                        _ key: KeyPath<MacSample, Double?>?) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 6) {
-                Label(name, systemImage: icon).foregroundStyle(.secondary)
-                Text(value).font(.system(size: 22, weight: .semibold, design: .rounded))
-            }
-            Spacer()
-            if let load {
-                ZStack {
-                    Circle().stroke(color.opacity(0.14), lineWidth: 6)
-                    Circle().trim(from: 0, to: min(1, load))
-                        .stroke(color, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }.frame(width: 39, height: 39).accessibilityHidden(true)
-            } else if name == "Thermal state" {
-                Image(systemName: "waveform.path.ecg").font(.system(size: 30))
+                Label(name, systemImage: icon).foregroundStyle(.secondary).lineLimit(1)
+                Text(value).font(.system(size: 21, weight: .semibold)).monospacedDigit().lineLimit(1)
+            }.layoutPriority(1)
+            Spacer(minLength: 0)
+            if let key {
+                Trace(values: metrics.samples.suffix(30).compactMap { $0[keyPath: key] }, color: color, fraction: true)
+                    .frame(maxWidth: 82, maxHeight: 38)
+            } else if value != "—" {
+                Image(systemName: "waveform.path.ecg").font(.system(size: 25))
                     .foregroundStyle(value == "Normal" ? color : .orange).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 20).frame(maxWidth: .infinity)
+        .padding(.horizontal, 18).frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 }
@@ -107,7 +138,7 @@ struct Monitor: View {
                     }
                     HStack(spacing: 12) {
                         graph("CPU load", s.cpuText, .ocean, \.cpu)
-                        graph("Memory in use", s.memoryText, .purple, \.memory)
+                        graph("Memory in use", s.memoryText, .tide, \.memory)
                         graph("Swap in GiB", s.swapText, .teal, \.swapGiB, percent: false)
                     }
                     Text("Recorded every two seconds while awake. Swap is disk space used for memory. A high reading alone can persist after pressure subsides.")

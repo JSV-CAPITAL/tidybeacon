@@ -10,8 +10,8 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             Sidebar(workspace: workspace)
-                .frame(width: 210)
-                .background(.regularMaterial)
+                .frame(width: 218)
+                .background(Color.navigation)
                 .disabled(workspace.moving)
             Divider()
             VStack(spacing: 0) {
@@ -63,9 +63,9 @@ struct ContentView: View {
             .padding(.horizontal, 30)
             .padding(.bottom, 26)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            .background(Color.canvas)
         }
-        .tint(.ocean)
+        .tint(.action)
         .onAppear {
             metrics.start()
             workspace.removals.start(workspace: workspace)
@@ -99,7 +99,7 @@ struct ContentView: View {
         } message: { report in
             Text("You already selected files in \(report.scope.page.rawValue). Opening these Smart Scan results clears that selection. Your files stay in place.")
         }
-        .alert("DiskCove", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
+        .alert("TidyBeacon", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
             Button("OK") { workspace.error = nil }
         } message: { Text(workspace.error ?? "") }
     }
@@ -130,12 +130,12 @@ struct ContentView: View {
     private var header: some View {
         HStack {
             let summary = workspace.page == .overview && (workspace.showingSummary || workspace.busy == .overview)
-            Text(summary ? "Smart Scan" : workspace.page.rawValue).font(.system(size: 26, weight: .bold))
+            Text(summary ? "Smart Scan" : workspace.page.rawValue).font(.system(size: 26, weight: .semibold))
             Spacer()
             if let notice = workspace.scanNotice {
                 scanNotice(notice)
             } else if workspace.page == .overview && summary && !workspace.locked {
-                Button("Back to Overview") { workspace.showingSummary = false }
+                Button("Back to Smart Care") { workspace.showingSummary = false }
                 ScanOptions(workspace: workspace)
                 Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             } else if workspace.page == .overview && !summary {
@@ -143,10 +143,10 @@ struct ContentView: View {
                 Text("Updated \(metrics.updated.formatted(date: .omitted, time: .shortened))")
                     .foregroundStyle(.secondary).font(.callout)
                 Button { metrics.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }
-                    .buttonStyle(.borderless).accessibilityLabel("Refresh storage").help("Refresh storage")
+                    .buttonStyle(.borderless).tint(.ocean).accessibilityLabel("Refresh storage").help("Refresh storage")
                 Button { workspace.showingGuide = true } label: { Image(systemName: "questionmark.circle").frame(width: 22, height: 22) }
-                    .buttonStyle(.borderless).disabled(workspace.locked)
-                    .accessibilityLabel("DiskCove Guide").help("Open DiskCove Guide")
+                    .buttonStyle(.borderless).tint(.ocean).disabled(workspace.locked)
+                    .accessibilityLabel("TidyBeacon Guide").help("Open TidyBeacon Guide")
             } else if workspace.reviewTool != nil && workspace.care != nil && !workspace.locked && workspace.reports[workspace.page] == nil {
                 Button("Back to Smart Scan") { workspace.showResults(.overview) }
             } else if workspace.page == .monitor {
@@ -171,8 +171,8 @@ struct ContentView: View {
 
 extension View {
     func panel(_ radius: CGFloat = 16) -> some View {
-        background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius).stroke(.primary.opacity(0.10), lineWidth: 1))
+        background(Color.surface, in: RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Color.edge, lineWidth: 1))
     }
 }
 

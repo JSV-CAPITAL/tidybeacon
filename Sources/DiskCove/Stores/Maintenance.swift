@@ -166,7 +166,7 @@ final class Maintenance {
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {
                         metrics.health.notify("maintenance", title: "Time for a Mac checkup",
-                            body: "Open DiskCove Assistant to review your recommendations.", since: nextReminder)
+                            body: "Open TidyBeacon Assistant to review your recommendations.", since: nextReminder)
                     }
                 }
                 try? await Task.sleep(for: .seconds(60))
@@ -198,7 +198,7 @@ final class Maintenance {
             case .success(let report):
                 completed(report, background: true)
                 metrics.trends.measureFolders()
-                metrics.health.notify("background", title: "DiskCove scan finished",
+                metrics.health.notify("background", title: "TidyBeacon scan finished",
                     body: "Review your results in Assistant. No files were changed.", since: report.date)
             case .failure(let error):
                 problem = error.localizedDescription
@@ -232,7 +232,7 @@ final class Maintenance {
             checkingVersions = false
             scan = nil
             guard let report, !report.catalogFailed else {
-                versionProblem = "Scheduled check failed. DiskCove will retry in an hour."
+                versionProblem = "Scheduled check failed. TidyBeacon will retry in an hour."
                 versionRetry = .now + 3600
                 return
             }
@@ -242,7 +242,7 @@ final class Maintenance {
             else { pendingVersions = report }
             if report.excluding(ignoredUpdates).rows.contains(where: \.available) {
                 metrics.health.notify("versions", title: "App updates available to review",
-                    body: "Open App Updates in DiskCove. Nothing was installed.", since: report.date)
+                    body: "Open App Updates in TidyBeacon. Nothing was installed.", since: report.date)
             }
         }
     }
@@ -286,7 +286,7 @@ final class Maintenance {
                     workspace.acceptMalware(report)
                     if !report.findings.isEmpty {
                         metrics.health.notify("malware", title: "ClamAV flagged files",
-                            body: "Review Malware Scan in DiskCove. No files were moved.", since: started)
+                            body: "Review Malware Scan in TidyBeacon. No files were moved.", since: started)
                     }
                 case .failure(let error):
                     protection.history.record(action, failed: true)

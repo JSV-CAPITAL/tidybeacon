@@ -7,9 +7,11 @@ struct WelcomeGuide: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let image = Bundle.main.image(forResource: "Cove") {
-                Image(nsImage: image).resizable().scaledToFit().accessibilityHidden(true)
-            }
+            HStack(spacing: 0) {
+                Text("TidyBeacon").font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(Color.lantern).padding(.leading, 30)
+                BeaconScene()
+            }.frame(height: 155).background(Color.ink)
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 6) {
                     ForEach(0..<3) { index in
@@ -21,9 +23,9 @@ struct WelcomeGuide: View {
                 VStack(alignment: .leading, spacing: 14) {
                     switch step {
                     case 0:
-                        Text("Welcome to DiskCove").font(.largeTitle.bold())
-                        tip("sparkles", "Start with Overview", "See free space and health alerts. Open Assistant to review findings, schedule scans or set reminders.")
-                        tip("magnifyingglass", "Find a tool", "Press ⌘F to search for a task like “duplicates” or “Xcode”. Press ⌘1 to return to Overview.")
+                        Text("A checkup for your Mac").font(.largeTitle.bold())
+                        tip("sparkles", "Start with Smart Care", "See free space and health alerts. Open Assistant to review findings, schedule scans or set reminders.")
+                        tip("magnifyingglass", "Find a tool", "Press ⌘F to search for a task like “duplicates” or “Xcode”. Press ⌘1 to return to Smart Care.")
                     case 1:
                         Text("Your first Smart Scan").font(.largeTitle.bold())
                         tip("internaldrive", "Scan on your Mac", "Review cleanup, protection, performance, apps and storage together. Online updates and Mail are off by default.")
@@ -44,14 +46,14 @@ struct WelcomeGuide: View {
                     if step > 0 { Button("Back") { step -= 1 } }
                     Button(step == 2 ? "Done" : "Next") {
                         if step == 2 { workspace.closeGuide() } else { step += 1 }
-                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    }.buttonStyle(BeaconButton()).keyboardShortcut(.defaultAction)
                 }.controlSize(.large)
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: step)
             .padding(.horizontal, 30).padding(.vertical, 24)
             .frame(height: 328, alignment: .topLeading)
         }
-        .frame(width: 540)
+        .frame(width: 560).background(Color.canvas)
         .interactiveDismissDisabled()
     }
 

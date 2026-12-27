@@ -62,7 +62,7 @@ struct BrowserReview: View {
             }
             if report.items.isEmpty {
                 ContentUnavailableView("No caches ready for review", systemImage: "globe",
-                    description: Text("DiskCove checks standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefox profiles."))
+                    description: Text("TidyBeacon checks standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefox profiles."))
             } else {
                 let visible = report.profiles[profile] ?? report.items
                 let picked = report.items.filter { selected.contains($0.url) }
@@ -113,7 +113,7 @@ private struct BrowserData: View {
                         Spacer()
                         Button(measuring ? "Hide Sizes" : "Measure Storage") { measuring.toggle() }
                     }
-                    Text("Check local sizes without opening databases. DiskCove keeps no record of this review. macOS may ask for access.")
+                    Text("Check local sizes without opening databases. TidyBeacon keeps no record of this review. macOS may ask for access.")
                         .foregroundStyle(.secondary)
                     if measuring {
                         Inspection(title: "Measuring storage…", load: { [storage = workspace.browsers, ignored = workspace.ignored, browser] in
@@ -152,7 +152,7 @@ private struct BrowserData: View {
                     guidance("Download history", browser.downloadControls, "arrow.down.circle")
                     if browser.name == "Google Chrome" {
                         Divider()
-                        guidance("Optional · DiskCove Privacy", "The Chrome extension in the source archive’s BrowserExtension folder supports time ranges and site exclusions for cookies and cache. History cleanup applies to all sites. Install it separately in each profile.", "puzzlepiece.extension")
+                        guidance("Optional · TidyBeacon Privacy", "The Chrome extension in the source archive’s BrowserExtension folder supports time ranges and site exclusions for cookies and cache. History cleanup applies to all sites. Install it separately in each profile.", "puzzlepiece.extension")
                     }
                 }.padding(16).panel()
             }.padding(1)
@@ -272,7 +272,7 @@ private struct RecentItems: View {
             }
         } else {
             ContentUnavailableView("Review last-used dates", systemImage: "magnifyingglass",
-                description: Text("Check Spotlight to see matches. DiskCove can’t clear the Spotlight index."))
+                description: Text("Check Spotlight to see matches. TidyBeacon can’t clear the Spotlight index."))
         }
     }
 }

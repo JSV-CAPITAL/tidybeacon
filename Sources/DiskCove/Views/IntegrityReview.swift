@@ -47,16 +47,14 @@ struct IntegrityReview: View {
             .onAppear { if workspace.reviewTool == .integrity { reviewOnly = true } }
         } else {
             VStack(spacing: 16) {
-                Image(systemName: "checkmark.shield").font(.system(size: 40, weight: .medium))
-                    .foregroundStyle(Color.ocean).frame(width: 88, height: 88)
-                    .background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
+                ScanEmblem(symbol: "checkmark.shield")
                     .accessibilityHidden(true)
                 Text("Check installed app signatures").font(.title.bold())
                 Text("Use macOS to check third-party apps for damaged signatures or modified files. The check runs locally without opening the apps. Large apps can take a few minutes.")
                     .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                     .foregroundStyle(.secondary).frame(maxWidth: 440)
                 Button("Check Signatures") { workspace.verifySignatures() }
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(workspace.locked)
+                    .buttonStyle(BeaconButton()).controlSize(.large).disabled(workspace.locked)
                 Label("This check doesn’t scan for malware.", systemImage: "info.circle")
                     .foregroundStyle(.secondary).font(.callout)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)

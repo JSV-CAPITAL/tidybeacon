@@ -73,7 +73,7 @@ struct DeveloperStorage: View {
                 }
             }
             Text(project == nil
-                 ? "Review Docker Desktop, Colima and Lima disks, Codex worktrees and test runs. DiskCove shows allocated space. A stopped owner doesn’t prove a run is safe to remove."
+                 ? "Review Docker Desktop, Colima and Lima disks, Codex worktrees and test runs. TidyBeacon shows allocated space. A stopped owner doesn’t prove a run is safe to remove."
                  : "Review build outputs, worktrees and dependency folders at the top of this project. Manage them with the project’s own tools.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Inspection(title: "Measuring protected storage…", load: { [advanced = workspace.advanced, ignored = workspace.ignored, project] in

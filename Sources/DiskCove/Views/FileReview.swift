@@ -250,7 +250,7 @@ struct FileReview: View {
             .lineLimit(1).minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity).padding(.vertical, 10)
             .foregroundStyle(active ? Color.white : .primary)
-            .background(active ? Color.ocean : Color(nsColor: .controlBackgroundColor),
+            .background(active ? Color.action : Color.surface,
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }

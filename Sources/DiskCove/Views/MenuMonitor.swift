@@ -12,7 +12,7 @@ struct MenuReading: View {
             Text(cpu).monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("DiskCove CPU load \(cpu). \(metrics.health.summary). \(workspace.protectionStatus)")
+        .accessibilityLabel("TidyBeacon CPU load \(cpu). \(metrics.health.summary). \(workspace.protectionStatus)")
         .onAppear { metrics.start() }
     }
 }
@@ -27,7 +27,7 @@ struct MenuMonitor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 30, height: 30)
-                Text("DiskCove").font(.system(size: 17, weight: .bold, design: .rounded))
+                Text("TidyBeacon").font(.system(size: 17, weight: .bold, design: .rounded))
                 Spacer()
                 if let sample = metrics.latest, let value = sample.battery {
                     Label(value.formatted(.percent.precision(.fractionLength(0))), systemImage: sample.batteryIcon)
@@ -35,8 +35,12 @@ struct MenuMonitor: View {
                 }
             }
             if let s = metrics.latest {
-                meter("CPU load", s.cpuText, s.cpu, .ocean)
-                meter("Memory in use", s.memoryText, s.memory, .purple)
+                Button { open(.system) } label: {
+                    HStack(spacing: 18) {
+                        compactGraph("CPU load", s.cpuText, \.cpu, .ocean)
+                        compactGraph("Memory", s.memoryText, \.memory, .tide)
+                    }.padding(12).panel(12).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(workspace.locked).help("View recent CPU and memory activity")
                 Button { open(.system) } label: {
                     reading("Swap · pressure", "\(s.swapText) · \(metrics.health.pressureText)")
                         .contentShape(Rectangle())
@@ -44,7 +48,7 @@ struct MenuMonitor: View {
                 if let disk = metrics.disk {
                     Button { open(.storage) } label: {
                         meter("Storage", "\(bytes(disk.available)) free",
-                              1 - Double(disk.available) / Double(disk.total), .teal)
+                              1 - Double(disk.available) / Double(disk.total), .ocean)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).help("Open storage history").disabled(workspace.locked)
                 } else { Text("Storage unavailable").foregroundStyle(.secondary) }
@@ -89,12 +93,20 @@ struct MenuMonitor: View {
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()
             HStack {
-                Button("Open Monitor") { open(.system) }.buttonStyle(.borderedProminent)
+                Button("Smart Care") {
+                    guard !workspace.locked else { return }
+                    workspace.showingSummary = false
+                    workspace.page = .overview
+                    dismiss()
+                    openWindow(id: "main", value: "dashboard")
+                    NSApp.activate()
+                }.buttonStyle(BeaconButton()).disabled(workspace.locked)
+                Button("Open Monitor") { open(.system) }.disabled(workspace.locked)
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.disabled(workspace.moving)
             }
         }
-        .padding(16).frame(width: 318).monospacedDigit()
+        .padding(17).frame(width: 346).monospacedDigit().background(Color.canvas).tint(.action)
         .onAppear { metrics.start(); metrics.refresh() }
     }
 
@@ -114,6 +126,18 @@ struct MenuMonitor: View {
             Text(text).fontWeight(.medium)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func compactGraph(_ name: String, _ value: String, _ key: KeyPath<MacSample, Double?>, _ color: Color) -> some View {
+        VStack(spacing: 8) {
+            reading(name, value)
+            let samples = metrics.samples.suffix(30).compactMap { $0[keyPath: key] }
+            if samples.count > 1 {
+                Trace(values: samples, color: color, fraction: true).frame(height: 32)
+            } else {
+                ProgressView(value: min(1, max(0, samples.last ?? 0))).tint(color).frame(height: 32)
+            }
+        }.frame(maxWidth: .infinity)
     }
 
     private func meter(_ title: String, _ text: String, _ value: Double?, _ tint: Color) -> some View {

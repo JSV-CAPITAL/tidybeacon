@@ -9,10 +9,10 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --accent: #0a756e;
-    --muted: #b1c1c3;
+    --accent: #087466;
+    --muted: #b6c9d6;
     --text: #edf6f7;
-    --surface: #172225;
+    --surface: #0d1b29;
   }
 }
 body {

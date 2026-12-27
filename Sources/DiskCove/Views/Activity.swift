@@ -36,7 +36,7 @@ struct Activity: View {
                     Button("Clear History…") { clearing = true }
                         .disabled(!history.canClear || workspace.locked)
                 }
-                Text("DiskCove keeps up to 10,000 entries on this Mac. Use Put Back for eligible files still in Trash.")
+                Text("TidyBeacon keeps up to 10,000 entries on this Mac. Use Put Back for eligible files still in Trash.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let warning = history.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -60,7 +60,7 @@ struct Activity: View {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes saved paths and Put Back options from DiskCove. Files in Trash stay there and can still be restored through Finder.")
+                Text("This removes saved paths and Put Back options from TidyBeacon. Files in Trash stay there and can still be restored through Finder.")
             }
         } else { ProgressView("Loading activity…") }
     }

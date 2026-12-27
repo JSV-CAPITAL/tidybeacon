@@ -37,30 +37,30 @@ func icon(_ pixels: Int) -> CGImage {
     c.saveGState()
     c.setShadow(offset: CGSize(width: 0, height: -14 * scale), blur: 22 * scale, color: ink(0x061739, 0.32))
     c.addPath(tile)
-    c.setFillColor(ink(0x2748BF))
+    c.setFillColor(ink(0x123248))
     c.fillPath()
     c.restoreGState()
     c.addPath(tile)
     c.clip()
-    paint(tile, [ink(0x64DFFF), ink(0x2175E7), ink(0x192DA0)])
-    let beam = [ink(0xFFFADE, 0), ink(0xFFFADE, 0.88)]
-    paint(polygon([(512, 652), (80, 764), (80, 520)]), beam, across: true)
-    paint(polygon([(512, 652), (944, 764), (944, 520)]), beam.reversed(), across: true)
+    paint(tile, [ink(0x1B4355), ink(0x102A40), ink(0x071629)])
+    let beam = [ink(0xA4F9E1, 0), ink(0xA4F9E1, 0.78)]
+    paint(polygon([(512, 652), (80, 780), (80, 600)]), beam, across: true)
+    paint(polygon([(512, 652), (944, 815), (944, 566)]), beam.reversed(), across: true)
 
     c.saveGState()
-    c.setShadow(offset: CGSize(width: 5 * scale, height: -12 * scale), blur: 25 * scale, color: ink(0x07175A, 0.35))
+    c.setShadow(offset: CGSize(width: 5 * scale, height: -12 * scale), blur: 25 * scale, color: ink(0x041628, 0.35))
     c.beginTransparencyLayer(auxiliaryInfo: nil)
-    let navy = [ink(0x1E519F), ink(0x092261)]
-    let red = [ink(0xFF9271), ink(0xFF3849)]
-    let pearl = [ink(0xE2F7FF), ink(0xFFFFFF), ink(0xB8DAFF)]
+    let navy = [ink(0x285866), ink(0x082737)]
+    let mint = [ink(0xA2F9DA), ink(0x36C9AD)]
+    let pearl = [ink(0xDDFFFA), ink(0xFFFFFF), ink(0x6EB7B7)]
     paint(polygon([(365, 218), (425, 582), (599, 582), (659, 218)]), pearl, across: true)
     paint(box(483, 395, 58, 91, 28), navy)
     paint(box(410, 572, 204, 144, 15), navy)
-    paint(box(441, 590, 142, 115, 8), [ink(0xFFE399), ink(0xFFFFFB), ink(0xFFCA54)])
-    paint(box(368, 551, 288, 48, 18), red)
+    paint(box(441, 590, 142, 115, 8), [ink(0x9DF8DB), ink(0xFFFFFB), ink(0x61DCC8)])
+    paint(box(368, 551, 288, 48, 18), mint)
     paint(box(494, 780, 36, 61, 18), navy)
-    paint(polygon([(374, 696), (512, 813), (650, 696)]), red)
-    paint(box(366, 686, 292, 24, 12), [ink(0xFC4748), ink(0xDF2041)])
+    paint(polygon([(374, 696), (512, 813), (650, 696)]), mint)
+    paint(box(366, 686, 292, 24, 12), [ink(0x47D7BE), ink(0x209B8F)])
     c.endTransparencyLayer()
     c.restoreGState()
 
@@ -74,9 +74,9 @@ func icon(_ pixels: Int) -> CGImage {
         p.closeSubpath()
         return p
     }
-    paint(wave(389, 124, 321), [ink(0xFFFFFF), ink(0xBCFBFF)])
-    paint(wave(360, 115, 307), [ink(0x3EF1E1), ink(0x0079C6)])
-    paint(wave(253, -132, 365), [ink(0x108CE1), ink(0x0F32A6)])
+    paint(wave(389, 124, 321), [ink(0xFFFFFF), ink(0x8FF8DB)])
+    paint(wave(360, 115, 307), [ink(0x6AF3D1), ink(0x17AC97)])
+    paint(wave(253, -132, 365), [ink(0x1C978E), ink(0x063648)])
     c.addPath(tile)
     c.setLineWidth(12)
     c.setStrokeColor(ink(0xFFFFFF, 0.26))
@@ -84,7 +84,7 @@ func icon(_ pixels: Int) -> CGImage {
     return c.makeImage()!
 }
 
-precondition(CommandLine.arguments.count == 2, "Usage: swift draw-icon.swift DiskCove.iconset")
+precondition(CommandLine.arguments.count == 2, "Usage: swift draw-icon.swift TidyBeacon.iconset")
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 for size in [16, 32, 128, 256, 512] {
     for factor in 1...2 {
