@@ -12,52 +12,55 @@ struct Uninstaller: View {
     @State private var order = AppTriage.Order.name
     @State private var inactiveOnly = false
     @State private var copiesOnly = false
+    @State private var outdatedOnly = false
     @State private var measured = AppTriage.Order.name
     @State private var running = Set<String>()
+    @State private var report: AppTriage?
+    @State private var scanning = true
+    @State private var paused = false
+    @State private var problem: String?
+
+    private struct Request: Equatable {
+        let measure: AppTriage.Order
+        let revision: Int
+        let paused: Bool
+    }
 
     var body: some View {
-        let measure: AppTriage.Order = order == .footprint || measured == .footprint ? .footprint :
-            (order == .largest ? .largest : measured)
-        VStack(alignment: .leading, spacing: 16) {
+        let request = Request(measure: measured, revision: revision, paused: paused)
+        VStack(alignment: .leading, spacing: 12) {
             if selected.isEmpty {
-                HStack {
-                    Text("Applications").font(.title2.bold())
-                    Spacer()
-                    TextField("Search name or bundle ID", text: $search)
-                        .textFieldStyle(.roundedBorder).frame(width: 220)
-                    Button { marked.removeAll(); measured = .name; revision += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                }
-                HStack {
-                    Picker("Sort by", selection: $order) {
-                        ForEach(AppTriage.Order.allCases, id: \.self) { Text($0.rawValue) }
-                    }.fixedSize()
-                    Spacer()
-                    Toggle("Copies only", isOn: $copiesOnly)
-                    Toggle("Last used 90+ days ago", isOn: $inactiveOnly)
-                }
-                Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Inspection(title: measure == .footprint ? "Measuring apps and their Library data…" :
-                        measure == .largest ? "Measuring app bundles…" : "Reading installed applications…",
-                       load: { [apps = workspace.applications, ignored = workspace.ignored, brew = workspace.brew] in
-                try apps.manager(measuring: measure, ignoring: ignored, brew: brew)
-            }) { result in
-                if !selected.isEmpty {
-                    Button { selected = [] } label: {
-                        Label("All Applications", systemImage: "chevron.left")
-                    }.keyboardShortcut("[", modifiers: .command)
-                    Inspection(title: "Checking app files and ownership…", load: {
-                        [apps = workspace.applications, ignored = workspace.ignored, selected] in
-                        try selected.map { try apps.managerReview($0, ignoring: ignored) }
-                    }) { reviews in
-                        AppReview(workspace: workspace, apps: reviews, inventory: result)
-                    }
+                toolbar
+                if let result = report {
+                    dashboard(result)
+                } else if let problem {
+                    ContentUnavailableView("Couldn’t read applications", systemImage: "exclamationmark.triangle",
+                                           description: Text(problem))
+                } else if paused {
+                    ContentUnavailableView("Scan paused", systemImage: "pause.circle", description: Text("Choose Refresh to try again."))
                 } else {
-                    inventory(result, showSizes: measure != .name).onAppear { measured = measure }
+                    ProgressView("Reading installed applications…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.id(measure).id(revision)
+            } else if let result = report {
+                Button { selected = [] } label: {
+                    Label("All Applications", systemImage: "chevron.left")
+                }.keyboardShortcut("[", modifiers: .command).tint(.ocean)
+                Inspection(title: "Checking app files and ownership…", load: {
+                    [apps = workspace.applications, ignored = workspace.ignored, selected] in
+                    try selected.map { try apps.managerReview($0, ignoring: ignored) }
+                }) { reviews in
+                    AppReview(workspace: workspace, apps: reviews, inventory: result)
+                }
+            }
         }
+        .task(id: request) { await scan(request) }
         .onAppear { if workspace.reviewTool == .unused { inactiveOnly = true } }
+        .onChange(of: order) {
+            if order == .footprint || (order == .largest && measured == .name) {
+                measured = order
+                paused = false
+            }
+        }
         .onChange(of: workspace.removals.pending.map(\.app.url)) { previous, current in
             let removed = Set(current).subtracting(previous)
             guard !removed.isEmpty else { return }
@@ -66,7 +69,7 @@ struct Uninstaller: View {
                 selected.removeAll()
                 workspace.error = "An app in this review moved to Trash. Review the remaining selection again."
             }
-            if selected.isEmpty { revision += 1 }
+            if selected.isEmpty { refresh() }
         }
         .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
             let identifiers = Set(apps.compactMap(\.bundleIdentifier))
@@ -74,15 +77,130 @@ struct Uninstaller: View {
         }
     }
 
-    private var hint: String {
-        if copiesOnly { return "Copies share a bundle ID. Versions are compared on this Mac. Review each location before uninstalling." }
-        if inactiveOnly { return "Based on Spotlight records. Running apps and apps with unknown dates are excluded." }
-        if order == .footprint { return "Includes identifiable Library data, even when shared or protected. Open an app to check what can move to Trash." }
-        return "Choose Total footprint to include Library data. Open an app to inspect it or check several to uninstall together."
+    private func refresh() {
+        marked.removeAll()
+        report = nil
+        paused = false
+        revision += 1
     }
 
-    @ViewBuilder private func inventory(_ result: AppTriage, showSizes: Bool) -> some View {
-        let visible = result.matching(search, order: order, inactiveOnly: inactiveOnly, running: running, copiesOnly: copiesOnly)
+    private func scan(_ request: Request) async {
+        guard !request.paused else { scanning = false; return }
+        scanning = true
+        problem = nil
+        let apps = workspace.applications, ignored = workspace.ignored, brew = workspace.brew
+        let refreshSizes = request.revision > 0 && report == nil
+        let stream = AsyncThrowingStream<AppTriage, Error>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let job = Task.detached(priority: .userInitiated) {
+                do {
+                    let final = try apps.manager(measuring: request.measure, ignoring: ignored, brew: brew,
+                                                 refresh: refreshSizes) { partial in
+                        continuation.yield(partial)
+                    }
+                    continuation.yield(final)
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in job.cancel() }
+        }
+        do {
+            for try await result in stream {
+                guard !Task.isCancelled else { return }
+                if let old = report, !marked.isEmpty {
+                    let keep = old.apps.filter { marked.contains($0.url) }.filter { app in
+                        result.apps.contains { $0.sameInstallation(as: app) }
+                    }
+                    marked = Set(keep.map(\.url))
+                }
+                report = result
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            problem = error.localizedDescription
+        }
+        if !Task.isCancelled { scanning = false }
+    }
+
+    private var toolbar: some View {
+        HStack {
+            TextField("Search name or bundle ID", text: $search)
+                .textFieldStyle(.roundedBorder).frame(maxWidth: 240)
+            Spacer()
+            Picker("Sort by", selection: $order) {
+                ForEach(AppTriage.Order.allCases, id: \.self) { Text($0.rawValue) }
+            }.fixedSize()
+            if scanning {
+                Button("Stop") { paused = true }.tint(.ocean)
+            } else {
+                Button(action: refresh) { Label("Refresh", systemImage: "arrow.clockwise") }.tint(.ocean)
+                    .help("Discard cached sizes and rescan applications.")
+            }
+        }
+    }
+
+    @ViewBuilder private func dashboard(_ result: AppTriage) -> some View {
+        let check = workspace.visibleUpdates
+        let updates = result.availableUpdates(in: check)
+        let inactive = result.matching("", order: .name, inactiveOnly: true, running: running).count
+        let copies = result.apps.filter { !result.copies(of: $0).isEmpty }.count
+        HStack(spacing: 8) {
+            Button("All (\(result.apps.count))") {
+                inactiveOnly = false
+                copiesOnly = false
+                outdatedOnly = false
+                search = ""
+            }.tint(.ocean)
+            Toggle("Unused 90d (\(inactive))", isOn: $inactiveOnly)
+            Toggle("Copies (\(copies))", isOn: $copiesOnly)
+            if check != nil {
+                Toggle("Outdated (\(updates.count))", isOn: $outdatedOnly)
+            } else {
+                Button("Check Updates…") { workspace.page = .updates }
+            }
+            Spacer(minLength: 0)
+        }.toggleStyle(.button).tint(.ocean)
+        HStack {
+            if scanning {
+                ProgressView().controlSize(.small)
+                Text(measured == .name ? "Reading app details…" : "Checking \(result.processed) of \(result.apps.count)…")
+            } else if paused {
+                Text("Stopped · Refresh to finish").foregroundStyle(.orange)
+            } else if let problem {
+                Text(problem).foregroundStyle(.orange)
+            } else if result.cacheUnavailable {
+                Text("Couldn’t save app sizes.").foregroundStyle(.orange)
+            } else if let check {
+                Text("Updates checked \(check.date.formatted(.relative(presentation: .named)))")
+            } else {
+                Text("Updates not checked")
+            }
+            Spacer()
+            if check != nil {
+                Button("Updates") { workspace.page = .updates }
+            }
+            Button("Leftovers") { workspace.page = .leftovers }
+            Button("Installers") {
+                workspace.showingInstallers = true
+                if workspace.reports[.downloads] != nil { workspace.page = .downloads }
+                else { workspace.start(.downloads) }
+            }.help("Review installer files in Downloads. macOS may request access.")
+        }.lineLimit(1).font(.callout).tint(.ocean).disabled(workspace.locked)
+        Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        let matches = result.matching(search, order: order, inactiveOnly: inactiveOnly, running: running, copiesOnly: copiesOnly)
+        let visible = outdatedOnly && check != nil ? matches.filter { updates[$0.url] != nil } : matches
+        inventory(result, visible: visible, updates: updates)
+    }
+
+    private var hint: String {
+        if outdatedOnly { return "Known updates from your last check. Apps without a reliable match are excluded." }
+        if copiesOnly { return "Copies share a bundle ID. Review each location before uninstalling." }
+        if inactiveOnly { return "Based on Spotlight records. Running apps and unknown dates are excluded." }
+        if order == .footprint { return "Includes Library data, even if shared or protected. Cached app sizes can be up to a day old." }
+        return "Open an app for details or check several to uninstall together. Refresh to remeasure cached sizes."
+    }
+
+    @ViewBuilder private func inventory(_ result: AppTriage, visible: [InstalledApp], updates: [URL: UpdateRow]) -> some View {
+        let showSizes = measured != .name || !result.cached.isEmpty
         let footprint = order == .footprint
         if visible.isEmpty {
             ContentUnavailableView(result.apps.isEmpty ? "No supported applications" : "No matching apps",
@@ -101,7 +219,7 @@ struct Uninstaller: View {
                                 .disabled(app.blocked != nil || workspace.ignored.overlaps(app.url))
                             Button { selected = [app] } label: {
                                 HStack(spacing: 14) {
-                                    AppTitle(app: app, detail: result.caption(for: app))
+                                    AppTitle(app: app, detail: result.caption(for: app, update: updates[app.url]))
                                     Spacer()
                                     if workspace.ignored.overlaps(app.url) {
                                         Text("Ignored").foregroundStyle(.secondary)
@@ -110,10 +228,11 @@ struct Uninstaller: View {
                                             Image(systemName: "lock").accessibilityLabel("Restricted")
                                         }
                                         VStack(alignment: .trailing, spacing: 3) {
-                                            if showSizes {
-                                                Text((footprint ? result.footprints : result.sizes)[app.url].map(bytes)
-                                                     ?? (footprint ? "Incomplete" : "Size unknown"))
+                                            if let size = (footprint ? result.footprints : result.sizes)[app.url] {
+                                                Text((result.cached.contains(app.url) ? "Cached · " : "") + bytes(size))
                                                     .monospacedDigit().fontWeight(.medium)
+                                            } else if measured != .name {
+                                                Text(scanning ? "Checking…" : "Incomplete").foregroundStyle(.secondary)
                                             }
                                             SwiftUI.Group {
                                                 if running.contains(app.bundleID) { Text("Running") }
@@ -136,7 +255,8 @@ struct Uninstaller: View {
             Text("\(visible.count.formatted()) shown  ·  \(result.skipped.formatted()) skipped")
             Spacer()
             if footprint {
-                Text("\(visible.filter { result.footprints[$0.url] != nil }.count) footprints measured · Shared data can appear twice")
+                let count = visible.filter { result.footprints[$0.url] != nil }.count
+                Text("\(count) \(count == 1 ? "footprint" : "footprints") measured · Shared data can appear twice")
             } else if showSizes {
                 let sizes = visible.compactMap { result.sizes[$0.url] }
                 if let total = CleanupOutcome.total(sizes.map(Optional.some)) {
@@ -149,6 +269,8 @@ struct Uninstaller: View {
             WatchToggle(watch: workspace.removals)
             Spacer()
             if !marked.isEmpty {
+                let hidden = marked.subtracting(visible.map(\.url)).count
+                if hidden > 0 { Text("\(hidden) hidden").foregroundStyle(.orange) }
                 Button("Clear") { marked.removeAll() }
             }
             Button("Review Uninstall (\(picks.count))") { selected = picks }
@@ -158,8 +280,9 @@ struct Uninstaller: View {
 }
 
 private extension AppTriage {
-    func caption(for app: InstalledApp) -> String? {
+    func caption(for app: InstalledApp, update: UpdateRow?) -> String? {
         var parts = [String]()
+        if let version = update?.offeredVersion { parts.append("Update to \(version)") }
         let count = copies(of: app).count
         if count > 1 {
             parts.append(older.contains(app.url) ? "Older copy" : "\(count) copies")
@@ -337,6 +460,7 @@ private struct AppInformation: View {
     let inventory: AppTriage
     let workspace: Workspace
     @State private var expanded = false
+    @State private var details: UpdateRow?
 
     var body: some View {
         let copies = inventory.copies(of: app)
@@ -347,13 +471,23 @@ private struct AppInformation: View {
             let date = inventory.lastUsed[app.url]?.formatted(date: .abbreviated, time: .omitted)
             Text(date.map { "Last used \($0)" } ?? "Last use unknown")
         }.font(.callout).foregroundStyle(.secondary)
-        if let report = workspace.visibleUpdates, let update = report.rows.first(where: {
-            $0.id == app.url && $0.app.bundleID == app.bundleID && $0.app.version == app.version && $0.available
-        }), let version = update.offeredVersion {
-            Button("Review update to \(version) in App Updates") { workspace.page = .updates }
-                .buttonStyle(.link).disabled(workspace.locked)
-                .help("From the update check on \(report.date.formatted(date: .abbreviated, time: .shortened))")
-        }
+        HStack {
+            if let report = workspace.visibleUpdates, let update = report.rows.first(where: { $0.app.sameInstallation(as: app) }) {
+                let title = update.incompatible ? "Requires a newer macOS" : update.available ?
+                    "Update available · \(update.offeredVersion ?? "Review")" : update.checked ? "No newer version found" : "Version not compared"
+                Button(title) { details = update }.buttonStyle(.link)
+                    .help("Show details from the update check on \(report.date.formatted(date: .abbreviated, time: .shortened))")
+            } else {
+                Text("No matching update check").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("App Updates") { workspace.page = .updates }
+            Button("Review Background Items…") {
+                workspace.startupOwner = app.url
+                workspace.page = .startup
+            }
+        }.tint(.ocean).lineLimit(1).disabled(workspace.locked)
+            .sheet(item: $details) { UpdateDetails(original: $0, workspace: workspace) }
         if copies.count > 1 {
             DisclosureGroup("\(copies.count) installations with this bundle ID") {
                 ForEach(copies) { copy in

@@ -26,6 +26,7 @@ struct AppUpdates: View {
     @State private var query = ""
     @State private var filter = UpdateFilter.all
     @State private var showSources = false
+    @State private var showPending = false
     @State private var details: UpdateRow?
     @State private var selection = Set<URL>()
     private var maintenance: Maintenance { workspace.maintenance }
@@ -69,6 +70,29 @@ struct AppUpdates: View {
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(workspace.locked)
             }
 
+            if workspace.pendingUpdates.count > 0 {
+                HStack {
+                    Button("Remaining updates (\(workspace.pendingUpdates.count))") { showPending = true }
+                        .popover(isPresented: $showPending) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Saved on this Mac").font(.headline)
+                                ScrollView {
+                                    VStack(alignment: .leading) {
+                                        ForEach(Array(workspace.pendingUpdates.names.enumerated()), id: \.offset) { Text($0.element) }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }.frame(maxHeight: 140)
+                                Text("Rechecking only offers the same eligible releases from enabled sources. Changed or hidden items stay here. Check Activity for installation errors.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Button("Forget Queue") {
+                                    showPending = false
+                                    workspace.pendingUpdates = PendingUpdates()
+                                }
+                            }.padding().frame(width: 300)
+                        }
+                    Spacer()
+                    Button("Recheck & Review…") { workspace.checkUpdates(resuming: true) }
+                }.disabled(workspace.locked)
+            }
             SystemUpdateCheck(workspace: workspace)
             VersionSchedule(workspace: workspace)
             if !workspace.verifyingUpdates.isEmpty || workspace.verificationNote != nil {

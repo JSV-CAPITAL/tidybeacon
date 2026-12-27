@@ -33,6 +33,9 @@ struct Activity: View {
                 HStack {
                     Label("Last 30 days", systemImage: "clock.arrow.circlepath").font(.title2.bold())
                     Spacer()
+                    if workspace.pendingUpdates.count > 0 {
+                        Button("Updates (\(workspace.pendingUpdates.count))…") { workspace.page = .updates }
+                    }
                     Button("Recovery Center") {
                         latestOnly = false
                         workspace.showingRecovery = true
@@ -70,7 +73,7 @@ struct Activity: View {
     }
 
     private func interruption(_ pending: InterruptedCleanup) -> some View {
-        let page = Page(rawValue: pending.source) ?? .overview
+        let page = pending.source == "Startup Items" ? Page.startup : Page(rawValue: pending.source) ?? .overview
         return HStack(spacing: 12) {
             Image(systemName: "pause.circle.fill").font(.title).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {

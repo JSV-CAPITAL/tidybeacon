@@ -101,13 +101,18 @@ final class BrewUpdatesTests: XCTestCase {
         XCTAssertEqual(try brew.scan().skipped, 1)
     }
 
-    @MainActor func testIndependentChannelsAndConflictingCatalogIdentity() async throws {
+    private func applicationFixture() throws -> Sample {
         let sample = Sample(root: try fixture())
         try sample.install("1.0")
         let executable = sample.app.appending(path: "Contents/MacOS/Example")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("fixture".utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        return sample
+    }
+
+    @MainActor func testIndependentChannelsAndConflictingCatalogIdentity() async throws {
+        let sample = try applicationFixture()
         let apps = Applications(home: sample.root.appending(path: "Home"), applications: sample.applications)
         let offline = AppCatalog { throw URLError(.notConnectedToInternet) }
         let result = try await UpdateCheck.run(apps: apps, catalog: offline, brew: sample.backend()) { _, _ in }
@@ -268,6 +273,66 @@ final class BrewUpdatesTests: XCTestCase {
             return false
         })
         XCTAssertTrue(try brew.scan().updates.isEmpty)
+    }
+
+    func testOnlySupportedCaskRequirementsAreEligible() {
+        let os = OperatingSystemVersion(majorVersion: 14, minorVersion: 1, patchVersion: 0)
+        let universal: [[String: Any]] = [["type": "intel", "bits": 64], ["type": "arm", "bits": 64]]
+        XCTAssertNotNil(BrewUpdates.compatibleRequirements(["macos": [">=": ["14.1"]], "arch": universal], os: os))
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["macos": [">=": ["14.2"]]], os: os))
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["macos": ["<": ["15"]]], os: os))
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["macos": [">=": ["invalid"]]], os: os))
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["formula": ["something"]], os: os))
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["arch": [["type": "arm", "bits": 32]]], os: os))
+        #if arch(arm64)
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["arch": [universal[0]]], os: os))
+        #else
+        XCTAssertNil(BrewUpdates.compatibleRequirements(["arch": [universal[1]]], os: os))
+        #endif
+    }
+
+    @MainActor func testSavedQueueRequiresAnExactFreshOffer() async throws {
+        let sample = try applicationFixture()
+        let apps = Applications(home: sample.root.appending(path: "Home"), applications: sample.applications)
+        let offline = AppCatalog { throw URLError(.notConnectedToInternet) }
+        let report = try await UpdateCheck.run(apps: apps, catalog: offline, brew: sample.backend()) { _, _ in }
+        let item = try XCTUnwrap(report.rows.first?.installable)
+        var pending = PendingUpdates()
+        pending.begin(try XCTUnwrap(UpdateQueue([item])))
+        pending.record(ActivityRecord(.upgrade, title: "Example", failure: "Failed"), for: item)
+        pending.record(ActivityRecord(.upgrade, title: "Example", updateSkip: "Stopped"), for: item)
+        var restored = PendingUpdates(saved: pending.saved)
+        XCTAssertEqual(restored.names, ["Example.app"])
+        XCTAssertNil(restored.recheck(report.excluding([item.bundleID])))
+        let changed = try await UpdateCheck.run(apps: apps, catalog: offline, brew: sample.backend(latest: "3.0")) { _, _ in }
+        XCTAssertNil(restored.recheck(changed))
+        XCTAssertEqual(restored.recheck(report)?.items, [item])
+        restored.record(ActivityRecord(.upgrade, title: "Example"), for: item)
+        XCTAssertNil(restored.saved)
+        try sample.install("2.0")
+        let resolved = try await UpdateCheck.run(apps: apps, catalog: offline, brew: nil) { _, _ in }
+        XCTAssertNil(pending.recheck(resolved))
+        XCTAssertNil(pending.saved)
+        XCTAssertNil(PendingUpdates(saved: Data("corrupted".utf8)).saved)
+    }
+
+    func testQuitMustActuallyCloseAppBeforeUpdate() async throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let update = try XCTUnwrap(sample.backend().scan().updates.first)
+        let queue = try XCTUnwrap(UpdateQueue([.brew(update)]))
+        let backend = sample.backend(onUpgrade: { try sample.install("2.0") })
+        let refused = await queue.install(using: backend, isRunning: { _ in true }, quit: { _ in },
+                                          shouldStop: { false }) { _, _ in }
+        XCTAssertEqual(refused.first?.updateSkip, "App is running")
+        let running = OSAllocatedUnfairLock(initialState: true)
+        let events = OSAllocatedUnfairLock(initialState: [Bool]())
+        let records = await queue.install(using: backend, isRunning: { _ in running.withLock { $0 } },
+            quit: { _ in running.withLock { $0 = false } },
+            change: { _, result in events.withLock { $0.append(result != nil) } },
+            shouldStop: { false }) { _, _ in }
+        XCTAssertEqual(events.withLock { $0 }, [false, true])
+        XCTAssertEqual(CleanupOutcome(records)?.completed, 1)
     }
 
     func testQueueRechecksEveryAppAndStopsSafely() async throws {

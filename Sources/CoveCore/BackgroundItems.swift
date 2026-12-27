@@ -1,0 +1,151 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+public struct BackgroundItems: Sendable {
+    public struct Entry: Identifiable, Sendable {
+        public let id: URL
+        public let owner: URL?
+        public let label: String
+        public let kind: String
+        public let agent: StartupItem?
+        public let missing: Bool
+        let binary: String?
+
+        public var explanation: String {
+            if missing { return "The configured program wasn’t found. The app may have moved or been removed." }
+            if let known = agent?.explanation { return known }
+            if let agent {
+                switch agent.source {
+                case .userAgent: return "Can run tasks for your account. Disabling startup may interrupt syncing or updates."
+                case .sharedAgent: return "Provides background tasks for users who sign in to this Mac."
+                case .daemon: return "Provides a system service that can run before anyone signs in."
+                }
+            }
+            switch kind {
+            case "Login helper": return "The app can request that this helper open when you sign in."
+            case "XPC service": return "Runs a separate task when the app requests it."
+            case "System extension": return "Extends macOS services such as networking or device support."
+            case "App extension": return "Adds app features to other apps or macOS."
+            default: return "Bundled background service. Review its settings in the owning app."
+            }
+        }
+
+        private func digest(_ value: String) -> String {
+            Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+        }
+
+        fileprivate var pathKey: String { digest(id.path) }
+        fileprivate var targetKey: String { digest(kind + "\0" + (binary ?? "")) }
+
+        public func change(from baseline: StartupReport.Baseline) -> StartupReport.Baseline.Change? {
+            if let agent { return baseline.change(for: agent) }
+            guard let components = baseline.components else { return nil }
+            guard let target = components[pathKey] else { return .new }
+            return target == targetKey ? nil : .changed
+        }
+    }
+
+    public let launch: StartupReport
+    public let entries: [Entry]
+    public let skippedApps: Int
+
+    public init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList) throws {
+        let report = try startup.scan()
+        let inventory = try applications.managerInventory(ignoring: ignored)
+        let agents = Set(report.items.map(\.url))
+        var owners = [URL: URL]()
+        var rows = [Entry]()
+        var skipped = inventory.skipped
+        for app in inventory.apps where !ignored.overlaps(app.url) {
+            try Task.checkCancellation()
+            guard let components = try? AppComponents(app: app, report: report, ignoring: ignored) else {
+                skipped += 1
+                continue
+            }
+            if components.partial { skipped += 1 }
+            for component in components.entries {
+                let url = component.url
+                if agents.contains(url) {
+                    owners[url] = app.url
+                    continue
+                }
+                var executable: String?
+                if url.pathExtension.lowercased() != "plist",
+                   let plist = try? applications.readPlist(url),
+                   let name = plist.dict["CFBundleExecutable"] as? String,
+                   !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
+                    let directory = url.appending(path: "Contents/MacOS", directoryHint: .isDirectory)
+                    let target = directory.appending(component: name, directoryHint: .notDirectory)
+                    if directoryInfo(directory) != nil, let file = metadata(target),
+                       file.st_mode & S_IFMT == S_IFREG, file.st_mode & 0o111 != 0 {
+                        executable = target.path
+                    }
+                }
+                rows.append(Entry(id: url, owner: app.url, label: url.lastPathComponent, kind: component.kind,
+                                  agent: nil, missing: false, binary: executable))
+            }
+        }
+        for item in report.items {
+            try Task.checkCancellation()
+            let owner = owners[item.url]
+            let missing = item.program.map { path in
+                // Never probe external, network or relative destinations to diagnose a missing program.
+                guard path.hasPrefix("/Applications/") || path.hasPrefix("/Library/") || path.hasPrefix(applications.home.path + "/"),
+                      !path.contains("//"), !path.contains("/../"), !path.contains("/./"),
+                      !ignored.overlaps(URL(filePath: path, directoryHint: .notDirectory)) else { return false }
+                let fd = Darwin.open(path, O_EVTONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC)
+                if fd < 0 { return errno == ENOENT }
+                close(fd)
+                return false
+            } ?? false
+            rows.append(Entry(id: item.url, owner: owner, label: item.label, kind: item.source.rawValue,
+                              agent: item, missing: missing, binary: owner == nil ? nil : item.program))
+        }
+        try Task.checkCancellation()
+        launch = report
+        entries = rows
+        skippedApps = skipped
+    }
+
+    public var canSaveBaseline: Bool { launch.canSaveBaseline && entries.count <= 2_000 }
+    public func baseline() -> StartupReport.Baseline? {
+        guard canSaveBaseline, var snapshot = launch.baseline() else { return nil }
+        var components = [String: String]()
+        for row in entries where row.agent == nil { components[row.pathKey] = row.targetKey }
+        snapshot.components = components
+        return snapshot
+    }
+
+    public struct Usage: Sendable {
+        public let cpu: Double?
+        public let memory: Int64
+    }
+
+    public func usage(in report: ProcessReport) -> [URL: Usage] {
+        usage(in: report, path: ProcessReport.path, current: { AppUsage.read(pid: $0) })
+    }
+
+    func usage(in report: ProcessReport, path: (pid_t) -> String?, current: (pid_t) -> AppUsage?) -> [URL: Usage] {
+        let byPath = Dictionary(grouping: entries.filter { $0.binary != nil }, by: \.binary)
+        guard !byPath.isEmpty else { return [:] }
+        var result = [URL: Usage]()
+        func add(_ pid: pid_t, cpu: Double?, memory: Int64) {
+            guard !Task.isCancelled, let executable = path(pid), let items = byPath[executable], items.count == 1,
+                  let entry = items.first, let sample = report.samples[pid], let live = current(pid),
+                  live.sameProcess(as: sample) else { return }
+            if let previous = result[entry.id] {
+                guard memory <= Int64.max - previous.memory else { return }
+                let sum = previous.cpu.flatMap { earlier in cpu.map { earlier + $0 } }
+                result[entry.id] = Usage(cpu: sum, memory: memory + previous.memory)
+            } else {
+                result[entry.id] = Usage(cpu: cpu, memory: memory)
+            }
+        }
+        for load in report.apps + report.background {
+            if load.helpers.isEmpty { add(load.id, cpu: load.cpu, memory: load.main.residentBytes) }
+            for helper in load.helpers { add(helper.id, cpu: helper.cpu, memory: helper.residentBytes) }
+        }
+        return result
+    }
+}

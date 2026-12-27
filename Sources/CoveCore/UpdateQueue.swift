@@ -51,7 +51,11 @@ public struct UpdateQueue: Sendable {
         self.items = items
     }
 
+    public typealias Quit = @Sendable (AppUpgrade) async -> Void
+    public typealias Change = @Sendable (AppUpgrade, ActivityRecord?) async -> Void
+
     public func install(using brew: BrewUpdates, isRunning: @Sendable (String) -> Bool,
+                        quit: Quit? = nil, change: Change? = nil,
                         shouldStop: () -> Bool, onResult: (ActivityRecord) -> Void = { _ in },
                         progress: (Int, String) -> Void) async -> [ActivityRecord] {
         var stopped: String?
@@ -64,9 +68,19 @@ public struct UpdateQueue: Sendable {
                 onResult(result)
             }
             if stopped == nil && (shouldStop() || Task.isCancelled) { stopped = "Queue stopped" }
-            if let stopped { record(skipped: stopped); continue }
+            if let stopped {
+                record(skipped: stopped)
+                await change?(app, records.last)
+                continue
+            }
+            await change?(app, nil)
             progress(index, app.name)
             do {
+                if let quit, isRunning(app.bundleID) {
+                    if shouldStop() || Task.isCancelled { throw CancellationError() }
+                    await quit(app)
+                    if shouldStop() || Task.isCancelled { throw CancellationError() }
+                }
                 guard !isRunning(app.bundleID) else { throw BrewError.running }
                 switch app {
                 case .brew(let item): try brew.upgrade(item) { _ in isRunning(item.bundleID) }
@@ -84,6 +98,7 @@ public struct UpdateQueue: Sendable {
                 if case BrewError.unconfirmed = error { stopped = "Previous install unconfirmed" }
                 record(error.localizedDescription)
             }
+            await change?(app, records.last)
         }
         return records
     }

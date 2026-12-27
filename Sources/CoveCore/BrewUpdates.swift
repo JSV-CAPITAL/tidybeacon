@@ -14,6 +14,7 @@ public struct BrewUpdate: Identifiable, Equatable, Sendable {
     public var appURL: URL { source.appURL }
     public var bundleID: String { source.bundleID }
     public let latest: String
+    public let requirements: String
     fileprivate let sha: String
     fileprivate let source: BrewInstall
 }
@@ -143,12 +144,39 @@ public struct BrewUpdates: Sendable {
                   info["version"] as? String == next, let sha = info["sha256"] as? String,
                   sha.wholeMatch(of: /[a-fA-F0-9]{64}/) != nil,
                   let dependencies = info["depends_on"] as? [String: Any],
-                  dependencies.keys.allSatisfy({ ["macos", "arch"].contains($0) }),
+                  let requirements = Self.compatibleRequirements(dependencies),
                   appURL(info["artifacts"]) == item.appURL else { continue }
-            updates.append(BrewUpdate(latest: next, sha: sha, source: item))
+            updates.append(BrewUpdate(latest: next, requirements: requirements, sha: sha, source: item))
         }
         guard seen.count == candidates.count else { throw BrewError.failed }
         return BrewReport(updates: updates, skipped: skipped + rows.count - updates.count)
+    }
+
+    // Only reviewed cask requirements can enter the queue. Re-evaluate them at install time.
+    static func compatibleRequirements(_ dependencies: [String: Any],
+                                       os: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String? {
+        guard dependencies.keys.allSatisfy({ ["macos", "arch"].contains($0) }) else { return nil }
+        var details = [String]()
+        if let value = dependencies["macos"], (value as? [String: Any])?.isEmpty != true {
+            guard let rule = value as? [String: [String]], rule.count == 1,
+                  let minimum = rule[">="], minimum.count == 1, let version = minimum.first,
+                  let required = AppVersion(version), let system = AppVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"),
+                  system >= required else { return nil }
+            details.append("macOS \(version) or later")
+        }
+        if let value = dependencies["arch"] {
+            #if arch(arm64)
+            let architecture = "arm"
+            #else
+            let architecture = "intel"
+            #endif
+            guard let targets = value as? [[String: Any]], targets.count <= 2,
+                  targets.allSatisfy({ $0.count == 2 && $0["bits"] as? Int == 64 &&
+                      ["arm", "intel"].contains($0["type"] as? String ?? "") }),
+                  targets.contains(where: { $0["type"] as? String == architecture }) else { return nil }
+            details.append(architecture == "arm" ? "Apple silicon" : "Intel")
+        }
+        return details.isEmpty ? "No additional cask requirements listed" : details.joined(separator: " · ")
     }
 
     private func casks(_ command: String, tokens: [String]) throws -> [[String: Any]] {

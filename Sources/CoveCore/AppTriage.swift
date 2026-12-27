@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -11,10 +12,13 @@ public struct AppTriage: Sendable {
 
     public let apps: [InstalledApp]
     public let skipped: Int
-    public let lastUsed: [URL: Date]
-    public let sizes: [URL: Int64]
-    public let footprints: [URL: Int64]
-    public let sources: [URL: String]
+    public fileprivate(set) var lastUsed: [URL: Date]
+    public fileprivate(set) var sizes: [URL: Int64]
+    public fileprivate(set) var footprints: [URL: Int64]
+    public fileprivate(set) var sources: [URL: String]
+    public fileprivate(set) var cached = Set<URL>()
+    public fileprivate(set) var processed = 0
+    public fileprivate(set) var cacheUnavailable = false
     private let copies: [String: [InstalledApp]]
     public let older: Set<URL>
 
@@ -33,6 +37,16 @@ public struct AppTriage: Sendable {
             for app in group where AppVersion(app.version).map({ $0 < newest }) == true { older.insert(app.url) }
         }
         self.older = older
+    }
+
+    public func availableUpdates(in report: UpdateCheck?) -> [URL: UpdateRow] {
+        guard let report else { return [:] }
+        let installed = Dictionary(apps.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        var results = [URL: UpdateRow]()
+        for row in report.rows where row.available {
+            if let app = installed[row.id], app.sameInstallation(as: row.app) { results[row.id] = row }
+        }
+        return results
     }
 
     public func copies(of app: InstalledApp) -> [InstalledApp] { copies[app.bundleID.lowercased()] ?? [] }
@@ -64,49 +78,109 @@ public struct AppTriage: Sendable {
     }
 }
 
+extension InstalledApp {
+    public func sameInstallation(as other: InstalledApp) -> Bool {
+        url == other.url && bundleID == other.bundleID && version == other.version &&
+            directoryStamp == other.directoryStamp && plistStamp == other.plistStamp
+    }
+}
+
+// Rank by recent estimates only. Review always remeasures the selected apps and their data.
+private struct BundleSize: Codable, Equatable {
+    let bytes: Int64
+    let date: Date
+
+    static func key(_ app: InstalledApp) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let stamps = try encoder.encode([app.directoryStamp, app.plistStamp])
+        return Data(SHA256.hash(data: stamps + Data(app.url.path.utf8)))
+    }
+}
+
 extension Applications {
     public func triage(measure: Bool, ignoring ignored: IgnoreList) throws -> AppTriage {
         try triage(measure: measure, ignoring: ignored, lastUse: spotlightLastUse)
     }
 
     public func manager(measuring order: AppTriage.Order, ignoring ignored: IgnoreList,
-                        brew: BrewUpdates? = nil) throws -> AppTriage {
+                        brew: BrewUpdates? = nil, refresh: Bool = false, progress: ((AppTriage) -> Void)? = nil) throws -> AppTriage {
         try triage(measure: order == .largest || order == .footprint, ignoring: ignored,
-                   manager: true, footprint: order == .footprint, brew: brew, lastUse: spotlightLastUse)
+                   manager: true, footprint: order == .footprint, brew: brew, refresh: refresh,
+                   progress: progress, lastUse: spotlightLastUse)
     }
 
     func triage(measure: Bool, ignoring ignored: IgnoreList, manager: Bool = false, footprint: Bool = false,
-                brew: BrewUpdates? = nil, lastUse: (URL) -> Date?) throws -> AppTriage {
+                brew: BrewUpdates? = nil, refresh: Bool = false, progress: ((AppTriage) -> Void)? = nil,
+                lastUse: (URL) -> Date?) throws -> AppTriage {
         let inventory = try manager ? managerInventory(ignoring: ignored) : scan()
-        var dates = [URL: Date]()
-        var sizes = [URL: Int64]()
-        var footprints = [URL: Int64]()
-        var sources = [URL: String]()
+        var result = AppTriage(apps: inventory.apps, skipped: inventory.skipped, lastUsed: [:], sizes: [:],
+                               footprints: [:], sources: [:])
+        progress?(result)
+        let file = SupportFile(home: home, filename: "AppSizes.json")
+        let previous = manager ? try? file.read() : nil
+        let saved = previous?.data.flatMap { try? JSONDecoder().decode([Data: BundleSize].self, from: $0) } ?? [:]
+        var keep = [Data: BundleSize]()
+        let now = Date.now
         let casks = (try? brew?.receiptPaths()) ?? []
         for app in inventory.apps {
             try Task.checkCancellation()
             guard !ignored.overlaps(app.url), let info = directoryInfo(app.url),
                   Stamp(info) == app.directoryStamp else { continue }
             if let date = lastUse(app.url), date.timeIntervalSince1970 > 0, date <= Date.now {
-                dates[app.url] = date
+                result.lastUsed[app.url] = date
             }
             if manager {
                 let receipt = app.url.appending(path: "Contents/_MASReceipt/receipt")
                 if directoryInfo(receipt.deletingLastPathComponent()) != nil, let info = metadata(receipt),
                    info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 {
-                    sources[app.url] = "App Store receipt"
-                } else if casks.contains(app.url) { sources[app.url] = "Homebrew receipt" }
+                    result.sources[app.url] = "App Store receipt"
+                } else if casks.contains(app.url) { result.sources[app.url] = "Homebrew receipt" }
+                let key = try BundleSize.key(app)
+                if !refresh, let prior = saved[key], prior.bytes >= 0, prior.date <= now,
+                   now.timeIntervalSince(prior.date) < 86_400 {
+                    result.sizes[app.url] = prior.bytes
+                    result.cached.insert(app.url)
+                    keep[key] = prior
+                }
             }
-            if footprint {
-                let measured = try autoreleasepool { try self.measure(app, ignoring: ignored) }
-                sizes[app.url] = measured.bytes
-                footprints[app.url] = measured.footprint
-            } else if measure {
-                sizes[app.url] = try autoreleasepool { try ToolItem.allocatedSize(app.url) }
+        }
+        if measure {
+            progress?(result)
+            var last = ContinuousClock.now
+            for app in inventory.apps {
+                try Task.checkCancellation()
+                result.processed += 1
+                guard !ignored.overlaps(app.url), let info = directoryInfo(app.url),
+                      Stamp(info) == app.directoryStamp else { continue }
+                if footprint {
+                    let item = try autoreleasepool { try self.measure(app, ignoring: ignored, bundleSize: result.sizes[app.url]) }
+                    result.sizes[app.url] = item.bytes
+                    result.footprints[app.url] = item.footprint
+                } else if result.sizes[app.url] == nil {
+                    result.sizes[app.url] = try autoreleasepool { try ToolItem.allocatedSize(app.url) }
+                }
+                if manager, !result.cached.contains(app.url), let size = result.sizes[app.url] {
+                    keep[try BundleSize.key(app)] = BundleSize(bytes: size, date: now)
+                }
+                if ContinuousClock.now - last >= .milliseconds(120) {
+                    progress?(result)
+                    last = .now
+                }
             }
         }
         try Task.checkCancellation()
-        return AppTriage(apps: inventory.apps, skipped: inventory.skipped, lastUsed: dates, sizes: sizes,
-                         footprints: footprints, sources: sources)
+        if manager, keep != saved || previous?.data != nil && saved.isEmpty {
+            do {
+                guard let previous else { throw SupportFile.Failure.storage }
+                if keep.isEmpty, let stamp = previous.stamp {
+                    try file.forget(stamp)
+                } else {
+                    _ = try file.write(JSONEncoder().encode(keep), replacing: previous.stamp)
+                }
+            } catch { result.cacheUnavailable = true }
+        }
+        try Task.checkCancellation()
+        return result
     }
 }

@@ -193,7 +193,7 @@ final class AppReleaseTests: XCTestCase {
         <enclosure url="https://iterm2.com/downloads/stable/iTerm2-3_7_11.zip" length="12"
         sparkle:version="3.7.11" sparkle:edSignature="\(encoded)"/></item>
         """
-        func parse(_ content: String, id: String = PublisherPackage.bundleID) -> AppRelease? {
+        func parse(_ content: String, id: String = PublisherPackage.iTerm.bundleID) -> AppRelease? {
             let xml = """
             <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
             <channel>\(content)</channel></rss>
@@ -217,9 +217,52 @@ final class AppReleaseTests: XCTestCase {
             XCTAssertNil(parse(item.replacingOccurrences(of: from, with: to))?.package)
         }
         let home = try fixture()
-        try install(home, "iTerm", id: PublisherPackage.bundleID, store: false)
+        try install(home, "iTerm", id: PublisherPackage.iTerm.bundleID, store: false)
         let app = try XCTUnwrap(Applications().inspect(home.appending(path: "iTerm.app")))
         XCTAssertNil(PublisherUpdate(app: app, package: archive))
+    }
+
+    func testAppCleanerMatchesOnlySignedStableZIPAndCompatibleBuild() throws {
+        let signature = Data(repeating: 2, count: 64).base64EncodedString()
+        let item = """
+        <item><sparkle:minimumSystemVersion>15.6</sparkle:minimumSystemVersion>
+        <enclosure url="https://github.com/freemacsoft/appcleaner/releases/download/3.7/AppCleaner_3.7.zip"
+        sparkle:shortVersionString="3.7.0" sparkle:version="4485" length="4148798"
+        sparkle:edSignature="\(signature)"/></item>
+        """
+        func parse(_ body: String, id: String = "net.freemacsoft.AppCleaner") -> AppRelease? {
+            let xml = """
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>\(body)</channel></rss>
+            """
+            return AppRelease.publisherRelease(Data(xml.utf8), id: id)
+        }
+        let release = try XCTUnwrap(parse(item))
+        let package = try XCTUnwrap(release.package)
+        XCTAssertEqual(package.signer, PublisherPackage.appCleaner)
+        XCTAssertEqual(package.url.absoluteString, "https://freemacsoft.net/downloads/AppCleaner_3.7.zip")
+        XCTAssertEqual(package.minimumSystem, "15.6")
+        XCTAssertEqual(package.bytes, 4_148_798)
+        XCTAssertFalse(package.authentic(Data(repeating: 0, count: Int(package.bytes))))
+        XCTAssertNil(parse(item, id: PublisherPackage.iTerm.bundleID)?.package)
+        XCTAssertNil(parse(item + item)?.package)
+        for (from, to) in [("github.com", "github.com.example"), ("https:", "http:"), ("3.7.zip", "3.8.zip"),
+                           ("download/3.7/", "download/beta/"), ("4485", "not-a-build"), ("15.6", "unknown"),
+                           (signature, "bad"), ("4148798", "999999999"), (".zip", ".zip?evil")] {
+            XCTAssertNil(parse(item.replacingOccurrences(of: from, with: to))?.package)
+        }
+        var plist: [String: Any] = ["CFBundleShortVersionString": "3.7", "CFBundleVersion": "4485", "LSMinimumSystemVersion": "13"]
+        XCTAssertTrue(package.matchesReplacement(plist))
+        for (field, value) in [("CFBundleShortVersionString", "3.6.8"), ("CFBundleVersion", "4486"),
+                               ("LSMinimumSystemVersion", "999"), ("LSMinimumSystemVersion", "invalid")] {
+            XCTAssertFalse(package.matchesReplacement(plist.merging([field: value]) { _, new in new }))
+        }
+        plist["LSMinimumSystemVersionByArchitecture"] = ["arm64": "999", "x86_64": "999"]
+        XCTAssertFalse(package.matchesReplacement(plist))
+        let home = try fixture()
+        try install(home, "AppCleaner", id: package.signer.bundleID, store: false)
+        let app = try XCTUnwrap(Applications().inspect(home.appending(path: "AppCleaner.app")))
+        XCTAssertNil(PublisherUpdate(app: app, package: package))
     }
 
     func testPublisherHelperTimeoutStopsBeforeInstallation() throws {

@@ -32,7 +32,7 @@ struct ContentView: View {
                     case .leftovers: LeftoverReview(workspace: workspace)
                     case .updates: AppUpdates(workspace: workspace)
                     case .browser: BrowserReview(workspace: workspace)
-                    case .startup: StartupReview(workspace: workspace)
+                    case .startup: StartupReview(workspace: workspace, metrics: metrics)
                     case .cloud: CloudReview(workspace: workspace)
                     case .photos: LibraryReview(workspace: workspace)
                     case .ai: AIReview(workspace: workspace)
@@ -90,7 +90,7 @@ struct ContentView: View {
             Confirmation(plan: plan) { workspace.confirm(plan) }
         }
         .sheet(item: $workspace.toolRequest) { request in
-            ToolConfirmation(request: request) { workspace.confirm(request) }
+            ToolConfirmation(request: request, updates: workspace.visibleUpdates) { workspace.confirm(request, quitTargets: $0) }
         }
         .confirmationDialog("Run a new Smart Scan?", isPresented: $workspace.confirmingRescan, titleVisibility: .visible) {
             Button("Rescan", role: .destructive) { workspace.startSmartScan(replacingSelection: true) }

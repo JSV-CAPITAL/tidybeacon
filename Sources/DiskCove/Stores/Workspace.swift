@@ -10,12 +10,16 @@ final class Workspace {
                 showingDocker = false
                 showingEnvironments = false
             }
+            if page != .startup { startupOwner = nil }
+            if oldValue == .downloads && page != .downloads { showingInstallers = false }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
             if page != .trash { trashDrive = nil; trashCleanupID = nil }
             if page != .activity { showingRecovery = false }
         }
     }
+    var showingInstallers = false
+    var startupOwner: URL?
     var showingRecovery = false
     var showingBrowserCare = false
     var showingDocker = false
@@ -72,6 +76,10 @@ final class Workspace {
             }
         }
     }
+    var pendingUpdates = PendingUpdates(saved: UserDefaults.standard.data(forKey: "pendingAppUpdates")) {
+        didSet { UserDefaults.standard.set(pendingUpdates.saved, forKey: "pendingAppUpdates") }
+    }
+    var updateRun: UpdateRun?
     var selectedUpgrades = Set<String>()
     var selectedHelpers = Set<URL>()
     var refreshDefinitions = false
@@ -535,7 +543,7 @@ final class Workspace {
         } receive: { self.integrityReport = $0 }
     }
 
-    func checkUpdates() {
+    func checkUpdates(resuming: Bool = false) {
         let source = includeBrew ? brew : nil
         runScan(.updates) { [applications, catalog, includeStore, includePublishers, excluded = maintenance.ignoredUpdates] _, progress in
             try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, includeStore: includeStore,
@@ -543,6 +551,7 @@ final class Workspace {
         } receive: {
             self.updates = $0
             self.maintenance.checkedVersions($0)
+            if resuming && self.page == .updates { self.reviewRemaining($0) }
         }
     }
 
@@ -659,7 +668,7 @@ final class Workspace {
         }
     }
 
-    func confirm(_ request: ToolRequest) {
+    func confirm(_ request: ToolRequest, quitTargets: [String: UpdateQuitTarget] = [:]) {
         guard toolRequest?.id == request.id, !moving, !scanning else { return }
         toolRequest = nil
         guard rulesAreCurrent() else { return }
@@ -713,6 +722,16 @@ final class Workspace {
                 guard let log = await prepareJournal(total) else { return }
                 journal = log
             } else { journal = nil }
+            if let queue = request.updateQueue {
+                pendingUpdates.begin(queue)
+                updateRun = UpdateRun(queue: queue)
+            }
+            let quit: UpdateQueue.Quit = { [applications] item in
+                await quitTargets[item.id]?.request(item, applications: applications)
+            }
+            let change: UpdateQueue.Change = { [self] item, result in
+                await noteUpdate(item, result: result)
+            }
             let results = await Task.detached(priority: .userInitiated) {
                 [self, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] () -> [ActivityRecord] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
@@ -747,7 +766,7 @@ final class Workspace {
                     return await plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                                       startup: startup, malware: malware, brew: brew,
                                       isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
-                                      shouldStop: stopping, record: record, progress: progress)
+                                      quit: quit, change: change, shouldStop: stopping, record: record, progress: progress)
                 case .advanced(let items):
                     return process(items) { advanced.clean([$0], ignoring: ignored, isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .mail(let items):
@@ -773,7 +792,7 @@ final class Workspace {
                         return [.startup(item, enabled: enabled, error: nil)]
                     } catch { return [.startup(item, enabled: enabled, error: error.localizedDescription)] }
                 case .upgrade(let queue):
-                    return await queue.install(using: brew, isRunning: appIsRunning,
+                    return await queue.install(using: brew, isRunning: appIsRunning, quit: quit, change: change,
                                         shouldStop: stopping, onResult: record, progress: progress)
                 case .leftovers(let items):
                     return leftovers.clean(items, isKnown: appIsKnown, batch: batch).map(ActivityRecord.tool)
@@ -787,6 +806,7 @@ final class Workspace {
                 }
             }.value
             operationStop = nil
+            updateRun = nil
             updatingApps = false
             if let refresh = results.first(where: { $0.kind == .definitions }) {
                 maintenance.protection.didRefresh(workspace: self, issue: refresh.failure)

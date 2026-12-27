@@ -6,6 +6,10 @@ extension Applications {
         currentApp(matching: app)?.version
     }
 
+    public func matchesForUpdate(_ app: InstalledApp) -> Bool {
+        currentApp(matching: app)?.sameInstallation(as: app) == true
+    }
+
     func currentApp(matching app: InstalledApp) -> InstalledApp? {
         guard roots.contains(where: { $0.path == app.url.deletingLastPathComponent().path }),
               let current = inspect(app.url), current.bundleID == app.bundleID,

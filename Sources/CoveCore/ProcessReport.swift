@@ -78,7 +78,7 @@ public struct ProcessReport: Sendable {
     public let incomplete: Bool
     /// Some processes or helpers lack consecutive counters for the latest interval.
     public let writesIncomplete: Bool
-    private let samples: [pid_t: AppUsage]
+    let samples: [pid_t: AppUsage]
 
     /// Positive observed writes from complete intervals within the requested window.
     /// Only live instances retain samples, for at most ten minutes. Writes are not net growth.
@@ -109,12 +109,14 @@ public struct ProcessReport: Sendable {
         var samples = [pid_t: AppUsage]()
         for pid in pids { samples[pid] = AppUsage.read(pid: pid, includeWrites: true) }
         return Self(apps: apps, samples: samples, previous: previous, date: .now,
-                    incomplete: count <= 0 || count >= capacity || samples.count != pids.count) { pid in
-            var bytes = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            let length = UInt32(bytes.count)
-            guard proc_pidpath(pid, &bytes, length) > 0 else { return nil }
-            return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-        }
+                    incomplete: count <= 0 || count >= capacity || samples.count != pids.count, executable: path)
+    }
+
+    static func path(_ pid: pid_t) -> String? {
+        var bytes = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = UInt32(bytes.count)
+        guard proc_pidpath(pid, &bytes, length) > 0 else { return nil }
+        return String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8)
     }
 
     init(apps: Applications, samples: [pid_t: AppUsage], previous: Self?, date: Date,

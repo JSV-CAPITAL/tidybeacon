@@ -72,7 +72,11 @@ struct ToolConfirmation: View {
     let request: ToolRequest
     @State private var filesReviewed = false
     @State private var appsReviewed = false
-    let confirm: () -> Void
+    @State private var quitApps = false
+    @State private var running = Set<String>()
+    @State private var targets: [String: UpdateQuitTarget] = [:]
+    let updates: UpdateCheck?
+    let confirm: ([String: UpdateQuitTarget]) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -112,7 +116,7 @@ struct ToolConfirmation: View {
                         }
                         if !plan.helpers.isEmpty {
                             Text("Disable at login").font(.headline).foregroundStyle(Color.ocean)
-                            Text("This can interrupt background features. Re-enable in Startup Items.")
+                            Text("This can interrupt background features. Re-enable in Background Items.")
                             ForEach(plan.helpers) { helper in
                                 Text(helper.label).fontWeight(.medium)
                                 Text(helper.program ?? helper.url.path).foregroundStyle(.secondary)
@@ -126,12 +130,7 @@ struct ToolConfirmation: View {
                         }
                         if let queue = plan.updates {
                             Text("App updates").font(.headline).foregroundStyle(Color.ocean)
-                            publisherNotice(queue)
-                            ForEach(queue.items) { update in
-                                Text("\(update.name)  ·  \(update.installed) → \(update.latest)").fontWeight(.medium)
-                                Text("\(shortPath(update.appURL))  ·  \(update.source)").foregroundStyle(.secondary)
-                                Divider()
-                            }
+                            updateRows(queue)
                         }
                     }.textSelection(.enabled).padding(12)
                 }.frame(height: 196).panel(12)
@@ -142,6 +141,7 @@ struct ToolConfirmation: View {
                     Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)
                 }
                 if plan.updates != nil {
+                    quitOption
                     Toggle("Allow the listed sources to replace these apps. TidyBeacon can’t undo an update.", isOn: $appsReviewed)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -207,7 +207,7 @@ struct ToolConfirmation: View {
                 }
                 Text(enabled
                     ? "Allow this helper to start for your account. Only enable software you recognize and trust."
-                    : "This can interrupt backups, syncing or updates. A running helper stays open. You can enable it again in Startup Items.")
+                    : "This can interrupt backups, syncing or updates. A running helper stays open. You can enable it again in Background Items.")
                 paths([item.url])
                 actions(enabled ? "Enable Startup" : "Disable Startup", destructive: false)
             case .cloud(let files):
@@ -218,19 +218,14 @@ struct ToolConfirmation: View {
                 actions("Remove Downloads", destructive: false)
             case .upgrade(let queue):
                 Text(queue.items.count == 1 ? "Update this app?" : "Update \(queue.items.count) apps?").font(.title.bold())
-                Text("Save your work and quit these apps first. Each source replaces one app at a time. Running apps are skipped. TidyBeacon can stop between apps and can’t undo an update.")
-                publisherNotice(queue)
+                Text("Save your work first. Each update is checked and installed separately. Apps still running are skipped. Completed updates can’t be undone.")
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(queue.items) { update in
-                            Text("\(update.name)  ·  \(update.installed) → \(update.latest)").font(.headline)
-                            Text("\(shortPath(update.appURL))  ·  \(update.source)")
-                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            Divider()
-                        }
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        updateRows(queue)
                     }.textSelection(.enabled).padding(12)
-                }.frame(height: queue.items.count == 1 ? 95 : 215).panel(12)
-                actions("Install Updates", destructive: false)
+                }.frame(height: queue.items.count == 1 ? 155 : 215).panel(12)
+                quitOption
+                actions(quitApps ? "Quit and Update" : "Install Updates", destructive: false)
             case .leftovers(let items):
                 Text("Move possible leftovers to Trash?").font(.title.bold())
                 Text("An app in another location may still use these files. Removing preferences can reset settings. Check each path before continuing.")
@@ -258,14 +253,44 @@ struct ToolConfirmation: View {
                 actions("Prune Build Cache")
             }
         }.fixedSize(horizontal: false, vertical: true).frame(width: 500, alignment: .leading).padding(24)
+        .onAppear {
+            guard let queue = request.updateQueue else { return }
+            for item in queue.items where appIsRunning(item.bundleID) {
+                running.insert(item.id)
+                if let row = updates?.rows.first(where: { $0.installable == item }) {
+                    targets[item.id] = UpdateQuitTarget(row)
+                }
+            }
+        }
     }
 
-    @ViewBuilder private func publisherNotice(_ queue: UpdateQueue) -> some View {
+    @ViewBuilder private var quitOption: some View {
+        if !targets.isEmpty {
+            Toggle("Ask \(targets.count) running \(targets.count == 1 ? "app" : "apps") to quit before updating", isOn: $quitApps)
+            Text("Only the marked apps will receive a normal quit request. A refusal, relaunch or timeout leaves that app for later.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func updateRows(_ queue: UpdateQueue) -> some View {
         ForEach(queue.items) { update in
-            if case .publisher(let app) = update {
-                Text("Download \(bytes(app.bytes)) from iterm2.com. TidyBeacon verifies the archive and signed app, then moves the old copy to Trash after replacement.")
-                    .fixedSize(horizontal: false, vertical: true)
+            Text("\(update.name)  ·  \(update.installed) → \(update.latest)").font(.headline)
+            Text("\(shortPath(update.appURL))  ·  \(update.source)")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if running.contains(update.id) {
+                Label(targets[update.id] == nil ? "Running · quit manually to include" :
+                      (quitApps ? "Running · will ask to quit" : "Running · will skip if still open"),
+                      systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
+            switch update {
+            case .brew(let app):
+                Text(app.requirements).font(.callout).foregroundStyle(.secondary)
+            case .publisher(let app):
+                let minimum = updates?.rows.first { $0.id == update.appURL }?.release?.minimumSystem
+                Text("Download \(bytes(app.bytes)) from \(app.downloadHost)\(minimum.map { " · macOS \($0) or later" } ?? ""). TidyBeacon checks the signature and compatibility before replacement, then moves the previous copy to Trash.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
         }
     }
 
@@ -295,7 +320,7 @@ struct ToolConfirmation: View {
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(title, role: destructive ? .destructive : nil, action: confirm)
+            Button(title, role: destructive ? .destructive : nil) { confirm(quitApps ? targets : [:]) }
                 .buttonStyle(.borderedProminent).tint(destructive ? .red : .action).disabled(disabled)
         }.controlSize(.large)
     }

@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.26.0
+## Getting around in 0.27.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -82,7 +82,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | Malware Scan | Set up optional ClamAV, update signatures, schedule checks, review protection history and restore quarantined downloads. |
 | App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
-| Startup Items | Spot new or changed helpers, review what they do and manage eligible startup settings for your account. |
+| Background Items | Trace services and extensions to their apps, inspect CPU and memory use, and manage eligible user agents. |
 | App Updates | Check app and macOS versions, read release notes, set reminders and review eligible updates together. |
 | App Manager | Rank apps by total footprint, compare installed versions, inspect helpers and extensions, reset selected data or uninstall apps. |
 | Leftovers | Find old files from removed apps. Optionally watch for apps moved to Trash while TidyBeacon is running. |
@@ -239,12 +239,15 @@ Search the same Applications folders for reasons developers give for requesting 
 
 For an eligible app, quit it, rescan and choose **Reset Permission**. Check the category, bundle ID and path. TidyBeacon rechecks the installation and registration, then asks [Apple’s tccutil](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos) to forget the current account’s decision for that app and category. Copies with the same bundle ID can share a decision. Activity reports whether macOS accepted the request. The app may ask again, and you can change your choice in System Settings. TidyBeacon never grants access or reads the privacy database.
 
-## Startup Items
+## Background Items
 
-Use search to identify a helper by label or program. TidyBeacon inspects `~/Library/LaunchAgents`, `/Library/LaunchAgents` and `/Library/LaunchDaemons`. **Enabled** describes the launch configuration. A helper may still be idle or subject to other background permissions. Use [Login Items in Settings](https://support.apple.com/guide/mac-help/mtusr003/mac) to review apps that open at login and background permissions.
-Choose **Save Baseline** after a complete review. TidyBeacon remembers the date and local fingerprints of the startup paths, labels and executable paths for the full scan, including filtered results. After a rescan, **Only new or changed** highlights new entries and changes to a label or executable path. This comparison cannot detect every edit to a configuration or binary. Grouping uses the app path when available. Descriptions use labels and cannot verify a publisher. **Mark All Reviewed** replaces the comparison. **Forget** removes it without changing startup settings.
+Open **Background Items** directly or use **Review Background Items** in an app profile to filter by owner. Search by app, label or program. Review embedded login helpers, XPC services, extensions and launch items alongside system and user startup entries. **Observed running** shows CPU and memory samples only for uniquely matched executables in your account. Missing readings can also mean the process is idle, recently launched or could not be identified. **Missing programs** flags possible leftovers for investigation. An unmounted volume can make a valid program look missing.
 
-**Editable only** shows eligible user agents. Review the executable and property list before choosing **Disable Startup** or **Enable Startup**. The change is limited to the current account’s launch setting. It persists across reboots and leaves the original property list and running processes alone. To reverse a change, reopen Startup Items and choose the opposite action. Disabling a helper may interfere with backups, updates or syncing.
+TidyBeacon inspects `~/Library/LaunchAgents`, `/Library/LaunchAgents` and `/Library/LaunchDaemons`. **Enabled** describes the launch configuration. A helper may still be idle or subject to other background permissions. Use [Login Items in Settings](https://support.apple.com/guide/mac-help/mtusr003/mac) to review apps that open at login and background permissions.
+
+Choose **Save Baseline** after a complete review. TidyBeacon remembers the date and local fingerprints of the startup paths, labels, executable paths and embedded components for the full scan, including filtered results. After a rescan, **Only new or changed** highlights new entries and changes to a label or executable path. This comparison cannot detect every edit to a configuration or binary. Grouping uses the app path when available. Descriptions use labels and cannot verify a publisher. **Mark All Reviewed** replaces the comparison. **Forget** removes it without changing startup settings.
+
+**Editable agents** shows eligible user agents. Review the executable and property list before choosing **Disable…** or **Enable…**. The change is limited to the current account’s launch setting. It persists across reboots and leaves the original property list and running processes alone. To reverse a change, reopen Background Items and choose the opposite action. Disabling a helper may interfere with backups, updates or syncing.
 
 Shared services, protected labels, ambiguous or unverified items and managed Macs are read-only. TidyBeacon checks enrollment locally, rechecks the file, program and launch settings before changes, and verifies the result afterward. If verification fails, rescan before retrying.
 
@@ -263,17 +266,19 @@ Use the **•••** menu to skip that release, get a reminder tomorrow or in a
 Open **Sources** to opt into extra checks for manual App Updates and manual Smart Scans with online updates enabled. Turn on **Remember my choices on this Mac** to retain those settings across launches. Turning it off forgets saved choices. Scheduled checks use only the public catalog.
 
 - **Mac App Store** sends up to 96 distinct bundle identifiers for receipt-bearing apps to Apple using your Mac’s region. Listings can differ from your account.
-- **Supported publishers and Sparkle feeds** requests release information for installed copies of Firefox, Google Chrome, Visual Studio Code, Rectangle, IINA, iTerm2, Transmission, VLC, Cyberduck, Stats, MonitorControl, HandBrake and OBS. Requests to publishers or GitHub can reveal which apps you have. TidyBeacon uses built-in endpoints and ignores arbitrary feeds declared by installed apps.
+- **Supported publishers and Sparkle feeds** requests release information for installed copies of Firefox, Google Chrome, Visual Studio Code, Rectangle, IINA, iTerm2, AppCleaner, Transmission, VLC, Cyberduck, Stats, MonitorControl, HandBrake and OBS. Requests to publishers or GitHub can reveal which apps you have. TidyBeacon uses built-in endpoints and ignores arbitrary feeds declared by installed apps.
 - **Check macOS** runs Apple’s `softwareupdate --list` separately on request. Review and install Apple updates in System Settings. A failed check or an unexpected response leaves availability unknown.
 
-If you use Homebrew, enable **Check Homebrew for in-app updates** under Sources. Manual checks here and manual Smart Scans with online updates enabled run the [Homebrew CLI](https://docs.brew.sh/Manpage), which can request package metadata online. Only simple, checksum-backed app bundles from the official cask repository with matching installed records qualify. Pinned, self-updating, complex, ambiguous and third-party packages are excluded. The public catalog alone cannot authorize installation.
+If you use Homebrew, enable **Check Homebrew for in-app updates** under Sources. Manual checks here and manual Smart Scans with online updates enabled run the [Homebrew CLI](https://docs.brew.sh/Manpage), which can request package metadata online. Only simple, checksum-backed app bundles from the official cask repository with matching installed records qualify. TidyBeacon checks supported minimum macOS and processor requirements at review and again at installation. Unsupported requirements, pinned versions, self-updating apps, complex packages, ambiguous matches and third-party packages are excluded. The public catalog alone cannot authorize installation.
 
-Save work and quit the apps. Choose **Review Update**, **Update Selected** or **Update All Eligible**. A search or filter limits the batch to matching rows. Verify the sources, versions and paths before confirming **Install Updates**. TidyBeacon processes one app at a time and skips running apps.
+Save work before updating. Choose **Review Update**, **Update Selected** or **Update All Eligible**. A search or filter limits the batch to matching rows. Verify the sources, versions and paths before confirming **Install Updates**. TidyBeacon processes one app at a time and shows each result. It skips running apps by default. When offered, **Quit and Update** asks the marked apps to quit normally. Only the exact running copies reviewed can receive this request. If an app stays open, TidyBeacon skips it.
 
 - Homebrew updates recheck package identity, checksum metadata, installed files and running state. Homebrew resolves the final package at installation time. TidyBeacon verifies the resulting receipt and app version before reporting success.
-- Direct publisher installation currently supports only eligible, user-owned stable copies of iTerm2 at `~/Applications/iTerm.app`. TidyBeacon rechecks release metadata, verifies the archive against a pinned signing key, checks the developer signature and requests a macOS Gatekeeper assessment before swapping the bundles. It checks the installed copy again and attempts to restore the previous copy if verification fails. On success the previous copy goes to Trash. Other publishers use their own update channels unless eligible through Homebrew.
+- Direct publisher installation supports eligible, user-owned stable copies of iTerm2 at `~/Applications/iTerm.app` and AppCleaner at `~/Applications/AppCleaner.app`. TidyBeacon rechecks release metadata, verifies the archive against a pinned signing key, checks the processor architecture, macOS compatibility and developer signature, and requests a macOS Gatekeeper assessment before swapping the bundles. It checks the installed copy again and attempts to restore the previous copy if verification fails. On success the previous copy goes to Trash. Other publishers use their own update channels unless eligible through Homebrew.
 
 **Stop After Current App** lets the active operation finish and skips the rest. A publisher failure or unconfirmed Homebrew install also stops the queue. Check **Activity → Updates** for each result, inspect any recovery paths and recheck installed versions before retrying. There is no automatic retry or general undo for updates.
+
+App Updates saves remaining app paths, bundle IDs, sources and version pairs on this Mac. After a stop or restart, use **Recheck & Review** to check enabled sources again. Only matching eligible versions return for confirmation. Changed offers and hidden apps stay pending until resolved or forgotten. **Remaining updates → Forget Queue** clears the list without modifying any apps.
 
 ## Automated health checks
 
@@ -334,7 +339,7 @@ Open **Scan Options → File locations** to choose Downloads (the default), Desk
 
 Choose **Review Tasks** after a manual Smart Scan. Nothing starts selected. **Select Recommended** chooses eligible app caches and logs at least 30 days old. Choose browser caches, installers, Xcode data, Mail downloads and personal files individually. Review the retained copy before selecting exact duplicates. For similar images, compare the separate file report and keep at least one image per group.
 
-Under **Maintenance**, choose eligible user startup helpers to disable or refresh ClamAV signatures if configured. A refresh goes online. Disabling a helper changes its future launch setting and can interrupt backups or syncing. Reverse it in Startup Items. Under **Updates**, select eligible Homebrew and publisher upgrades together. Save work and quit affected apps first. Other channels stay in App Updates.
+Under **Maintenance**, choose eligible user startup helpers to disable or refresh ClamAV signatures if configured. A refresh goes online. Disabling a helper changes its future launch setting and can interrupt backups or syncing. Reverse it in Background Items. Under **Updates**, select eligible Homebrew and publisher upgrades together. Save work and quit affected apps first. Other channels stay in App Updates.
 
 **Run Selected** shows all tasks before confirmation. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
 
@@ -393,9 +398,11 @@ Save your work before requesting a quit. TidyBeacon checks the process identity 
 
 ### App Manager
 
-App Manager lists app bundles in `/Applications`, `~/Applications` and one level of vendor subfolders. Vendor subfolder apps are for inspection only. Apple bundle IDs and TidyBeacon are skipped. **Copies only** filters the list to apps with matching bundle IDs for comparison. **Older copy** is relative to other installed copies with comparable numeric versions. Open the app to compare paths and versions. A matching update from an existing App Updates check links to its review.
+App Manager lists app bundles in `/Applications`, `~/Applications` and one level of vendor subfolders. Vendor subfolder apps are for inspection only. Apple bundle IDs and TidyBeacon are skipped. **Copies** filters the list to apps with matching bundle IDs for comparison. **Older copy** is relative to other installed copies with comparable numeric versions. Open the app to compare paths and versions. A matching update from an existing App Updates check links to its review.
 
-**Last used (oldest)** sorts by Spotlight dates. **Last used 90+ days ago** excludes recent and running apps and apps without a known date. Local App Store and Homebrew receipts can suggest an installation source. Dates may be incomplete and receipts do not establish publisher authenticity. Expand **Background helpers and extensions** for associated launch entries, embedded services, login helpers and extensions. Presence alone cannot tell you whether a helper is active.
+**Last used (oldest)** sorts by Spotlight dates. **Unused 90d** excludes recent and running apps and apps without a known date. Local App Store and Homebrew receipts can suggest an installation source. Dates may be incomplete and receipts do not establish publisher authenticity. Expand **Background helpers and extensions** for associated launch entries, embedded services, login helpers and extensions. Presence alone cannot tell you whether a helper is active.
+
+**Outdated** uses the last visible version check for each matching installation. Open **Leftovers** to find data from removed apps or **Installers** to review Downloads. App names appear before storage measurements finish. TidyBeacon can reuse local bundle sizes for up to 24 hours when the app and its metadata appear unchanged. Choose **Refresh** to remeasure. Library sizes and cleanup reviews are always checked again.
 
 Select **App size** to measure bundles or **Total footprint** to include identifiable Library data. Open a row for a fresh breakdown of optional files and protected data such as Application Support, containers, HTTP storage, WebKit and saved state. Shared data can appear under multiple copies. A footprint can be incomplete and is never a promise of recoverable space. Only confirmed selections enter the Trash estimate.
 

@@ -132,6 +132,71 @@ final class AppTriageTests: XCTestCase {
         XCTAssertTrue(try apps.prepare(XCTUnwrap(copies.first { $0.url == current })).sharedData)
     }
 
+    func testManagerStreamsInventoryThenUsesOnlyRecentMatchingBundleSizes() throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools")
+        let apps = Applications(home: root, applications: tools)
+        let alpha = try install("PrivateEditor", in: tools)
+        let beta = try install("Beta", in: tools)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        var snapshots = [AppTriage]()
+        let first = try apps.manager(measuring: .largest, ignoring: .init()) { snapshots.append($0) }
+        XCTAssertEqual(snapshots.first?.apps.count, 2)
+        XCTAssertTrue(try XCTUnwrap(snapshots.first).sizes.isEmpty)
+        XCTAssertTrue(first.cached.isEmpty)
+        XCTAssertEqual(first.processed, 2)
+        XCTAssertEqual(first.sizes.count, 2)
+        let file = root.appending(path: "Library/Application Support/DiskCove/AppSizes.json")
+        let archive = try Data(contentsOf: file)
+        XCTAssertNil(archive.range(of: Data("PrivateEditor".utf8)))
+        XCTAssertNil(archive.range(of: Data(root.path.utf8)))
+        let reopened = try Applications(home: root, applications: tools).manager(measuring: .name, ignoring: .init())
+        XCTAssertEqual(reopened.cached, [alpha, beta])
+        XCTAssertEqual(reopened.sizes, first.sizes)
+        let alphaApp = try XCTUnwrap(reopened.apps.first { $0.url == alpha })
+        XCTAssertNil(AppPlan([alphaApp], extras: []))
+
+        // An edit within the bundle can leave the top-level stamps unchanged.
+        try Data(repeating: 89, count: 131_072).write(to: alpha.appending(path: "Contents/MacOS/test"))
+        let fresh = try apps.managerReview(alphaApp, ignoring: .init())
+        XCTAssertGreaterThan(try XCTUnwrap(fresh.bytes), try XCTUnwrap(first.sizes[alpha]))
+        _ = try install("Beta", in: tools, version: "2.0")
+        let changed = try apps.manager(measuring: .largest, ignoring: .init())
+        XCTAssertEqual(changed.cached, [alpha])
+        let forced = try apps.manager(measuring: .largest, ignoring: .init(), refresh: true)
+        XCTAssertTrue(forced.cached.isEmpty)
+        XCTAssertEqual(forced.sizes[alpha], fresh.bytes)
+        let ignored = try apps.manager(measuring: .largest, ignoring: IgnoreList(paths: [alpha.path]))
+        XCTAssertEqual(ignored.cached, [beta])
+        XCTAssertNil(ignored.sizes[alpha])
+
+        try Data("broken".utf8).write(to: file)
+        let rebuilt = try apps.manager(measuring: .largest, ignoring: .init())
+        XCTAssertTrue(rebuilt.cached.isEmpty)
+        XCTAssertEqual(rebuilt.sizes, forced.sizes)
+    }
+
+    func testManagerDoesNotAssociateEarlierUpdatesWithAReinstalledCopy() throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools")
+        let apps = Applications(home: root, applications: tools)
+        let original = try install("Editor", in: tools)
+        _ = try install("Duplicate", in: tools, id: "org.example.Editor")
+        let inventory = try apps.manager(measuring: .name, ignoring: .init())
+        let app = try XCTUnwrap(inventory.apps.first { $0.url == original })
+        let match = CatalogMatch(app: app, status: .newer, latest: "3.0", token: "editor")
+        let check = UpdateCheck(rows: [UpdateRow(app: app, catalog: match, upgrade: nil, release: nil)],
+                                warnings: [], date: .now, catalogFailed: false)
+        XCTAssertEqual(Array(inventory.availableUpdates(in: check).keys), [original])
+        XCTAssertTrue(inventory.availableUpdates(in: nil).isEmpty)
+        try FileManager.default.moveItem(at: original, to: root.appending(path: "Previous.app"))
+        _ = try install("Editor", in: tools)
+        let replaced = try apps.manager(measuring: .name, ignoring: .init())
+        XCTAssertTrue(replaced.availableUpdates(in: check).isEmpty)
+        XCTAssertNotNil(try apps.managerReview(app, ignoring: .init()).blocked)
+    }
+
     func testAppComponentsUseExactPathsAndSkipLinkedExtensions() throws {
         let root = try fixture()
         let tools = root.appending(path: "Tools")

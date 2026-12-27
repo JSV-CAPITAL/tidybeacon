@@ -13,6 +13,7 @@ struct ManualUpdateSources: View {
             Text("Sends bundle identifiers of App Store purchases to Apple. Results use this Mac’s region and can differ from your account.")
             Toggle("Check supported publishers and Sparkle feeds", isOn: $workspace.includePublishers)
             Text("Requests to publishers or GitHub can reveal which apps are installed. Supported apps include \(AppRelease.publisherNames.formatted(.list(type: .and))).")
+            Text("Eligible copies of iTerm2 and AppCleaner in ~/Applications can update directly after verification.")
             if workspace.brew.available {
                 Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
                 Text("Runs brew, which can request package metadata online. You choose which updates to install.")
@@ -134,6 +135,10 @@ struct UpdateDetails: View {
                         if let minimum = row.release?.minimumSystem {
                             field("Requires", "macOS \(minimum) or later")
                         }
+                    }
+                    if !row.incompatible, let reason = row.manualUpdateReason {
+                        Label(reason, systemImage: "info.circle")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     if row.incompatible {
                         Label("This release requires a newer macOS version.", systemImage: "exclamationmark.triangle")

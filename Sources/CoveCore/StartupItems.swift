@@ -62,6 +62,8 @@ public struct StartupReport: Sendable {
     public struct Baseline: Codable, Sendable {
         public let date: Date
         fileprivate let targets: [String: String]
+        var components: [String: String]?
+        public var includesComponents: Bool { components != nil }
 
         public enum Change: String, Sendable { case new = "New", changed = "Target changed" }
         public func change(for item: StartupItem) -> Change? {

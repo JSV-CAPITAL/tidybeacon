@@ -30,6 +30,7 @@ public struct CarePlan: Sendable {
     public func execute(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage, mail: MailDownloads,
                         startup: StartupItems, malware: MalwareScanner, brew: BrewUpdates,
                         isRunning: @Sendable (String) -> Bool, xcodeIsBusy: @Sendable () -> Bool,
+                        quit: UpdateQueue.Quit? = nil, change: UpdateQueue.Change? = nil,
                         shouldStop: @Sendable () -> Bool, record: @Sendable (ActivityRecord) -> Void = { _ in },
                         progress: @Sendable (Int, String) -> Void) async -> [ActivityRecord] {
         guard !conflicts(with: ignored), !shouldStop() else { return [] }
@@ -59,7 +60,7 @@ public struct CarePlan: Sendable {
         // An unconfirmed install must end the run. Homebrew already enforces that within its queue.
         if let updates, !shouldStop() {
             let offset = results.count
-            results += await updates.install(using: brew, isRunning: isRunning, shouldStop: shouldStop, onResult: record) { index, name in
+            results += await updates.install(using: brew, isRunning: isRunning, quit: quit, change: change, shouldStop: shouldStop, onResult: record) { index, name in
                 progress(offset + index, "Checking and updating \(name)")
             }
         }

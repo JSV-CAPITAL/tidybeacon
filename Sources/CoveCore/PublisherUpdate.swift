@@ -12,44 +12,95 @@ extension UpdateRow {
     }
 }
 
-// Pinned to the stable iTerm2 release plist. A signing key rotation requires a reviewed change here.
+// Pinned from the signed stable apps. A signing key rotation requires a reviewed change here.
 struct PublisherPackage: Equatable, Sendable {
-    static let bundleID = "com.googlecode.iterm2"
-    static let feed = "iterm2.com/appcasts/final_modern.xml"
-    static let key = "xdqAa0KXBPhMbUrutVTe87i6U7yWf7WKaCeRG7AAZ0w="
+    struct Signer: Equatable, Sendable {
+        let bundleID: String
+        let name: String
+        let feed: String
+        let key: String
+        let team: String
+    }
+
+    static let iTerm = Signer(bundleID: "com.googlecode.iterm2", name: "iTerm", feed: "iterm2.com/appcasts/final_modern.xml",
+                              key: "xdqAa0KXBPhMbUrutVTe87i6U7yWf7WKaCeRG7AAZ0w=", team: "H7V7XYVQ7D")
+    static let appCleaner = Signer(bundleID: "net.freemacsoft.AppCleaner", name: "AppCleaner",
+                                   feed: "freemacsoft.net/appcleaner/updates.xml",
+                                   key: "O2Epgi8/fPuiTm7z9VyPvqf1vHWwiy1CisTVwEqd5EY=", team: "X85ZX835W9")
+    let signer: Signer
+    let build: String
+    let minimumSystem: String
     let version: String
     let url: URL
     let bytes: Int64
     let signature: Data
 
-    init?(enclosure: XMLElement, version: String) {
+    init?(enclosure: XMLElement, id: String, version: String, minimumSystem: String) {
         func attribute(_ name: String) -> String? {
             enclosure.attributes?.first { $0.name == name }?.stringValue
         }
-        let file = "iTerm2-" + version.replacingOccurrences(of: ".", with: "_") + ".zip"
-        let address = "https://iterm2.com/downloads/stable/" + file
         guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil, AppVersion(version) != nil,
-              attribute("sparkle:version") == version, attribute("url") == address, let url = URL(string: address),
+              AppVersion(minimumSystem) != nil, let build = attribute("sparkle:version") else { return nil }
+        let address: String
+        switch id {
+        case Self.iTerm.bundleID:
+            signer = Self.iTerm
+            let file = "iTerm2-" + version.replacingOccurrences(of: ".", with: "_") + ".zip"
+            address = "https://iterm2.com/downloads/stable/" + file
+            guard build == version, attribute("url") == address else { return nil }
+        case Self.appCleaner.bundleID:
+            signer = Self.appCleaner
+            let tag = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
+            let file = "AppCleaner_\(tag).zip"
+            // Use the author's direct mirror. The GitHub enclosure redirects to a temporary URL.
+            address = "https://freemacsoft.net/downloads/" + file
+            guard build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil,
+                  attribute("sparkle:shortVersionString") == version,
+                  attribute("url") == "https://github.com/freemacsoft/appcleaner/releases/download/\(tag)/\(file)"
+            else { return nil }
+        default: return nil
+        }
+        guard let url = URL(string: address),
               let bytes = Int64(attribute("length") ?? ""), (1...134_217_728).contains(bytes),
               let signature = Data(base64Encoded: attribute("sparkle:edSignature") ?? ""), signature.count == 64
         else { return nil }
+        self.build = build
+        self.minimumSystem = minimumSystem
         self.version = version
         self.url = url
         self.bytes = bytes
         self.signature = signature
     }
 
+    func matchesReplacement(_ plist: [String: Any]) -> Bool {
+        guard let versionString = plist["CFBundleShortVersionString"] as? String,
+              AppVersion(versionString) == AppVersion(version),
+              plist["CFBundleVersion"] as? String == build,
+              let minimum = plist["LSMinimumSystemVersion"] as? String, AppRelease.supportsSystem(minimum)
+        else { return false }
+        if let requirements = plist["LSMinimumSystemVersionByArchitecture"] {
+            guard let versions = requirements as? [String: String] else { return false }
+            #if arch(arm64)
+            let required = versions["arm64"]
+            #else
+            let required = versions["x86_64"]
+            #endif
+            if let required, !AppRelease.supportsSystem(required) { return false }
+        }
+        return true
+    }
+
     func authentic(_ data: Data) -> Bool {
-        guard data.count == bytes, let raw = Data(base64Encoded: Self.key),
+        guard data.count == bytes, let raw = Data(base64Encoded: signer.key),
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw) else { return false }
         return key.isValidSignature(signature, for: data)
     }
 
     func download() async throws -> Data {
         let catalog = AppCatalog()
-        guard let feed = URL(string: "https://" + Self.feed) else { throw PublisherError.changed }
+        guard let feed = URL(string: "https://" + signer.feed) else { throw PublisherError.changed }
         let metadata = try await catalog.fetchRelease(feed)
-        guard let release = AppRelease.publisherRelease(metadata, id: Self.bundleID), !release.requiresNewerSystem,
+        guard let release = AppRelease.publisherRelease(metadata, id: signer.bundleID), !release.requiresNewerSystem,
               release.package == self else { throw PublisherError.changed }
         let session = AppCatalog.session(timeout: 90)
         defer { session.invalidateAndCancel() }
@@ -89,6 +140,7 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     public var installed: String { app.version }
     public var latest: String { package.version }
     public var bytes: Int64 { package.bytes }
+    public var downloadHost: String { package.url.host ?? "" }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.appURL == rhs.appURL && lhs.app.directoryStamp == rhs.app.directoryStamp &&
@@ -96,31 +148,43 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     }
 
     init?(app: InstalledApp, package: PublisherPackage) {
-        guard let installed = AppVersion(app.version), let offered = AppVersion(package.version), installed < offered,
-              Self.eligible(app) else { return nil }
         self.app = app
         self.package = package
+        guard let installed = AppVersion(app.version), let offered = AppVersion(package.version), installed < offered,
+              AppRelease.supportsSystem(package.minimumSystem), eligible() else { return nil }
     }
 
-    private static func eligible(_ app: InstalledApp) -> Bool {
+    private func eligible() -> Bool {
         let apps = Applications()
         let parent = apps.home.appending(path: "Applications", directoryHint: .isDirectory)
-        guard app.url.path == parent.appending(path: "iTerm.app").path,
+        guard app.url.path == parent.appending(path: package.signer.name + ".app").path,
               let root = directoryInfo(parent), root.st_uid == getuid(), root.st_mode & 0o022 == 0,
               apps.stillInstalled(app), (try? apps.shared(app)) == false,
               trusted(app), apps.stillInstalled(app) else { return false }
         return true
     }
 
-    private static func trusted(_ app: InstalledApp) -> Bool {
-        guard app.bundleID == PublisherPackage.bundleID, app.name == "iTerm", app.blocked == nil,
+    private func trusted(_ app: InstalledApp, replacement: Bool = false) -> Bool {
+        let signer = package.signer
+        guard app.bundleID == signer.bundleID, app.name == signer.name, app.blocked == nil,
               let info = directoryInfo(app.url), info.st_uid == getuid(), info.st_mode & 0o022 == 0,
               metadata(app.url.appending(path: "Contents/_MASReceipt")) == nil, errno == ENOENT,
               let plist = try? Applications().readPlist(app.url), plist.stamp == app.plistStamp,
-              plist.dict["SUPublicEDKey"] as? String == PublisherPackage.key,
-              plist.dict["SUFeedURL"] as? String == "https://" + PublisherPackage.feed else { return false }
+              plist.dict["SUPublicEDKey"] as? String == signer.key,
+              plist.dict["SUFeedURL"] as? String == "https://" + signer.feed else { return false }
+        if replacement {
+            guard package.matchesReplacement(plist.dict), let binary = plist.dict["CFBundleExecutable"] as? String else { return false }
+            let executable = app.url.appending(path: "Contents/MacOS").appending(component: binary)
+            #if arch(arm64)
+            let cpu = CPU_TYPE_ARM64
+            #else
+            let cpu = CPU_TYPE_X86_64
+            #endif
+            guard let cpus = CFBundleCopyExecutableArchitecturesForURL(executable as CFURL) as? [NSNumber],
+                  cpus.contains(NSNumber(value: cpu)) else { return false }
+        }
         let rule = """
-        anchor apple generic and identifier "com.googlecode.iterm2" and certificate leaf[subject.OU] = "H7V7XYVQ7D"
+        anchor apple generic and identifier "\(signer.bundleID)" and certificate leaf[subject.OU] = "\(signer.team)"
         and certificate 1[field.1.2.840.113635.100.6.2.6] exists
         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
         """
@@ -135,9 +199,13 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     }
 
     public func install(isRunning: @Sendable (String) -> Bool) async throws {
+        try await install(isRunning: isRunning) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    }
+
+    func install(isRunning: @Sendable (String) -> Bool, retire: @Sendable (URL) throws -> Void) async throws {
         try Task.checkCancellation()
         guard !isRunning(bundleID) else { throw BrewError.running }
-        guard Self.eligible(app) else { throw PublisherError.changed }
+        guard eligible() else { throw PublisherError.changed }
         let data = try await package.download()
         try Task.checkCancellation()
         let parent = appURL.deletingLastPathComponent()
@@ -159,23 +227,23 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         try input.write(contentsOf: data)
         try input.seek(toOffset: 0)
         try Self.run("/usr/bin/ditto", ["-x", "-k", "-", stage.path], input: input)
-        let target = stage.appending(path: "iTerm.app", directoryHint: .isDirectory)
-        guard let candidate = Applications().inspect(target), candidate.version == latest, Self.trusted(candidate)
+        let target = stage.appending(path: appURL.lastPathComponent, directoryHint: .isDirectory)
+        guard let candidate = Applications().inspect(target), trusted(candidate, replacement: true)
         else { throw PublisherError.untrusted }
         try Self.run("/usr/sbin/spctl", ["--assess", "--type", "execute", target.path])
         try Task.checkCancellation()
         guard let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current),
-              current.st_mode & 0o077 == 0, Self.eligible(app) else { throw PublisherError.changed }
+              current.st_mode & 0o077 == 0, eligible() else { throw PublisherError.changed }
         guard !isRunning(bundleID) else { throw BrewError.running }
         do {
             try Self.swap(app, candidate) { installed in
-                installed.version == latest && Self.trusted(installed)
+                trusted(installed, replacement: true)
             }
             preserve = true
             guard let old = directoryInfo(target), TrashRecovery.sameObject(app.directoryStamp, old) else {
                 throw PublisherError.inspect(stage.path)
             }
-            try FileManager.default.trashItem(at: target, resultingItemURL: nil)
+            try retire(target)
             preserve = false
         } catch PublisherError.inspect {
             preserve = true

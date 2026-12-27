@@ -13,15 +13,23 @@ public struct AppComponents: Sendable {
 
     // A name or a shared vendor ID alone doesn't establish which app a helper belongs to.
     public init(app: InstalledApp, startup: StartupItems, ignoring ignored: IgnoreList) throws {
+        let report = try startup.scan()
+        try self.init(app: app, report: report, ignoring: ignored, partial: report.skipped > 0 || !report.warnings.isEmpty)
+    }
+
+    init(app: InstalledApp, report: StartupReport, ignoring ignored: IgnoreList, partial: Bool = false) throws {
         let contents = app.url.appending(path: "Contents", directoryHint: .isDirectory)
         guard !ignored.overlaps(app.url), let root = directoryInfo(app.url), Stamp(root) == app.directoryStamp,
               directoryInfo(contents) != nil else { throw CocoaError(.fileReadNoPermission) }
-        let report = try startup.scan()
-        var partial = report.skipped > 0 || !report.warnings.isEmpty
+        var partial = partial
         var items = [Entry]()
         for helper in report.items {
             guard let program = helper.program, program.hasPrefix(contents.path + "/"),
-                  URL(filePath: program).standardizedFileURL.path == program, !ignored.overlaps(helper.url) else { continue }
+                  URL(filePath: program).standardizedFileURL.path == program, !ignored.overlaps(helper.url),
+                  let parent = directoryInfo(URL(filePath: program).deletingLastPathComponent()),
+                  parent.st_dev == root.st_dev, let binary = metadata(URL(filePath: program)),
+                  binary.st_mode & S_IFMT == S_IFREG, binary.st_dev == root.st_dev,
+                  binary.st_flags & UInt32(SF_DATALESS) == 0, binary.st_mode & 0o111 != 0 else { continue }
             items.append(Entry(url: helper.url, kind: helper.source.rawValue))
         }
         for (folder, suffix, kind) in [

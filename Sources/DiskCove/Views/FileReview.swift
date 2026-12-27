@@ -86,6 +86,12 @@ struct FileReview: View {
             }
         }
         .quickLookPreview($preview)
+        .onAppear {
+            if report.scope == .downloads && workspace.showingInstallers {
+                category = .installers
+                workspace.showingInstallers = false
+            }
+        }
         .task(id: key) {
             if !key.query.search.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }

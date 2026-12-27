@@ -191,7 +191,7 @@ public struct Applications: Sendable {
     }
 
     // Measuring never creates a removal plan or reusable selection.
-    func measure(_ app: InstalledApp, ignoring ignored: IgnoreList) throws -> InstalledApp {
+    func measure(_ app: InstalledApp, ignoring ignored: IgnoreList, bundleSize: Int64? = nil) throws -> InstalledApp {
         guard !ignored.overlaps(app.url), var review = inspect(app.url),
               review.directoryStamp == app.directoryStamp, review.plistStamp == app.plistStamp else {
             var changed = app
@@ -199,7 +199,7 @@ public struct Applications: Sendable {
             return changed
         }
         review.blocked = app.blocked
-        review.readOnlyBytes = try ToolItem.allocatedSize(app.url)
+        review.readOnlyBytes = try bundleSize ?? ToolItem.allocatedSize(app.url)
         return try collect(review, ignoring: ignored, measureOnly: true)
     }
 

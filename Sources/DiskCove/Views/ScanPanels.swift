@@ -82,6 +82,41 @@ struct StartPanel: View {
     }
 }
 
+private struct UpdateProgress: View {
+    let run: UpdateRun
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(run.queue.items) { item in
+                        HStack {
+                            Text(item.name).bold().lineLimit(1)
+                            Text("\(item.installed) → \(item.latest)").foregroundStyle(.secondary)
+                            Spacer()
+                            if let result = run.results[item.id] {
+                                if let reason = result.updateSkip {
+                                    Text(reason).foregroundStyle(.secondary)
+                                } else if result.failed {
+                                    Label("Needs review", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                } else {
+                                    Label("Verified", systemImage: "checkmark.circle").foregroundStyle(.green)
+                                }
+                            } else if run.current == item.id {
+                                ProgressView().controlSize(.small).accessibilityLabel("Updating \(item.name)")
+                            } else {
+                                Text("Queued").foregroundStyle(.secondary)
+                            }
+                        }.accessibilityElement(children: .combine)
+                    }
+                }
+            }.onChange(of: run.current) { _, id in
+                if let id { scroll.scrollTo(id, anchor: .center) }
+            }
+        }.frame(width: 470, height: CGFloat(min(4, run.queue.items.count)) * 34).padding().panel(16)
+    }
+}
+
 struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,10 +133,14 @@ struct ProgressPanel: View {
 
     var body: some View {
         VStack(spacing: 21) {
-            BeaconScene(scanning: !reduceMotion && workspace.moveTotal == nil)
-                .frame(width: 288, height: 158)
-                .background(Color.ink, in: RoundedRectangle(cornerRadius: 20))
-                .clipShape(RoundedRectangle(cornerRadius: 20))
+            if let run = workspace.updateRun {
+                UpdateProgress(run: run)
+            } else {
+                BeaconScene(scanning: !reduceMotion && workspace.moveTotal == nil)
+                    .frame(width: 288, height: 158)
+                    .background(Color.ink, in: RoundedRectangle(cornerRadius: 20))
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+            }
             VStack(spacing: 9) {
                 Text(workspace.phase).font(.title.bold()).multilineTextAlignment(.center)
                     .lineLimit(3).truncationMode(.middle)

@@ -55,9 +55,9 @@ struct CareMaintenance: View {
         HStack {
             Text("Disable at login").font(.title2.bold())
             Spacer()
-            Button("Startup Items") { workspace.openCheck(.agents) }
+            Button("Background Items") { workspace.openCheck(.agents) }
         }
-        Text("Select only helpers you recognize. Disabling a helper may stop backups, syncing or other features after your next login. Re-enable it in Startup Items.")
+        Text("Select only helpers you recognize. Disabling a helper may stop backups, syncing or other features after your next login. Re-enable it in Background Items.")
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if helpers.isEmpty {
             Text("No editable, enabled user helpers in this scan.").foregroundStyle(.secondary)

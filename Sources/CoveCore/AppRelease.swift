@@ -14,10 +14,14 @@ public struct AppRelease: Sendable {
     public static var publisherNames: [String] { sources.values.map(\.name).sorted() }
 
     var requiresNewerSystem: Bool {
-        guard let minimumSystem, let required = AppVersion(minimumSystem) else { return false }
+        minimumSystem.map { !Self.supportsSystem($0) } ?? false
+    }
+
+    static func supportsSystem(_ minimum: String) -> Bool {
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        guard let current = AppVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)") else { return true }
-        return current < required
+        guard let required = AppVersion(minimum),
+              let current = AppVersion("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)") else { return false }
+        return current >= required
     }
 
     // The Homebrew receipt and checksum checks remain mandatory. A conflicting release vetoes automation.
@@ -71,7 +75,10 @@ public struct AppRelease: Sendable {
             notes: "github.com/rxhanson/Rectangle/releases"),
         "com.colliderli.iina": .init(name: "IINA", format: .sparkle, endpoint: "iina.io/appcast.xml",
             website: "iina.io", notes: "github.com/iina/iina/releases"),
-        PublisherPackage.bundleID: .init(name: "iTerm", format: .sparkle, endpoint: PublisherPackage.feed,
+        PublisherPackage.appCleaner.bundleID: .init(name: PublisherPackage.appCleaner.name, format: .sparkle,
+            endpoint: PublisherPackage.appCleaner.feed, website: "freemacsoft.net/appcleaner/",
+            notes: "freemacsoft.net/appcleaner/releasenotes.html"),
+        PublisherPackage.iTerm.bundleID: .init(name: PublisherPackage.iTerm.name, format: .sparkle, endpoint: PublisherPackage.iTerm.feed,
             website: "iterm2.com", notes: "iterm2.com/downloads.html"),
         "com.microsoft.VSCode": .init(name: "Visual Studio Code", format: .code,
             endpoint: "update.code.visualstudio.com/api/releases/stable", website: "code.visualstudio.com",
@@ -231,8 +238,9 @@ public struct AppRelease: Sendable {
             }
             let minimum = field("minimumSystemVersion")
             guard minimum.map({ AppVersion($0) != nil }) != false else { continue }
-            let package = id == PublisherPackage.bundleID && minimum != nil && item.elements(forName: "enclosure").count == 1
-                ? PublisherPackage(enclosure: enclosure, version: text) : nil
+            let package = item.elements(forName: "enclosure").count == 1 ? minimum.flatMap {
+                PublisherPackage(enclosure: enclosure, id: id, version: text, minimumSystem: $0)
+            } : nil
             newest = (version, text, minimum, package)
         }
         return newest.map { ($0.display, $0.minimum, $0.package) }
