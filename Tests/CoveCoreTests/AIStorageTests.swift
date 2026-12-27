@@ -29,6 +29,23 @@ final class AIStorageTests: XCTestCase {
         return dir
     }
 
+    func testRepeatedHubWeightIDsRequireMatchingSizesAndWorkAcrossFamilies() throws {
+        let root = try fixture()
+        let first = try cache(root)
+        let storage = AIStorage(home: root)
+        let other = first.deletingLastPathComponent().appending(path: "models--another--Test", directoryHint: .isDirectory)
+        let blob = try write(other, "blobs/" + blobID)
+        let snapshot = other.appending(path: "snapshots/" + revision)
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: snapshot.appending(path: "model.tflite").path,
+                                  withDestinationPath: "../../blobs/" + blobID)
+        let report = try storage.scan { _ in false }
+        XCTAssertEqual(report.repeatedWeights, [first, other])
+        XCTAssertEqual(report.possibleCopies, [first, other])
+        try Data("different".utf8).write(to: blob)
+        XCTAssertTrue(try storage.scan { _ in false }.possibleCopies.isEmpty)
+    }
+
     func testOnlyReviewedModelMovesAndOllamaRemainsReadOnly() throws {
         let root = try fixture()
         let storage = AIStorage(home: root)

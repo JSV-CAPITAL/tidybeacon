@@ -39,6 +39,8 @@ struct ScanOptions: View {
                 .foregroundStyle(.secondary)
             Divider()
             Text("Manual scans only").font(.headline)
+            Toggle("Include Advanced Cleanup", isOn: $maintenance.deep)
+            Text("Review old package caches, app data and diagnostics. Incomplete installers are checked only when Downloads is selected.").foregroundStyle(.secondary)
             Toggle("Measure Trash on this Mac and connected drives", isOn: $maintenance.trash)
             Text("macOS may request access. Deletion always requires separate review.").foregroundStyle(.secondary)
             Toggle("Include ClamAV Quick Scan", isOn: $maintenance.malware)
@@ -104,7 +106,12 @@ struct AssistantView: View {
 
     private var healthAlerts: some View {
         ForEach(HealthSignal.allCases.filter { metrics.health.active[$0] != nil }, id: \.self) { signal in
-            alertRow(signal.rawValue, tab: signal == .cpu || signal == .memory ? .apps : .health)
+            let tab: MonitorTab = switch signal {
+            case .storage: .storage
+            case .cpu, .memory: .apps
+            case .thermal: .health
+            }
+            alertRow(signal.rawValue, tab: tab)
         }
     }
 

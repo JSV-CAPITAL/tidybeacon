@@ -95,7 +95,19 @@ public struct TrashPlan: Identifiable, Sendable {
         process(ignoring: ignored, progress: progress) { try move($0); return nil }
     }
 
-    func process(ignoring ignored: IgnoreList, shouldStop: () -> Bool = { false }, progress: (Int) -> Void,
+    public func moveRecording(ignoring ignored: IgnoreList, shouldStop: @Sendable () -> Bool,
+                              record: @Sendable (ActivityRecord) -> Void, progress: @Sendable (Int) -> Void) -> [ActivityRecord] {
+        var results = [ActivityRecord]()
+        _ = process(ignoring: ignored, shouldStop: shouldStop, record: {
+            let entry = ActivityRecord.file($0)
+            record(entry)
+            results.append(entry)
+        }, progress: progress, move: TrashRecovery.trash)
+        return results
+    }
+
+    func process(ignoring ignored: IgnoreList, shouldStop: () -> Bool = { false },
+                 record: (Receipt) -> Void = { _ in }, progress: (Int) -> Void,
                          move: (URL) throws -> TrashRecovery?) -> [Receipt] {
         var receipts = [Receipt]()
         for file in files {
@@ -129,7 +141,9 @@ public struct TrashPlan: Identifiable, Sendable {
                     return error.localizedDescription
                 }
             }
-            receipts.append(Receipt(file: file, failure: error, recovery: recovery))
+            let receipt = Receipt(file: file, failure: error, recovery: recovery)
+            receipts.append(receipt)
+            record(receipt)
             if receipts.count.isMultiple(of: 10) || receipts.count == files.count { progress(receipts.count) }
         }
         return receipts

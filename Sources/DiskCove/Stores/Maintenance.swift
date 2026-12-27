@@ -95,6 +95,7 @@ final class Maintenance {
     var compareImages: Bool { didSet { defaults.set(compareImages, forKey: "smartImages") } }
     let home: URL
     var mail: Bool { didSet { defaults.set(mail, forKey: "careMail") } }
+    var deep: Bool { didSet { defaults.set(deep, forKey: "careDeep") } }
     var trash: Bool { didSet { defaults.set(trash, forKey: "careTrash") } }
     var updates: Bool { didSet { defaults.set(updates, forKey: "careUpdates") } }
     var signatures: Bool { didSet { defaults.set(!signatures, forKey: "skipSignatures") } }
@@ -104,6 +105,7 @@ final class Maintenance {
     init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.defaults = defaults
         protection = Protection(defaults: defaults)
+        deep = defaults.bool(forKey: "careDeep")
         trash = defaults.bool(forKey: "careTrash")
         watchApps = defaults.bool(forKey: "malwareApps")
         appsAnchor = defaults.object(forKey: "appsAnchor") as? Date ?? .now

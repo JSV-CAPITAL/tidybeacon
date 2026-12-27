@@ -10,8 +10,23 @@ struct HealthBadge: View {
     }
 }
 
+struct FreeSpaceTarget: View {
+    let metrics: Metrics
+
+    var body: some View {
+        Picker("Free space target", selection: Binding(get: { metrics.health.limitGB }, set: { value in
+            metrics.health.limitGB = value
+            metrics.refresh()
+            if let sample = metrics.latest { metrics.health.check(sample, freeBytes: metrics.disk?.available) }
+        })) {
+            ForEach(HealthMonitor.limits, id: \.self) { Text("\($0) GB") }
+        }.fixedSize()
+    }
+}
+
 struct HealthView: View {
     let metrics: Metrics
+    @Environment(Workspace.self) private var workspace
     let reviewApps: () -> Void
     private var health: HealthMonitor { metrics.health }
     @Environment(\.scenePhase) private var phase
@@ -37,9 +52,13 @@ struct HealthView: View {
                             }
                             Divider()
                         }
-                        if let growth = health.growth {
-                            Label("\(growth). Review the Storage tab for changes.", systemImage: "chart.line.uptrend.xyaxis")
-                                .foregroundStyle(.orange)
+                        if health.growth != nil || health.active[.storage] != nil {
+                            HStack {
+                                Label(health.growth ?? "Review storage usage", systemImage: "chart.line.uptrend.xyaxis")
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                Button("Storage") { workspace.monitorTab = .storage }
+                            }
                             Divider()
                         }
                         row(.storage, "internaldrive", "Free space", metrics.disk.map { bytes($0.available) } ?? "Unavailable",
@@ -61,13 +80,7 @@ struct HealthView: View {
                     if sample.battery != nil { BatteryPanel() }
                 }
                 HStack {
-                    Picker("Warn below", selection: Binding(get: { health.limitGB }, set: { value in
-                        health.limitGB = value
-                        metrics.refresh()
-                        if let sample = metrics.latest { health.check(sample, freeBytes: metrics.disk?.available) }
-                    })) {
-                        ForEach(HealthMonitor.limits, id: \.self) { Text("\($0) GB") }
-                    }.fixedSize()
+                    FreeSpaceTarget(metrics: metrics)
                     Spacer()
                     if health.notifications {
                         Button(health.paused ? "Resume" : "Snooze 1 hr") { health.togglePause() }

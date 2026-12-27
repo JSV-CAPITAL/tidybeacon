@@ -2,6 +2,18 @@ import XCTest
 import CoveCore
 
 final class CleanupOutcomeTests: XCTestCase {
+    func testTimingAndVolumeReadingsRequireUsableSamples() {
+        XCTAssertNil(CleanupOutcome.remaining(total: 10, processed: 1, elapsed: 8))
+        XCTAssertNil(CleanupOutcome.remaining(total: 10, processed: 10, elapsed: 8))
+        XCTAssertNil(CleanupOutcome.remaining(total: 10, processed: 3, elapsed: .infinity))
+        XCTAssertEqual(CleanupOutcome.remaining(total: 10, processed: 4, elapsed: 8), 12)
+        let result = CleanupOutcome([ActivityRecord(.permanent, title: "Test", bytes: 30)],
+                                    before: .init(available: 20, total: 100), after: .init(available: 37, total: 100))
+        XCTAssertEqual(result?.freeBefore, 20)
+        XCTAssertEqual(result?.freeAfter, 37)
+        XCTAssertEqual(result?.freeSpaceChange, 17)
+    }
+
     func testMixedRunCountsOnlyConfirmedWorkAndSeparatesTrashFromDiskSpace() {
         let results = [ActivityRecord(.trash, title: "Log", bytes: 90),
                        ActivityRecord(.trash, title: "Busy", bytes: 40, failure: "Still open"),

@@ -10,8 +10,8 @@ struct AdvancedCleanup: View {
             VStack(spacing: 18) {
                 Image(systemName: "shippingbox").font(.system(size: 40)).foregroundStyle(Color.ocean)
                     .frame(width: 86, height: 86).background(Color.ocean.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
-                Text("Review package caches and device data").font(.title.bold())
-                Text("Find older Homebrew, npm, Yarn, pnpm, pip and Go build caches and unfinished installers. Backups, archives, shared stores and Xcode device data are protected.")
+                Text("Review app, developer and device storage").font(.title.bold())
+                Text("Find older desktop app caches, package downloads, build caches and diagnostic reports. Backups, archives, shared stores and Xcode device data stay protected.")
                     .font(.system(size: 14)).foregroundStyle(.secondary)
                 Text("This local scan may ask for access to Downloads or backups. It queries Xcode for simulators and runtimes when available.")
                     .foregroundStyle(.secondary)
@@ -23,7 +23,7 @@ struct AdvancedCleanup: View {
         } else {
             Inspection(title: "Checking package caches, device data and installers…",
                        load: { [advanced = workspace.advanced, ignored = workspace.ignored] in
-                try advanced.scan(ignoring: ignored)
+                try advanced.scan(ignoring: ignored, isRunning: appIsRunning)
             }) { report in
                 AdvancedReview(workspace: workspace, report: report) { revision += 1 }
             }.id(revision)
@@ -54,7 +54,7 @@ private struct AdvancedReview: View {
                     .disabled(workspace.locked)
             }
             Label(managed ? "Manage these items in their original apps. DiskCove won’t move them."
-                          : "Review caches and incomplete installers unchanged for at least 30 days.",
+                          : "Review generated files and incomplete downloads unchanged for at least 30 days.",
                   systemImage: managed ? "lock" : "clock").foregroundStyle(.secondary)
             if report.skipped > 0 {
                 Label("\(report.skipped) protected or inaccessible locations skipped.", systemImage: "info.circle")
@@ -97,7 +97,7 @@ private struct AdvancedReview: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(selected.count) selected · \(bytes(selected.reduce(0) { $0 + ($1.bytes ?? 0) })) on disk").font(.headline)
-                        Text("Finish builds and downloads before cleanup.").foregroundStyle(.secondary)
+                        Text("Quit affected apps and finish builds and downloads.").foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Clear") { selection.removeAll() }.disabled(selected.isEmpty)
@@ -138,7 +138,7 @@ private struct AdvancedReview: View {
     }
 }
 
-private extension AdvancedStorage.Kind {
+extension AdvancedStorage.Kind {
     var guidance: String {
         switch self {
         case .homebrew: "Cached package downloads. A later install or reinstall may need internet access."
@@ -147,12 +147,18 @@ private extension AdvancedStorage.Kind {
         case .pnpm: "Registry metadata only. Later package lookups may need internet access."
         case .pip: "pip rebuilds these cached responses. The next install may download packages again."
         case .go: "Generated cache entries only. Finish Go builds first. The next build may be slower."
+        case .gradle: "Local build outputs. Finish Gradle tasks first. The next build may need to run more tasks."
+        case .cargo: "Downloaded crates from the default registry. Offline builds may need the cached packages."
+        case .partial: "Gradle temporary files. A later build may need to start a download again."
+        case .diagnostics: "Older crash, resource and hang reports. Keep reports you need for troubleshooting."
+        case .app: "Generated Slack, VS Code, Discord and Obsidian caches. Quit the app first. It may load more slowly next time."
         case .installer: "Partial downloads may still be resumable. Moving one can force a fresh download."
         case .store: "Projects can share these files. Use pnpm’s store management tools to prune unused packages."
-        case .backup: "A backup may be the only copy. Connect the device and use Manage Backups in Finder."
+        case .backup: "Dates come from backup metadata when available. A backup may be the only copy. Use Manage Backups in Finder."
         case .archive: "Keep releases and debug symbols for crash reports. Review builds in Xcode’s Organizer."
         case .support: "Xcode may need these files to debug a connected device. Check the device version in Finder first."
         case .simulator: "These devices are unavailable to the selected Xcode. Reinstall the runtime or review them in Devices and Simulators."
+        case .inactive: "Last boot dates come from Xcode. These stopped devices can contain unique test data. Review in Devices and Simulators."
         case .runtime: "A newer runtime for this platform is installed. Review older test targets and disk usage in Xcode Settings."
         }
     }

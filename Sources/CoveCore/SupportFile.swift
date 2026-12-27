@@ -78,6 +78,25 @@ struct SupportFile: Sendable {
         return Stamp(installed)
     }
 
+    // Append a single completed result without encoding the whole activity archive again.
+    func append(_ data: Data, after stamp: Stamp) throws -> Stamp {
+        guard let fd = try directory(create: false) else { throw Failure.stale }
+        defer { close(fd) }
+        guard let info = try existing(fd), Stamp(info) == stamp,
+              info.st_size <= Self.limit - data.count else { throw Failure.stale }
+        let file = openat(fd, filename, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw Failure.storage }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var current = stat()
+        guard fstat(file, &current) == 0, Stamp(current) == stamp, current.st_nlink == 1,
+              current.st_size == info.st_size else { throw Failure.stale }
+        try handle.write(contentsOf: data)
+        guard fstat(file, &current) == 0, current.st_size == info.st_size + Int64(data.count),
+              try existing(fd).map(Stamp.init) == Stamp(current) else { throw Failure.stale }
+        return Stamp(current)
+    }
+
     func forget(_ stamp: Stamp) throws {
         guard let fd = try directory(create: false) else { throw Failure.stale }
         defer { close(fd) }

@@ -11,6 +11,7 @@ extension SmartCleanup.Category {
         case .largeFiles: "Check each personal file. Large files and old files may still be useful."
         case .browser: "Quit browsers first. Pages may load more slowly."
         case .installers: "At least seven days old. Eject mounted installers first."
+        case .advanced: "Quit affected apps and stop builds first. You may need to download files again. Check diagnostics before removal."
         case .xcode: "Quit Xcode and finish builds. Generated files may need rebuilding."
         case .mail: "Quit Mail and editors. These files could contain your only edits."
         }
@@ -23,7 +24,7 @@ struct SmartSummary: View {
     private var report: SmartReport { care.smart }
     private var cleanup: SmartCleanup { care.cleanup }
     private var otherSkipped: [CareCheck] {
-        care.checks.filter { ($0.id == .browser || $0.id == .mail) && ($0.status == .partial || $0.status == .unavailable) }
+        care.checks.filter { [.browser, .mail, .advanced].contains($0.id) && ($0.status == .partial || $0.status == .unavailable) }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

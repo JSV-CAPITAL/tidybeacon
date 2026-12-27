@@ -17,6 +17,14 @@ extension CareCheck {
                  "Caches and logs at least 30 days old, installers at least a week old.")
     }
 
+    static func advanced(_ report: AdvancedStorage.Report?, enabled: Bool) -> Self {
+        guard enabled else { return Self(.advanced, .off, "Optional in manual Smart Scans.") }
+        guard let report else { return Self(.advanced, .unavailable, "Couldn’t inspect advanced cleanup locations.") }
+        let items = report.entries.compactMap(\.selection)
+        return findings(.advanced, count: items.count, bytes: CleanupOutcome.total(items.lazy.map(\.bytes)),
+                        skipped: report.skipped, "Old caches, diagnostics and unfinished downloads. Review each before removal.")
+    }
+
     static func browser(_ report: BrowserReport?) -> Self {
         guard let report else { return Self(.browser, .unavailable, "Couldn’t inspect browser caches. Try again.") }
         let warning = report.running.isEmpty ? nil : "Quit \(report.running.joined(separator: ", ")) and rescan."

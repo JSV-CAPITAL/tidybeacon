@@ -28,35 +28,36 @@ public struct CarePlan: Sendable {
     public func execute(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage, mail: MailDownloads,
                         startup: StartupItems, malware: MalwareScanner, brew: BrewUpdates,
                         isRunning: @Sendable (String) -> Bool, xcodeIsBusy: @Sendable () -> Bool,
-                        shouldStop: @Sendable () -> Bool, progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
+                        shouldStop: @Sendable () -> Bool, record: @Sendable (ActivityRecord) -> Void = { _ in },
+                        progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
         guard !conflicts(with: ignored), !shouldStop() else { return [] }
         var results = [ActivityRecord]()
         if let cleanup {
             results = cleanup.clean(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
-                                    isRunning: isRunning, xcodeIsBusy: xcodeIsBusy, shouldStop: shouldStop, progress: progress)
+                                    isRunning: isRunning, xcodeIsBusy: xcodeIsBusy, shouldStop: shouldStop, record: record, progress: progress)
             guard results.count == cleanup.count else { return results }
         }
         for helper in helpers {
             if shouldStop() { return results }
             progress(results.count, "Disabling \(helper.label) at login")
-            let result = Result { try startup.setEnabled(false, for: helper) }
-            let problem: String?
-            switch result {
-            case .success: problem = nil
-            case .failure(let error): problem = error.localizedDescription
-            }
-            results.append(ActivityRecord(.startupOff, title: helper.label, detail: helper.url.path, failure: problem))
+            var problem: String?
+            do { try startup.setEnabled(false, for: helper) } catch { problem = error.localizedDescription }
+            let entry = ActivityRecord(.startupOff, title: helper.label, detail: helper.url.path, failure: problem)
+            results.append(entry)
+            record(entry)
         }
         if refresh && !shouldStop() {
             progress(results.count, "Refreshing ClamAV signatures")
             var problem: String?
             do { try malware.update() } catch { problem = error.localizedDescription }
-            results.append(ActivityRecord(.definitions, title: "ClamAV signatures", failure: problem))
+            let entry = ActivityRecord(.definitions, title: "ClamAV signatures", failure: problem)
+            results.append(entry)
+            record(entry)
         }
         // An unconfirmed install must end the run. Homebrew already enforces that within its queue.
         if let updates, !shouldStop() {
             let offset = results.count
-            results += brew.install(updates, isRunning: isRunning, shouldStop: shouldStop) { index, name in
+            results += brew.install(updates, isRunning: isRunning, shouldStop: shouldStop, onResult: record) { index, name in
                 progress(offset + index, "Checking and updating \(name)")
             }
         }
@@ -72,6 +73,8 @@ public struct CareOutcome: Sendable {
     public let failed: Int
     public let skipped: Int
     public let freeSpaceChange: Int64?
+    public let freeBefore: Int64?
+    public let freeAfter: Int64?
     public let outstanding: [String]
     public var completed: Int { moved + updated + maintained }
 
@@ -85,6 +88,8 @@ public struct CareOutcome: Sendable {
         maintained = confirmed.filter { $0.kind == .startupOff || $0.kind == .definitions }.count
         failed = results.filter(\.failed).count
         skipped = max(0, planned - results.count) + results.filter { $0.updateSkip != nil }.count
+        freeBefore = before?.free
+        freeAfter = after?.free
         freeSpaceChange = CleanupOutcome.change(before: before, after: after)
         self.outstanding = outstanding
     }

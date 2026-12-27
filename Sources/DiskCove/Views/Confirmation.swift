@@ -130,7 +130,7 @@ struct ToolConfirmation: View {
                     }.textSelection(.enabled).padding(12)
                 }.frame(height: 196).panel(12)
                 let personal = plan.cleanup?.sections.contains {
-                    [.copies, .personalCopies, .largeFiles, .mail, .installers].contains($0.id)
+                    [.copies, .personalCopies, .largeFiles, .mail, .installers, .advanced].contains($0.id)
                 } == true
                 if personal {
                     Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)

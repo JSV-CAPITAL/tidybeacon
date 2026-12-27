@@ -9,12 +9,18 @@ public struct AdvancedStorage: Sendable {
         case pnpm = "pnpm metadata"
         case pip = "pip HTTP cache"
         case go = "Go build cache"
+        case cargo = "Cargo crate downloads"
+        case gradle = "Gradle build cache"
+        case partial = "Temporary package downloads"
+        case diagnostics = "Crash and hang reports"
+        case app = "Desktop app caches"
         case installer = "Unfinished installers"
         case store = "Shared pnpm store"
         case backup = "iPhone and iPad backups"
         case archive = "Xcode archives"
         case support = "Device support"
         case simulator = "Unavailable simulators"
+        case inactive = "Simulators last booted over 90 days ago"
         case runtime = "Older simulator runtimes"
     }
 
@@ -35,7 +41,7 @@ public struct AdvancedStorage: Sendable {
     }
 
     let home: URL
-    private let now: @Sendable () -> Date
+    let now: @Sendable () -> Date
     private let simulatorData: @Sendable () throws -> Data?
 
     public init() {
@@ -59,8 +65,34 @@ public struct AdvancedStorage: Sendable {
 
     private static let roots = [
         "Library/Caches/Homebrew/downloads", ".npm", "Library/Caches/Yarn", ".yarn/berry/cache",
-        "Library/Caches/pnpm", "Library/Caches/pip", "Library/Caches/go-build", "Downloads"
+        "Library/Caches/pnpm", "Library/Caches/pip", "Library/Caches/go-build", "Downloads",
+        ".gradle/caches/build-cache-1", ".gradle/.tmp", "Library/Logs/DiagnosticReports",
+        "Library/Logs/DiagnosticReports/Retired"
     ]
+
+    // Reuse the assistant cache validator for the same generated Electron layouts.
+    private var desktopCaches: [AIStorage.AssistantCache] {
+        let apps = [("Slack", "com.tinyspeck.slackmacgap"), ("Code", "com.microsoft.VSCode"),
+                    ("discord", "com.hnc.Discord"), ("obsidian", "md.obsidian")]
+        let paths = ["Cache/Cache_Data", "Code Cache/js", "Code Cache/wasm", "GPUCache"]
+        return apps.flatMap { name, id in
+            paths.map { path in
+                let url = home.appending(path: "Library/Application Support/\(name)/\(path)", directoryHint: .isDirectory)
+                return AIStorage.AssistantCache(url: url, label: "\(name) · \(path)", bundle: id, network: false)
+            }
+        }
+    }
+
+    private func desktopCache(_ cache: AIStorage.AssistantCache, isRunning: (String) -> Bool) throws -> ToolItem? {
+        let marker = cache.url.lastPathComponent == "GPUCache" ? "data_0" : "index-dir/the-real-index"
+        guard !cache.running(isRunning), safe(cache.url), FileItem.capture(cache.url.appending(path: marker)) != nil,
+              let item = try AIStorage(home: home, now: now).inspectCache(cache), !cache.running(isRunning) else { return nil }
+        return item
+    }
+
+    private static func cargoRegistry(_ name: String) -> Bool {
+        name.wholeMatch(of: /(index\.crates\.io|github\.com)-[0-9a-f]{16}/) != nil
+    }
 
     // The same allowlist runs at discovery and again before moving a selection.
     private func classify(_ url: URL) -> Kind? {
@@ -83,9 +115,22 @@ public struct AdvancedStorage: Sendable {
             return name.wholeMatch(of: /metadata(-v[0-9]+(\.[0-9]+)*)?/) != nil ? .pnpm : nil
         case "Library/Caches/pip": return ["http", "http-v2"].contains(name) ? .pip : nil
         case "Library/Caches/go-build": return name.wholeMatch(of: /[a-f0-9]{2}/) != nil ? .go : nil
+        case ".gradle/caches/build-cache-1":
+            return name.wholeMatch(of: /[a-f0-9]{32}/) != nil ? .gradle : nil
+        case ".gradle/.tmp":
+            return name.wholeMatch(of: /gradle-(download|bin)[0-9]+\.bin/) != nil ? .partial : nil
+        case "Library/Logs/DiagnosticReports", "Library/Logs/DiagnosticReports/Retired":
+            return name.wholeMatch(of: /[^.].*[-_][0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.*\.(hang|spin|diag|ips\.synced)/) != nil
+                ? .diagnostics : nil
         case "Downloads":
             return !name.hasPrefix(".") && name.lowercased().wholeMatch(of: /.+\.(dmg|pkg|xip)\.(crdownload|part|download|partial)/) != nil ? .installer : nil
-        default: return nil
+        default:
+            let registry = url.deletingLastPathComponent()
+            guard registry.deletingLastPathComponent().pathComponents == home.appending(path: ".cargo/registry/cache").pathComponents,
+                  Self.cargoRegistry(registry.lastPathComponent),
+                  name.wholeMatch(of: /[a-zA-Z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9._+-]+)?\.crate/) != nil
+            else { return nil }
+            return .cargo
         }
     }
 
@@ -147,8 +192,9 @@ public struct AdvancedStorage: Sendable {
         guard oldAndPrivate(info), info.st_dev == directoryInfo(home)?.st_dev,
               FileManager.default.isDeletableFile(atPath: url.path) else { return nil }
         let label: String
-        if kind == .homebrew || kind == .installer || (kind == .yarn && url.pathExtension == "zip") {
-            guard FileItem.eligible(info) else { return nil }
+        if [.homebrew, .installer, .gradle, .partial, .cargo, .diagnostics].contains(kind)
+            || (kind == .yarn && url.pathExtension == "zip") {
+            guard FileItem.eligible(info), info.st_mode & 0o111 == 0 else { return nil }
             label = url.lastPathComponent
         } else {
             guard cacheLayout(url, kind: kind) else { return nil }
@@ -159,12 +205,16 @@ public struct AdvancedStorage: Sendable {
         return item
     }
 
-    public func scan(ignoring ignored: IgnoreList = .init()) throws -> Report {
+    public func scan(ignoring ignored: IgnoreList = .init(), includeManaged: Bool = true, includeDownloads: Bool = true,
+                     isRunning: @Sendable (String) -> Bool = { _ in true }) throws -> Report {
         var report = Report()
         let cutoff = now().addingTimeInterval(-30 * 86_400)
-        for path in Self.roots {
+        let cache = home.appending(path: ".cargo/registry/cache", directoryHint: .isDirectory)
+        var roots = Self.roots.filter { includeDownloads || $0 != "Downloads" }
+            .map { home.appending(path: $0, directoryHint: .isDirectory) }
+        roots += children(cache, ignored: ignored, report: &report).filter { Self.cargoRegistry($0.lastPathComponent) }
+        for root in roots {
             try Task.checkCancellation()
-            let root = home.appending(path: path, directoryHint: .isDirectory)
             for url in children(root, ignored: ignored, report: &report) {
                 try Task.checkCancellation()
                 guard !ignored.overlaps(url), let kind = classify(url), let info = metadata(url),
@@ -173,16 +223,38 @@ public struct AdvancedStorage: Sendable {
                                             modified: item.modified, selection: item))
             }
         }
-        try managedFolders(ignored: ignored, report: &report)
+        for cache in desktopCaches where !ignored.overlaps(cache.url) {
+            try Task.checkCancellation()
+            if metadata(cache.url) == nil && errno == ENOENT { continue }
+            guard let item = try desktopCache(cache, isRunning: isRunning) else { continue }
+            report.entries.append(Entry(kind: .app, name: item.label, url: item.url, bytes: item.bytes,
+                                        modified: item.modified, selection: item))
+        }
         try Task.checkCancellation()
-        do {
-            if let data = try simulatorData() {
-                try simulators(data, ignoring: ignored, report: &report)
-            } else { report.simulatorUnavailable = true }
-        } catch { report.simulatorUnavailable = true }
+        if includeManaged {
+            try managedFolders(ignored: ignored, report: &report)
+            try Task.checkCancellation()
+            do {
+                if let data = try simulatorData() {
+                    try simulators(data, ignoring: ignored, report: &report)
+                } else { report.simulatorUnavailable = true }
+            } catch { report.simulatorUnavailable = true }
+        }
         try Task.checkCancellation()
         report.entries.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
         return report
+    }
+
+    private func backupDate(_ dir: URL) -> Date? {
+        struct Info: Decodable {
+            let date: Date
+            enum CodingKeys: String, CodingKey { case date = "Last Backup Date" }
+        }
+        guard let file = FileItem.capture(dir.appending(path: "Info.plist")), file.size <= 2_097_152,
+              let data = try? Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: Int(file.size)) }),
+              let info = try? PropertyListDecoder().decode(Info.self, from: data),
+              info.date <= now(), info.date.timeIntervalSince1970 > 0 else { return nil }
+        return info.date
     }
 
     private func managedFolders(ignored: IgnoreList, report: inout Report) throws {
@@ -192,6 +264,7 @@ public struct AdvancedStorage: Sendable {
             ("Library/Developer/Xcode/iOS DeviceSupport", .support),
             ("Library/Developer/Xcode/watchOS DeviceSupport", .support),
             ("Library/Developer/Xcode/tvOS DeviceSupport", .support),
+            ("Library/Developer/Xcode/visionOS DeviceSupport", .support),
             ("Library/pnpm", .store), (".local/share/pnpm", .store)
         ]
         for (path, kind) in roots {
@@ -211,38 +284,49 @@ public struct AdvancedStorage: Sendable {
                       kind != .store || dir.lastPathComponent == "store",
                       safe(dir), let info = directoryInfo(dir) else { continue }
                 if kind == .backup, FileItem.capture(dir.appending(path: "Manifest.plist")) == nil { continue }
+                let modified = kind == .backup ? backupDate(dir) : Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec))
                 let name: String = switch kind {
-                case .backup: "Device backup · …\(dir.lastPathComponent.suffix(6))"
+                case .backup:
+                    (modified.map { now().timeIntervalSince($0) > 90 * 86_400 } == true ? "Backup over 90 days old" : "Device backup")
+                        + " · …\(dir.lastPathComponent.suffix(6))"
                 case .support: "\(root.lastPathComponent) · \(dir.lastPathComponent)"
                 case .archive: dir.deletingPathExtension().lastPathComponent
                 default: "pnpm store"
                 }
                 report.entries.append(Entry(kind: kind, name: name, url: dir, bytes: try ToolItem.allocatedSize(dir),
-                    modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)), selection: nil))
+                    modified: modified, selection: nil))
             }
         }
     }
 
-    public func clean(_ items: [ToolItem], ignoring ignored: IgnoreList) -> [ToolReceipt] {
-        clean(items, ignoring: ignored) { url, file in
+    public func clean(_ items: [ToolItem], ignoring ignored: IgnoreList,
+                      isRunning: @Sendable (String) -> Bool = { _ in true }) -> [ToolReceipt] {
+        clean(items, ignoring: ignored, isRunning: isRunning) { url, file in
             if file { return try TrashRecovery.trash(url) }
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             return nil
         }
     }
 
-    func clean(_ items: [ToolItem], ignoring ignored: IgnoreList,
+    func clean(_ items: [ToolItem], ignoring ignored: IgnoreList, isRunning: (String) -> Bool = { _ in true },
                move: (URL, Bool) throws -> TrashRecovery?) -> [ToolReceipt] {
         let cutoff = now().addingTimeInterval(-30 * 86_400)
         return items.map { item in
             let url = item.url
             let failure = ToolReceipt(item: item, failure: "Changed, protected or in use. Finish downloads and builds, then rescan.")
             let parent = url.deletingLastPathComponent()
-            guard !Task.isCancelled, let kind = classify(url), !ignored.overlaps(url), safe(parent),
+            guard !Task.isCancelled, !ignored.overlaps(url), safe(parent),
                   let info = metadata(url) else { return failure }
             let file = info.st_mode & S_IFMT == S_IFREG
-            guard directoryIsIdle(url, regularFile: file), safe(parent),
-                  (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
+            if let kind = classify(url) {
+                guard directoryIsIdle(url, regularFile: file), safe(parent),
+                      (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
+            } else {
+                guard !file, let cache = desktopCaches.first(where: { $0.url == url }),
+                      (try? desktopCache(cache, isRunning: isRunning)) == item,
+                      directoryIsIdle(url), (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
+            }
+            guard !Task.isCancelled else { return failure }
             do {
                 // Hidden global caches such as ~/.yarn do not qualify for persistent Put Back.
                 let recovery = try move(url, file).flatMap { TrashRecovery.reopen($0.ticket, path: url.path, home: home) }

@@ -59,14 +59,20 @@ public struct ActivityHistory: Sendable {
     private struct Archive: Codable {
         let version: Int
         let records: [ActivityRecord]
+        let lastBatch: UUID?
+        let interrupted: InterruptedCleanup?
     }
 
     private let file: SupportFile
+    private var journal: SupportFile { SupportFile(home: file.home, filename: "Cleanup.jsonl") }
+    private var pending: Stamp?
+    private var lastBatch: UUID?
+    public private(set) var interrupted: InterruptedCleanup?
     private var stamp: Stamp?
     private var readable = true
     public private(set) var records: [ActivityRecord] = []
     public private(set) var warning: String?
-    public var canClear: Bool { stamp != nil || (readable && !records.isEmpty) }
+    public var canClear: Bool { stamp != nil || pending != nil || (readable && !records.isEmpty) }
     private static let limit = 10_000
     private static let lifetime: TimeInterval = 30 * 86_400
 
@@ -75,7 +81,10 @@ public struct ActivityHistory: Sendable {
         do {
             let (stamp, data) = try history.file.read()
             history.stamp = stamp
-            guard stamp != nil else { return history }
+            guard stamp != nil else {
+                history.recover(now: now)
+                return history
+            }
             guard let data else { throw CocoaError(.fileReadCorruptFile) }
             let archive = try JSONDecoder().decode(Archive.self, from: data)
             guard archive.version == 1, archive.records.count <= limit,
@@ -83,16 +92,69 @@ public struct ActivityHistory: Sendable {
             var rows = archive.records.filter { now.timeIntervalSince($0.date) < lifetime }
             for index in rows.indices { try rows[index].reopen(home: home) }
             history.records = rows
+            history.lastBatch = archive.lastBatch
+            if let notice = archive.interrupted, now.timeIntervalSince(notice.date) < lifetime {
+                history.interrupted = notice
+            }
             if rows.count != archive.records.count { history.save() }
+            history.recover(now: now)
         } catch {
             history.readable = false
+            history.pending = try? history.journal.read().stamp
             history.warning = "Couldn’t read the saved history. New activity stays in this session. The saved file was left untouched."
         }
         return history
     }
 
-    public func adding(_ entries: [ActivityRecord], now: Date = .now) async -> Self {
+    public func startBatch(source: String, planned: Int) throws -> CleanupJournal {
+        guard readable, pending == nil else { throw SupportFile.Failure.storage }
+        return try CleanupJournal(file: journal, source: source, planned: planned)
+    }
+
+    private mutating func recover(now: Date) {
+        do {
+            let (stamp, data) = try journal.read()
+            guard let stamp else { return }
+            pending = stamp
+            guard let data else { throw SupportFile.Failure.storage }
+            let (header, entries) = try CleanupJournal.decode(data)
+            // A crash after archive replacement but before journal removal must not duplicate receipts.
+            if header.id != lastBatch, now.timeIntervalSince(header.date) < Self.lifetime {
+                var checked = entries
+                for i in checked.indices { try checked[i].reopen(home: file.home) }
+                guard Set(records.map(\.id)).isDisjoint(with: checked.map(\.id)) else { throw SupportFile.Failure.stale }
+                interrupted = InterruptedCleanup(source: header.source, date: header.date,
+                                                 planned: header.planned, recorded: entries.count)
+                lastBatch = header.id
+                insert(checked, now: now)
+                guard save() else { return }
+            }
+            try journal.forget(stamp)
+            pending = nil
+        } catch {
+            warning = "Couldn’t recover the last cleanup log. Check Trash and the original locations. Clear History to discard a damaged log."
+        }
+    }
+
+    public func acknowledgingInterruption() async -> Self {
         var next = self
+        next.interrupted = nil
+        if next.readable { next.save() }
+        return next
+    }
+
+    public func adding(_ entries: [ActivityRecord], now: Date = .now, completing batch: CleanupJournal? = nil) async -> Self {
+        var next = self
+        next.insert(entries, now: now)
+        if let batch { next.lastBatch = batch.header.id }
+        if next.readable, next.save(), let batch {
+            do { try batch.remove() }
+            catch { next.warning = "The cleanup log could not be closed. Reopen DiskCove before starting another batch." }
+        }
+        return next
+    }
+
+    private mutating func insert(_ entries: [ActivityRecord], now: Date) {
         // Even when one cleanup exceeds the archive limit, show every result until the next operation.
         var recent = Array(entries.reversed())
         // Earlier archives have no grouping. Never guess which moves belonged together by timestamp.
@@ -100,10 +162,8 @@ public struct ActivityHistory: Sendable {
             recent[index].cleanupID = entries.first?.id
         }
         recent.append(contentsOf: records)
-        next.records = Array(recent.lazy.filter { now.timeIntervalSince($0.date) < Self.lifetime }
+        records = Array(recent.lazy.filter { now.timeIntervalSince($0.date) < Self.lifetime }
             .prefix(max(Self.limit, entries.count)))
-        if next.readable { next.save() }
-        return next
     }
 
     public func recoverable(cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [ActivityRecord] {
@@ -117,26 +177,31 @@ public struct ActivityHistory: Sendable {
         }
     }
 
-    private mutating func save() {
+    @discardableResult private mutating func save() -> Bool {
         do {
-            if records.isEmpty {
+            if records.isEmpty && interrupted == nil {
                 if let stamp { try file.forget(stamp) }
                 stamp = nil
             } else {
-                let data = try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit))))
+                let data = try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit)),
+                                                             lastBatch: lastBatch, interrupted: interrupted))
                 stamp = try file.write(data, replacing: stamp)
             }
             warning = records.count > Self.limit
                 ? "Only the newest 10,000 entries were saved. Older results are visible until the next operation or quit."
                 : nil
+            return true
         } catch {
             warning = "Couldn’t save the latest history. Recent changes may be lost when you quit. Files in Trash remain available through Finder."
+            return false
         }
     }
 
     public func cleared() async throws -> Self {
+        guard readable || stamp != nil else { throw CocoaError(.fileWriteNoPermission) }
+        guard try journal.read().stamp == pending else { throw SupportFile.Failure.stale }
+        if let pending { try journal.forget(pending) }
         if let stamp { try file.forget(stamp) }
-        else if !readable { throw CocoaError(.fileWriteNoPermission) }
         return Self(file: file)
     }
 }

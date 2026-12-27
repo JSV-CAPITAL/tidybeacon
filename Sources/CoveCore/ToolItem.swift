@@ -8,6 +8,29 @@ public struct ToolReceipt: Sendable {
     public internal(set) var recovery: TrashRecovery?
 }
 
+/// Dependent selections must keep their original plan while reporting each move.
+public struct ToolBatch: Sendable {
+    let shouldStop: @Sendable () -> Bool
+    let record: @Sendable (ToolReceipt) -> Void
+
+    public init(shouldStop: @escaping @Sendable () -> Bool = { false },
+                record: @escaping @Sendable (ToolReceipt) -> Void = { _ in }) {
+        self.shouldStop = shouldStop
+        self.record = record
+    }
+
+    func process(_ items: [ToolItem], action: (ToolItem) -> ToolReceipt) -> [ToolReceipt] {
+        var results = [ToolReceipt]()
+        for item in items {
+            if shouldStop() { break }
+            let receipt = action(item)
+            record(receipt)
+            results.append(receipt)
+        }
+        return results
+    }
+}
+
 // A directory review covers its children, including hidden entries, without reading file contents.
 public struct ToolItem: Identifiable, Hashable, Sendable {
     public var id: URL { url }
@@ -80,31 +103,73 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
 }
 
 // lsof +D can report open files AND exit 1 if another path had no match.
-func directoryIsIdle(_ dir: URL, regularFile: Bool = false) -> Bool {
+func directoryIsIdle(_ dir: URL, regularFile: Bool = false, shouldStop: () -> Bool = { false }) -> Bool {
     if regularFile {
         guard FileItem.capture(dir) != nil else { return false }
     } else {
         guard directoryInfo(dir) != nil else { return false }
     }
+    let paths = (regularFile ? [] : ["+D"]) + [dir.path]
+    return openInodes(paths, shouldStop: shouldStop, stopOnMatch: true)?.isEmpty == true
+}
+
+// Only group files on one volume. We need inode numbers, never names from command output.
+func openInodes(_ paths: [String], shouldStop: () -> Bool, stopOnMatch: Bool = false) -> Set<ino_t>? {
+    guard !paths.isEmpty, !shouldStop(), !Task.isCancelled else { return nil }
     let task = Process()
     let output = Pipe()
     let fd = output.fileHandleForReading.fileDescriptor
-    guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { return false }
+    guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { return nil }
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-    task.arguments = ["-nP", "-F", "p"] + (regularFile ? [] : ["+D"]) + [dir.path]
+    task.arguments = ["-nP", "-Fi"] + paths
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = output
     task.standardError = output
-    do { try task.run() } catch { return false }
+    do { try task.run() } catch { return nil }
+    defer { if task.isRunning { task.terminate() } }
     let deadline = ContinuousClock.now + .seconds(25)
-    var byte: UInt8 = 0
-    while task.isRunning {
-        guard !Task.isCancelled, ContinuousClock.now < deadline, Darwin.read(fd, &byte, 1) <= 0 else {
-            if task.isRunning { task.terminate() }
-            return false
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 65_536)
+    while true {
+        guard !Task.isCancelled, !shouldStop(), ContinuousClock.now < deadline else { return nil }
+        let running = task.isRunning
+        let n = Darwin.read(fd, &buffer, buffer.count)
+        if n > 0 {
+            guard !stopOnMatch, data.count + n <= 8_388_608 else { return nil }
+            data.append(contentsOf: buffer.prefix(n))
+        } else if n < 0 && errno != EAGAIN && errno != EINTR {
+            return nil
+        } else if !running {
+            guard n == 0, task.terminationReason == .exit else { return nil }
+            return parseOpenInodes(data, status: task.terminationStatus)
+        } else {
+            var pending = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&pending, 1, 50) < 0 && errno != EINTR { return nil }
         }
-        Thread.sleep(forTimeInterval: 0.025)
     }
-    return task.terminationReason == .exit && task.terminationStatus == 1
-        && Darwin.read(fd, &byte, 1) == 0
+}
+
+func parseOpenInodes(_ data: Data, status: Int32) -> Set<ino_t>? {
+    if data.isEmpty { return status == 1 ? [] : nil }
+    guard status == 0 || status == 1, data.last == 10,
+          let text = String(data: data, encoding: .ascii) else { return nil }
+    var inodes = Set<ino_t>()
+    enum Field { case pid, file, inode }
+    var last: Field?
+    for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
+        switch line.first {
+        case "p" where last == nil || last == .inode:
+            guard Int32(line.dropFirst()) != nil else { return nil }
+            last = .pid
+        case "f" where last == .pid || last == .inode:
+            guard line.count > 1 else { return nil }
+            last = .file
+        case "i" where last == .file:
+            guard let number = ino_t(line.dropFirst()) else { return nil }
+            inodes.insert(number)
+            last = .inode
+        default: return nil
+        }
+    }
+    return last == .inode ? inodes : nil
 }

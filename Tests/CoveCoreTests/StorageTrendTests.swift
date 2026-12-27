@@ -44,6 +44,61 @@ final class StorageTrendTests: XCTestCase {
         return home
     }
 
+    func testGrowthAroundLivePeakExcludesOldAndUntrackedSamples() throws {
+        let home = try setupHome()
+        let root = try XCTUnwrap(TrackedFolder.downloads.measure(home: home, ignoring: .init())).root
+        let now = Date()
+        func date(_ hours: Int) -> Date { now.addingTimeInterval(Double(hours) * 3600) }
+        func size(_ folder: TrackedFolder, _ hour: Int, _ bytes: Int64) -> StorageTrend.Measurement {
+            .init(folder: folder, date: date(hour), bytes: bytes, root: root)
+        }
+        var history = StorageTrend()
+        let tracked: Set<TrackedFolder> = [.xcode, .docker, .worktrees, .downloads, .lima]
+        let current = try XCTUnwrap(StorageTrend.Point(available: 20, total: 200, date: now))
+        let peak = try XCTUnwrap(StorageTrend.Point(available: 100, total: 200, date: date(-4)))
+        let readings = [size(.lima, -23, 1), size(.worktrees, -9, 1), size(.downloads, -6, 2),
+                        size(.xcode, -5, 10), size(.docker, -5, 4), size(.worktrees, -5, 50),
+                        size(.xcode, -1, 30), size(.downloads, -1, 65), size(.lima, -1, 100), size(.docker, 0, 44)]
+        XCTAssertTrue(history.record(current, watching: tracked, measured: readings, now: now))
+        let growth = try XCTUnwrap(history.growth(to: current, live: peak, threshold: 30, tracking: tracked.subtracting([.downloads])))
+        XCTAssertEqual(growth.since, peak.date)
+        XCTAssertEqual(growth.drop, 80)
+        XCTAssertEqual(growth.increases.map(\.folder), [.docker, .xcode])
+        XCTAssertEqual(growth.increases.map(\.bytes), [40, 20])
+        XCTAssertEqual(growth.unexplained, 20)
+        XCTAssertEqual(history.growth(to: current, live: peak, threshold: 30, tracking: tracked)?.unexplained, 0)
+        XCTAssertNil(history.growth(to: current, live: nil, threshold: 41, tracking: [.docker]))
+        let spike = try XCTUnwrap(history.growth(to: current, live: nil, threshold: 40, tracking: [.docker]))
+        XCTAssertEqual(spike.drop, 0)
+        XCTAssertEqual(spike.increases.first?.bytes, 40)
+    }
+
+    func testForecastRequiresSustainedDailyGrowthAndRejectsGapsAndOneOffDrops() throws {
+        let now = Date()
+        func forecast(_ values: [Int64?], target: Int64 = 20) throws -> StorageTrend.Forecast? {
+            var history = StorageTrend()
+            for (index, value) in values.enumerated() {
+                guard let value else { continue }
+                let day = values.count - index - 1
+                let sample = try XCTUnwrap(StorageTrend.Point(available: value, total: 500,
+                                                           date: now.addingTimeInterval(-86_400 * Double(day))))
+                _ = history.record(sample, watching: [], measured: [], now: now)
+            }
+            return history.forecast(at: try XCTUnwrap(history.points.last), target: target)
+        }
+        XCTAssertNil(try forecast([80, 70, 60]))
+        XCTAssertNil(try forecast([80, 70, nil, 60, 50]))
+        XCTAssertNil(try forecast([80, 80, 80, 10]))
+        XCTAssertNil(try forecast([40, 30, 20, 70]))
+        XCTAssertNil(try forecast([80, 70, 60, 50], target: 500))
+        let estimate = try XCTUnwrap(forecast([180, 70, 60, 50]))
+        XCTAssertEqual(estimate.days, 3)
+        XCTAssertEqual(estimate.bytesPerDay, 10)
+        XCTAssertEqual(estimate.daysToFull, 5)
+        XCTAssertEqual(estimate.daysToTarget, 3)
+        XCTAssertEqual(try forecast([80, 70, 60, 50], target: 65)?.daysToTarget, 0)
+    }
+
     func testFolderMeasurementsProtectExcludedReplacedAndLinkedFolders() throws {
         let home = try setupHome()
         let folder = TrackedFolder.downloads

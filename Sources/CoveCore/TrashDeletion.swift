@@ -23,35 +23,72 @@ public struct TrashDeletion: Identifiable, Sendable {
     }
 
     public func execute(ignoring ignored: IgnoreList, shouldStop: @Sendable () -> Bool,
+                        record: @Sendable (ActivityRecord) -> Void = { _ in },
                         progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
         var results = [ActivityRecord]()
         let blocked = conflicts(with: ignored)
-        for item in items {
-            if shouldStop() || Task.isCancelled { break }
-            progress(results.count, "Checking and deleting selected files from Trash")
-            let failure: String?
-            var detail = item.id.path
-            do {
-                guard !blocked else { throw Failure.ignored }
-                try Self.delete(item)
-                failure = nil
-            } catch let error as Failure {
-                failure = error.localizedDescription
-                // Activity persists detail, but discards generic diagnostic strings on relaunch.
-                if case .interrupted = error { detail += "\n" + error.localizedDescription }
-            } catch { failure = error.localizedDescription }
-            results.append(ActivityRecord(.permanent, title: item.id.lastPathComponent, detail: detail,
-                                          bytes: item.bytes, failure: failure))
+        var remaining = items[...]
+        while let first = remaining.first, !shouldStop(), !Task.isCancelled {
+            // One filesystem query per bin. A long argument list makes lsof recheck each path.
+            let batch = remaining.prefix { $0.bin == first.bin }
+            remaining.removeFirst(batch.count)
+            let bulk = blocked ? nil : Self.bulkVolume(first)
+            var busy: Set<ino_t>? = []
+            if let bulk, batch.contains(where: { $0.file?.isCurrent() == true }) {
+                progress(results.count, "Checking whether selected Trash files are in use")
+                busy = openInodes(["+f", "--", bulk.mount], shouldStop: shouldStop)
+            }
+            for item in batch {
+                if shouldStop() || Task.isCancelled { return results }
+                progress(results.count, "Checking and deleting selected files from Trash")
+                let failure: String?
+                var detail = item.id.path
+                do {
+                    guard !blocked else { throw Failure.ignored }
+                    guard let busy else { throw Failure.unchecked }
+                    try Self.delete(item, flags: bulk?.flags ?? 0, busy: busy, shouldStop: shouldStop)
+                    failure = nil
+                } catch is CancellationError { return results }
+                catch let error as Failure {
+                    failure = error.localizedDescription
+                    // Activity persists detail, but discards generic diagnostic strings on relaunch.
+                    if case .interrupted = error { detail += "\n" + error.localizedDescription }
+                } catch { failure = error.localizedDescription }
+                let result = ActivityRecord(.permanent, title: item.id.lastPathComponent, detail: detail,
+                                            bytes: item.bytes, failure: failure)
+                results.append(result)
+                record(result)
+            }
         }
         return results
     }
 
+    // Earlier kernels and other filesystems keep the individual open-file check.
+    static func bulkVolume(_ item: TrashReport.Item) -> (mount: String, flags: Int32)? {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            let bin = Darwin.open(item.id.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+            guard bin >= 0 else { return nil }
+            defer { close(bin) }
+            var root = stat(), mount = statfs()
+            guard fstat(bin, &root) == 0, TrashRecovery.sameObject(item.bin, root), fstatfs(bin, &mount) == 0,
+                  withUnsafeBytes(of: mount.f_fstypename, { $0.starts(with: "apfs\0".utf8) }) else { return nil }
+            let path = withUnsafeBytes(of: mount.f_mntonname) { String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8) }
+            guard let path, path.hasPrefix("/"), let volume = directoryInfo(URL(filePath: path, directoryHint: .isDirectory)),
+                  volume.st_dev == root.st_dev else { return nil }
+            return (path, AT_NODELETEBUSY)
+        }
+        #endif
+        return nil
+    }
+
     private enum Failure: LocalizedError {
-        case changed, ignored, unavailable, interrupted(String)
+        case changed, ignored, unchecked, unavailable, interrupted(String)
 
         var errorDescription: String? {
             switch self {
             case .changed: "The file changed, is in use or is no longer available. Rescan Trash."
+            case .unchecked: "Couldn’t verify open files. Close active apps and rescan Trash."
             case .ignored: "The selection overlaps the Ignore List. Rescan Trash."
             case .unavailable: "Couldn’t safely delete this file. Check Trash in Finder."
             case .interrupted(let folder): "Deletion couldn’t be verified. Check Trash and the \(folder) folder in Finder before retrying."
@@ -59,21 +96,32 @@ public struct TrashDeletion: Identifiable, Sendable {
         }
     }
 
-    private static func delete(_ item: TrashReport.Item) throws {
+    private static func delete(_ item: TrashReport.Item, flags: Int32, busy: Set<ino_t>,
+                               shouldStop: () -> Bool) throws {
         let parent = item.id.deletingLastPathComponent()
         let name = item.id.lastPathComponent
         guard let file = item.file, !name.hasPrefix("."), !name.contains("/"), !name.contains("\0"),
               let root = directoryInfo(parent), TrashRecovery.sameObject(item.bin, root),
-              file.isCurrent(), !FileManager.default.isUbiquitousItem(at: item.id),
-              directoryIsIdle(item.id, regularFile: true) else { throw Failure.changed }
+              file.isCurrent(), !FileManager.default.isUbiquitousItem(at: item.id) else { throw Failure.changed }
+        if flags == 0 && !directoryIsIdle(item.id, regularFile: true, shouldStop: shouldStop) {
+            if shouldStop() || Task.isCancelled { throw CancellationError() }
+            throw Failure.changed
+        }
+        guard !shouldStop(), !Task.isCancelled else { throw CancellationError() }
         let bin = Darwin.open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard bin >= 0 else { throw Failure.changed }
         defer { close(bin) }
         var dir = stat(), before = stat()
         guard fstat(bin, &dir) == 0, TrashRecovery.sameObject(item.bin, dir),
               dir.st_uid == getuid(), dir.st_mode & 0o022 == 0,
-              fstatat(bin, name, &before, AT_SYMLINK_NOFOLLOW) == 0, file.matches(before) else { throw Failure.changed }
-        let fd = openat(bin, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_EXLOCK)
+              fstatat(bin, name, &before, AT_SYMLINK_NOFOLLOW) == 0, file.matches(before),
+              !busy.contains(before.st_ino),
+              flags == 0 || faccessat(bin, name, R_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw Failure.changed
+        }
+        // An event-only descriptor pins identity without counting as an open reader at unlink.
+        let mode = flags == 0 ? O_RDONLY : O_EVTONLY
+        let fd = openat(bin, name, mode | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_EXLOCK)
         guard fd >= 0 else { throw Failure.changed }
         defer { close(fd) }
         guard fstat(fd, &before) == 0, file.matches(before), before.st_blocks == item.bytes / 512 else {
@@ -104,7 +152,7 @@ public struct TrashDeletion: Identifiable, Sendable {
                 _ = unlinkat(bin, folder, AT_REMOVEDIR)
             }
         }
-        try Task.checkCancellation()
+        guard !shouldStop(), !Task.isCancelled else { throw CancellationError() }
         var target = stat(), held = stat()
         guard stillPrivate(),
               let currentParent = directoryInfo(parent), TrashRecovery.sameObject(item.bin, currentParent),
@@ -118,7 +166,7 @@ public struct TrashDeletion: Identifiable, Sendable {
               held.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
               stillPrivate(), fstatat(staging, name, &target, AT_SYMLINK_NOFOLLOW) == 0,
               FileItem.eligible(target), Stamp(target) == Stamp(held), target.st_blocks == before.st_blocks,
-              unlinkat(staging, name, 0) == 0 else {
+              unlinkat(staging, name, flags) == 0 else {
             // Never overwrite a replacement or leave a newly swapped item unreported.
             guard fstatat(staging, name, &target, AT_SYMLINK_NOFOLLOW) == 0,
                   TrashRecovery.sameObject(Stamp(before), target),

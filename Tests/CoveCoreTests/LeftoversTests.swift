@@ -34,6 +34,24 @@ final class LeftoversTests: XCTestCase {
         return [cache.deletingLastPathComponent(), prefs]
     }
 
+    func testSingleLocationIsReadOnlyAndGeneratedWebCacheCanCorroboratePreferences() throws {
+        let (home, scan) = try setupScan()
+        let prefs = try write(home, "Library/Preferences/\(id).plist", plist: ["keep": "yes"])
+        XCTAssertEqual(try scan.review { _ in false }.unconfirmed, [prefs])
+        XCTAssertTrue(try scan.scan { _ in false }.items.isEmpty)
+        XCTAssertTrue(try scan.review { _ in true }.unconfirmed.isEmpty)
+        XCTAssertTrue(try scan.review(ignoring: IgnoreList(paths: [prefs.path])) { _ in false }.unconfirmed.isEmpty)
+        let cache = "Library/Application Support/\(id)/Cache/Cache_Data"
+        try write(home, cache + "/index")
+        try write(home, cache + "/index-dir/the-real-index")
+        let web = try write(home, cache + "/1234567890abcdef_0").deletingLastPathComponent()
+        let report = try scan.review { _ in false }
+        XCTAssertTrue(report.unconfirmed.isEmpty)
+        XCTAssertEqual(report.items.map(\.url), [prefs, web])
+        try write(home, cache + "/documents")
+        XCTAssertTrue(try scan.review { _ in false }.items.isEmpty)
+    }
+
     func testRequiresTwoOldLocationsAndMovesOnlyExplicitSelections() throws {
         let (home, scan) = try setupScan()
         let expected = try leftovers(home, id)

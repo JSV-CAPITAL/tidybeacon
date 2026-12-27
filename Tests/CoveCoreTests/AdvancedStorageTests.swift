@@ -20,6 +20,99 @@ final class AdvancedStorageTests: XCTestCase {
         AdvancedStorage(home: home, now: { Date().addingTimeInterval(31 * 86_400) }, simulatorData: { inventory })
     }
 
+    func testDeepScanAcceptsOnlyGeneratedFilesAndRespectsScope() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let registry = ".cargo/registry/cache/index.crates.io-1949cf8c6b5b557f/"
+        let gradle = ".gradle/caches/build-cache-1/"
+        let logs = "Library/Logs/DiagnosticReports/"
+        let crate = try write(home, registry + "example-1.2.3.crate")
+        let cache = try write(home, gradle + String(repeating: "a", count: 32))
+        let temp = try write(home, ".gradle/.tmp/gradle-download123456.bin")
+        let report = try write(home, logs + "Example-2025-02-18-121314.hang")
+        try write(home, logs + "Example-2025-02-18-121314.ips")
+        try write(home, logs + "Private.diag")
+        try write(home, gradle + "build-cache-1.lock")
+        try write(home, ".gradle/.tmp/other.bin")
+        try write(home, registry + "personal.crate")
+        try write(home, ".cargo/registry/cache/private/example-1.2.3.crate")
+        try write(home, partial)
+        try write(home, "Library/Application Support/MobileSync/Backup/Device/Manifest.plist")
+        let scan = try store.scan(includeManaged: false, includeDownloads: false)
+        XCTAssertFalse(scan.simulatorUnavailable)
+        XCTAssertEqual(Set(scan.entries.compactMap(\.selection).map(\.url)), [crate, cache, temp, report])
+        XCTAssertEqual(scan.entries.count, 4)
+        let ignored = IgnoreList(paths: [crate.path, cache.path, temp.path, report.path])
+        XCTAssertTrue(try store.scan(ignoring: ignored, includeManaged: false, includeDownloads: false).entries.isEmpty)
+        XCTAssertTrue(try AdvancedStorage(home: home).scan(includeManaged: false).entries.isEmpty)
+    }
+
+    func testDesktopApplicationCacheGuardsRunStateAndLayout() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let gpu = "Library/Application Support/Slack/GPUCache/"
+        let marker = try write(home, gpu + "index")
+        XCTAssertTrue(try store.scan { _ in false }.entries.isEmpty)
+        try write(home, gpu + "data_0")
+        try write(home, "Library/Application Support/Unknown/GPUCache/index")
+        try write(home, "Library/Application Support/Unknown/GPUCache/data_0")
+        XCTAssertTrue(try store.scan().entries.isEmpty)
+        let found = try store.scan { _ in false }.entries
+        XCTAssertEqual(found.map(\.kind), [.app])
+        let selection = try XCTUnwrap(found.first?.selection)
+        XCTAssertEqual(selection.url, marker.deletingLastPathComponent())
+        let running: @Sendable (String) -> Bool = { $0 == "com.tinyspeck.slackmacgap" }
+        XCTAssertTrue(try store.scan(isRunning: running).entries.isEmpty)
+        XCTAssertTrue(try store.scan(ignoring: IgnoreList(paths: [marker.path])) { _ in false }.entries.isEmpty)
+        let reject: (URL, Bool) -> TrashRecovery? = { _, _ in XCTFail("Unsafe cache"); return nil }
+        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: running, move: reject).first?.failure)
+        try write(home, gpu + "user-settings")
+        XCTAssertTrue(try store.scan { _ in false }.entries.isEmpty)
+        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: { _ in false }, move: reject).first?.failure)
+    }
+
+    func testDeviceAgesAreProtectedAndUseBackupMetadataAndSimulatorBootTime() throws {
+        let home = try fixture()
+        let root = "Library/Application Support/MobileSync/Backup/Device/"
+        try write(home, root + "Manifest.plist")
+        let info = try write(home, root + "Info.plist")
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        try PropertyListEncoder().encode(["Last Backup Date": date]).write(to: info)
+        let id = UUID().uuidString
+        try write(home, "Library/Developer/CoreSimulator/Devices/\(id)/device.plist")
+        let inventory = try JSONSerialization.data(withJSONObject: [
+            "devices": ["runtime": [["name": "Old", "isAvailable": true, "state": "Shutdown", "udid": id,
+                                      "lastBootedAt": "2020-01-01T01:02:03.123Z"],
+                                    ["name": "Running", "isAvailable": true, "state": "Booted", "udid": id,
+                                     "lastBootedAt": "2020-01-01T01:02:03Z"]]],
+            "runtimes": []
+        ])
+        let rows = try storage(home, inventory: inventory).scan().entries
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first { $0.kind == .inactive }?.name, "Old")
+        XCTAssertEqual(rows.first { $0.kind == .backup }?.modified, date)
+        XCTAssertTrue(rows.compactMap(\.selection).isEmpty)
+    }
+
+    func testReviewSignalsRequireOldMarkedLocalRunWithExitedOwner() throws {
+        let home = try fixture()
+        let store = AdvancedStorage(home: home)
+        for (id, kind, time) in [("old", "qa", "2020-01-01T01:02:03.123456+00:00"),
+                                 ("foreign", "unknown", "2020-01-01T01:02:03Z"),
+                                 ("bad", "unit", "not-a-date"), ("future", "other", "2100-03-12T01:02:03Z")] {
+            let marker = try write(home, ".codex/runs/\(id)/.harness-run.json")
+            try write(home, ".codex/runs/\(id)/output")
+            let data = try JSONSerialization.data(withJSONObject: [
+                "owner": "codex-harness", "schema": "harness-run-v1", "runId": id, "kind": kind,
+                "host": ProcessInfo.processInfo.hostName, "pid": Int32.max, "startedAt": time
+            ])
+            try data.write(to: marker)
+        }
+        let result = try store.environments()
+        XCTAssertEqual(result.items.filter(\.needsReview).map(\.url.lastPathComponent), ["old"])
+        XCTAssertTrue(try store.scan().entries.isEmpty)
+    }
+
     func testOnlyOldRecognizedCachesAndPartialInstallersAreSelectable() throws {
         let home = try fixture()
         let download = try write(home, brew)

@@ -13,21 +13,32 @@ final class StorageTrends {
     private(set) var history = StorageTrend()
     private(set) var current: StorageTrend.Point?
     @ObservationIgnored private var livePeak = StorageTrend.LivePeak()
-    private var liveDrop: Int64 = 0
+    private(set) var growth: StorageTrend.Growth?
     private(set) var warning: String?
     private(set) var measuring = false
     private(set) var clearing = false
     @ObservationIgnored private var measurement: Task<Void, Never>?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var lastAttempt: Date?
+    @ObservationIgnored private var checkedDrop = false
     var limitGB: Int {
-        didSet { defaults.set(limitGB, forKey: "dropLimitGB") }
+        didSet {
+            defaults.set(limitGB, forKey: "dropLimitGB")
+            refreshGrowth()
+        }
     }
 
     var alert: String? {
-        guard recording, let current else { return nil }
-        let drop = max(liveDrop, history.drop(to: current))
-        return drop >= Int64(limitGB) * 1_000_000_000 ? "Free space fell by \(bytes(drop)) in the last 24 hours" : nil
+        guard let growth else { return nil }
+        if growth.drop > 0 { return "Free space fell by \(bytes(growth.drop)) in the last 24 hours" }
+        return growth.increases.first.map { "\($0.folder.name) grew by \(bytes($0.bytes)) in the last 24 hours" }
+    }
+
+    private func refreshGrowth() {
+        growth = current.flatMap { point in
+            history.growth(to: point, live: livePeak.highest, threshold: Int64(limitGB) * 1_000_000_000,
+                           tracking: watching.subtracting(unavailable))
+        }
     }
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard) {
@@ -43,12 +54,13 @@ final class StorageTrends {
 
     func observe(available: Int64?, total: Int64?) {
         guard recording, !clearing else { return }
-        let previous = alert
         current = StorageTrend.Point(available: available, total: total)
-        if let current { liveDrop = livePeak.observe(current) }
+        if let current { livePeak.observe(current) }
+        refreshGrowth()
         update()
         let elapsed = Date().timeIntervalSince(lastAttempt ?? .distantPast)
-        if elapsed >= 6 * 3600 || (elapsed >= 900 && previous == nil && alert != nil) {
+        if (growth?.drop ?? 0) == 0 { checkedDrop = false }
+        if elapsed >= 6 * 3600 || (elapsed >= 900 && !checkedDrop && (growth?.drop ?? 0) > 0) {
             measureFolders()
         }
     }
@@ -60,7 +72,7 @@ final class StorageTrends {
             stopMeasuring()
             current = nil
             livePeak = .init()
-            liveDrop = 0
+            growth = nil
         }
     }
 
@@ -68,6 +80,7 @@ final class StorageTrends {
         stopMeasuring()
         if enabled { watching.insert(folder) } else { watching.remove(folder) }
         unavailable.remove(folder)
+        refreshGrowth()
         defaults.set(watching.map(\.rawValue), forKey: "storageFolders")
         update()
         if enabled { measureFolders() }
@@ -76,6 +89,7 @@ final class StorageTrends {
     func measureFolders() {
         guard recording, !clearing, !measuring, !watching.isEmpty else { return }
         lastAttempt = .now
+        checkedDrop = (growth?.drop ?? 0) > 0
         measuring = true
         let rules = IgnoreList(defaults: defaults)
         let job = Task.detached(priority: .utility) { [home, watching] in
@@ -92,9 +106,14 @@ final class StorageTrends {
             measuring = false
             guard let result, rules == IgnoreList(defaults: defaults) else {
                 unavailable = watching
+                refreshGrowth()
                 return
             }
             unavailable = watching.subtracting(result.map(\.folder))
+            if let reading = Disk()?.reading {
+                current = reading
+                livePeak.observe(reading)
+            }
             update(result)
         }
     }
@@ -115,6 +134,7 @@ final class StorageTrends {
             } catch {
                 warning = "Couldn’t read or save storage history. Check Application Support access or clear the saved history."
             }
+            refreshGrowth()
         }
     }
 

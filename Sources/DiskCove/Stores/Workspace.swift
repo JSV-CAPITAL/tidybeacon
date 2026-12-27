@@ -6,11 +6,17 @@ import os
 final class Workspace {
     var page = Page.overview {
         didSet {
-            if oldValue == .developer && page != .developer { showingDocker = false }
+            if oldValue == .developer && page != .developer {
+                showingDocker = false
+                showingEnvironments = false
+            }
+            if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
         }
     }
     var showingDocker = false
+    var showingEnvironments = false
+    var showingAssistants = false
     var explorerSelection = ExplorerSelection()
     var exploration: SpaceInventory? {
         didSet { if exploration == nil { explorerSelection = ExplorerSelection() } }
@@ -262,12 +268,13 @@ final class Workspace {
         settings.includePublishers = !background && settings.includeUpdates && includePublishers
         settings.ignoredUpdates = maintenance.ignoredUpdates
         settings.includeTrash = !background && maintenance.trash
+        settings.includeAdvanced = !background && maintenance.deep
         let options = settings
         let source = options.includeUpdates && includeBrew ? brew : nil
-        return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware, trashInventory, history] scanner, progress in
+        return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware, trashInventory, history, advanced] scanner, progress in
             try await scanner.careScan(options: options, applications: applications, browsers: browsers,
                 mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
-                malware: malware, trash: trashInventory, history: history, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
+                malware: malware, trash: trashInventory, history: history, advancedStorage: advanced, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
     }
 
@@ -471,19 +478,52 @@ final class Workspace {
         phase = message
     }
 
+    private func prepareJournal(_ total: Int) async -> CleanupJournal? {
+        await loadHistory()
+        let source = page.rawValue
+        let journal = await Task.detached(priority: .userInitiated) { [history] in
+            try? history?.startBatch(source: source, planned: total)
+        }.value
+        if journal == nil {
+            operationStop = nil
+            moving = false
+            runningTasks = false
+            permanentlyDeleting = false
+            updatingApps = false
+            moveTotal = nil
+            startedAt = nil
+            error = "Couldn’t start the cleanup log. No changes were made. Check Activity, free space and access to Application Support."
+        }
+        return journal
+    }
+
+    func dismissInterruption() {
+        guard let history, !locked else { return }
+        moving = true
+        phase = "Updating activity"
+        Task {
+            self.history = await history.acknowledgingInterruption()
+            moving = false
+        }
+    }
+
     func confirm(_ plan: TrashPlan) {
         guard self.plan?.id == plan.id, !moving, !scanning else { return }
         self.plan = nil
         guard rulesAreCurrent() else { return }
         let total = plan.files.count
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        operationStop = stop
         beginOperation("Moving \(total.formatted()) \(total == 1 ? "file" : "files") to Trash", total: total)
         Task {
+            guard let journal = await prepareJournal(total) else { return }
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                plan.moveToTrash(ignoring: ignored) { number in
-                    Task { @MainActor in if moveTotal != nil { count = max(count, number) } }
-                }.map(ActivityRecord.file)
+                plan.moveRecording(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } },
+                                   record: journal.record) { number in
+                    Task { @MainActor in if operationStop != nil { count = max(count, number) } }
+                }
             }.value
-            await finish(results)
+            await finish(results, skipped: total - results.count, journal: journal)
         }
     }
 
@@ -520,13 +560,25 @@ final class Workspace {
             }
             updatingApps = true
             total = queue.items.count
+        case .advanced(let items), .leftovers(let items), .mail(let items), .ai(let items), .browser(let items), .xcode(let items):
+            total = items.count
+        case .cloud(let files): total = files.count
+        case .restore(let receipts): total = receipts.count
+        case .manageApps(let plan): total = plan.items.count
+        case .uninstall(_, let extras): total = extras.count + 1
         default: total = nil
         }
         if total != nil { operationStop = OSAllocatedUnfairLock(initialState: false) }
         beginOperation(request.progress, total: total)
+        let stop = operationStop
         Task {
+            let journal: CleanupJournal?
+            if let total {
+                guard let log = await prepareJournal(total) else { return }
+                journal = log
+            } else { journal = nil }
             let results = await Task.detached(priority: .userInitiated) {
-                [self, stop = operationStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] () -> [ActivityRecord] in
+                [self, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] () -> [ActivityRecord] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
                     Task { @MainActor in
                         guard operationStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
@@ -534,31 +586,51 @@ final class Workspace {
                         count = number
                     }
                 }
+                let stopping: @Sendable () -> Bool = { journal?.failed == true || stop?.withLock { $0 } == true }
+                let record: @Sendable (ActivityRecord) -> Void = { result in
+                    journal?.record(result)
+                }
+                let batch = ToolBatch(shouldStop: stopping) { receipt in
+                    record(.tool(receipt))
+                    progress(journal?.count ?? 0, request.progress)
+                }
+                func process<Item>(_ items: [Item], _ run: (Item) -> [ActivityRecord]) -> [ActivityRecord] {
+                    var results = [ActivityRecord]()
+                    for item in items {
+                        if stopping() { break }
+                        for entry in run(item) {
+                            record(entry)
+                            results.append(entry)
+                        }
+                        progress(results.count, request.progress)
+                    }
+                    return results
+                }
                 switch request.action {
                 case .smart(let plan):
                     return plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                                       startup: startup, malware: malware, brew: brew,
                                       isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
-                                      shouldStop: { stop?.withLock { $0 } ?? true }, progress: progress)
+                                      shouldStop: stopping, record: record, progress: progress)
                 case .advanced(let items):
-                    return advanced.clean(items, ignoring: ignored).map(ActivityRecord.tool)
+                    return process(items) { advanced.clean([$0], ignoring: ignored, isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .mail(let items):
-                    return mail.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
+                    return process(items) { mail.clean([$0], isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .restore(let receipts):
-                    return TrashRecovery.restore(receipts, ignoring: ignored)
+                    return process(receipts) { TrashRecovery.restore([$0], ignoring: ignored) }
                 case .manageApps(let plan):
-                    return applications.execute(plan, isRunning: appIsRunning).map(ActivityRecord.tool)
+                    return applications.execute(plan, isRunning: appIsRunning, batch: batch).map(ActivityRecord.tool)
                 case .ai(let items):
-                    return models.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
+                    return process(items) { models.clean([$0], isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .privacy(let declaration):
                     do {
                         try privacy.reset(declaration)
                         return [.privacy(declaration, error: nil)]
                     } catch { return [.privacy(declaration, error: error.localizedDescription)] }
                 case .browser(let items):
-                    return browsers.clean(items, isRunning: appIsRunning).map(ActivityRecord.tool)
+                    return process(items) { browsers.clean([$0], isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .cloud(let files):
-                    return cloud.release(files).map(ActivityRecord.cloud)
+                    return process(files) { cloud.release([$0]).map(ActivityRecord.cloud) }
                 case .startup(let item, let enabled):
                     do {
                         try startup.setEnabled(enabled, for: item)
@@ -566,13 +638,13 @@ final class Workspace {
                     } catch { return [.startup(item, enabled: enabled, error: error.localizedDescription)] }
                 case .upgrade(let queue):
                     return brew.install(queue, isRunning: appIsRunning,
-                                        shouldStop: { stop?.withLock { $0 } ?? true }, progress: progress)
+                                        shouldStop: stopping, onResult: record, progress: progress)
                 case .leftovers(let items):
-                    return leftovers.clean(items, isKnown: appIsKnown).map(ActivityRecord.tool)
+                    return leftovers.clean(items, isKnown: appIsKnown, batch: batch).map(ActivityRecord.tool)
                 case .uninstall(let app, let extras):
-                    return applications.uninstall(app, extras: extras, isRunning: appIsRunning).map(ActivityRecord.tool)
+                    return applications.uninstall(app, extras: extras, isRunning: appIsRunning, batch: batch).map(ActivityRecord.tool)
                 case .xcode(let items):
-                    return xcode.clean(items, isBusy: xcodeIsBusy).map(ActivityRecord.tool)
+                    return process(items) { xcode.clean([$0], isBusy: xcodeIsBusy).map(ActivityRecord.tool) }
                 case .docker(let report):
                     do { return [.docker(reclaimed: try docker.prune(report), error: nil)] }
                     catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
@@ -584,12 +656,12 @@ final class Workspace {
                 maintenance.protection.didRefresh(workspace: self, issue: refresh.failure)
             }
             if case .manageApps(let plan) = request.action, let removal = plan.apps.first?.removed,
-               !results.isEmpty, results.allSatisfy({ !$0.failed }) {
+               results.count == plan.items.count, results.allSatisfy({ !$0.failed }) {
                 removals.dismiss(removal)
             }
             var outstanding = [String]()
             if case .smart(let plan) = request.action, let care { outstanding = followUp(for: care, plan: plan) }
-            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding)
+            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, journal: journal)
         }
     }
 
@@ -604,8 +676,9 @@ final class Workspace {
         permanentlyDeleting = true
         beginOperation("Rechecking selected Trash files", total: selection.count)
         Task {
+            guard let journal = await prepareJournal(selection.count) else { return }
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                selection.execute(ignoring: ignored, shouldStop: { stop.withLock { $0 } }) { number, message in
+                selection.execute(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } }, record: journal.record) { number, message in
                     Task { @MainActor in
                         guard permanentlyDeleting, !stop.withLock({ $0 }), number >= count else { return }
                         phase = message
@@ -614,7 +687,7 @@ final class Workspace {
                 }
             }.value
             operationStop = nil
-            await finish(results, skipped: selection.count - results.count)
+            await finish(results, skipped: selection.count - results.count, journal: journal)
         }
     }
 
@@ -625,12 +698,15 @@ final class Workspace {
         phase = "Stopping after the current item"
     }
 
-    private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = []) async {
+    private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [],
+                        journal: CleanupJournal? = nil) async {
+        operationStop = nil
         phase = "Saving activity"
         moveTotal = nil
         count = -1
         await loadHistory()
-        history = await history?.adding(results)
+        history = await history?.adding(results, completing: journal)
+        if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading
         let after = Disk()?.reading
         lastRun = runningTasks ? CareOutcome(results, planned: results.count + skipped, before: before,

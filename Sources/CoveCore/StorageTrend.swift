@@ -74,8 +74,10 @@ public struct StorageTrend: Codable, Sendable {
     // A temporary increase and drop between hourly writes should still trigger an alert.
     public struct LivePeak: Sendable {
         private var peaks: [Point] = []
+        public var highest: Point? { peaks.first }
         public init() {}
 
+        @discardableResult
         public mutating func observe(_ point: Point) -> Int64 {
             if let last = peaks.last, point.total != last.total || point.date < last.date { peaks.removeAll() }
             while let first = peaks.first, point.date.timeIntervalSince(first.date) > 86_400 { peaks.removeFirst() }
@@ -100,11 +102,91 @@ public struct StorageTrend: Codable, Sendable {
         }
     }
 
-    public func drop(to point: Point) -> Int64 {
+    private func peak(to point: Point, live: Point?) -> Point {
         let since = point.date.addingTimeInterval(-86_400)
-        let peak = points.reversed().prefix { $0.date >= since }
-            .filter { $0.date <= point.date && $0.total == point.total }.map(\.free).max() ?? point.free
-        return max(0, peak - point.free)
+        var best = point
+        if let live, live.total == point.total, (since...point.date).contains(live.date), live.free > best.free {
+            best = live
+        }
+        for item in points.reversed() {
+            if item.date < since { break }
+            guard item.total == point.total, item.date <= point.date else { continue }
+            if item.free > best.free || (item.free == best.free && item.date > best.date) { best = item }
+        }
+        return best
+    }
+
+    public func drop(to point: Point) -> Int64 {
+        peak(to: point, live: nil).free - point.free
+    }
+
+    public struct Growth: Sendable {
+        public struct Increase: Sendable {
+            public let folder: TrackedFolder
+            public let from: Date
+            public let to: Date
+            public let bytes: Int64
+        }
+        public let since: Date
+        public let drop: Int64
+        public let increases: [Increase]
+        public var unexplained: Int64 {
+            increases.reduce(drop) { max(0, $0 - $1.bytes) }
+        }
+    }
+
+    /// Include the last folder sample before a drop only within one normal measurement interval.
+    public func growth(to point: Point, live: Point?, threshold: Int64, tracking: Set<TrackedFolder>) -> Growth? {
+        let high = peak(to: point, live: live)
+        let drop = high.free - point.free
+        let day = point.date.addingTimeInterval(-86_400)
+        let since = drop >= threshold ? high.date : day
+        let earliest = max(day, since.addingTimeInterval(-6 * 3600))
+        var base = [TrackedFolder: Measurement]()
+        var latest = [TrackedFolder: Measurement]()
+        for item in measurements.reversed() {
+            if item.date < earliest { break }
+            guard tracking.contains(item.folder), item.date <= point.date else { continue }
+            if latest[item.folder] == nil { latest[item.folder] = item }
+            if (base[item.folder]?.date ?? .distantFuture) > since { base[item.folder] = item }
+        }
+        var increases = [Growth.Increase]()
+        for folder in TrackedFolder.allCases {
+            guard let start = base[folder], let end = latest[folder], end.date > since, start.date < end.date,
+                  end.date >= point.date.addingTimeInterval(-6 * 3600),
+                  start.sameFolder(as: end), end.bytes > start.bytes else { continue }
+            increases.append(.init(folder: folder, from: start.date, to: end.date, bytes: end.bytes - start.bytes))
+        }
+        increases.sort { $0.bytes > $1.bytes }
+        guard drop >= threshold || increases.first.map({ $0.bytes >= threshold }) == true else { return nil }
+        return Growth(since: since, drop: drop >= threshold ? drop : 0, increases: increases)
+    }
+
+    public struct Forecast: Sendable {
+        public let days: Int
+        public let bytesPerDay: Double
+        public let daysToTarget: Double
+        public let daysToFull: Double
+    }
+
+    /// Use the median of successive daily losses so a single large download cannot drive a forecast.
+    public func forecast(at current: Point, target: Int64) -> Forecast? {
+        guard target >= 0, target < current.total, current.free > 0 else { return nil }
+        var recent = current
+        var losses = [Double]()
+        for day in 1...7 {
+            let end = current.date.addingTimeInterval(-86_400 * Double(day))
+            guard let prior = points.last(where: { $0.date <= end }), prior.total == current.total,
+                  end.timeIntervalSince(prior.date) <= 6 * 3600 else { break }
+            losses.append(Double(prior.free - recent.free) * 86_400 / recent.date.timeIntervalSince(prior.date))
+            recent = prior
+        }
+        guard losses.count >= 3, losses.filter({ $0 > 0 }).count * 3 >= losses.count * 2,
+              recent.free > current.free else { return nil }
+        losses.sort()
+        let rate = (losses[(losses.count - 1) / 2] + losses[losses.count / 2]) / 2
+        return Forecast(days: losses.count, bytesPerDay: rate, daysToTarget: Double(max(0, current.free - target)) / rate,
+                        daysToFull: Double(current.free) / rate)
     }
 
     public func changes(since start: Date, until end: Date) -> [TrackedFolder: Int64] {

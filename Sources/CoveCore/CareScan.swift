@@ -7,6 +7,7 @@ public struct CareOptions: Sendable, Equatable {
     public var includeMalware: Bool
     public var fileFolders: [URL]?
     public var includeSimilar: Bool
+    public var includeAdvanced = false
     public var includeTrash = false
     public var includeStore = false
     public var includePublishers = false
@@ -37,6 +38,7 @@ public enum CareTool: String, CaseIterable, Sendable {
     case cleanup = "Quick Cleanup"
     case browser = "Browser caches"
     case mail = "Mail downloads"
+    case advanced = "Advanced Cleanup"
     case trash = "Trash Review"
     case integrity = "App signatures"
     case malware = "Malware Scan"
@@ -53,7 +55,7 @@ public enum CareTool: String, CaseIterable, Sendable {
 
     public var category: CareCategory {
         switch self {
-        case .cleanup, .browser, .mail, .trash: .cleanup
+        case .cleanup, .browser, .mail, .advanced, .trash: .cleanup
         case .integrity, .malware, .startup: .protection
         case .running, .agents: .performance
         case .updates, .unused, .leftovers: .applications
@@ -134,7 +136,7 @@ public extension Scanner {
                   integrity: AppIntegrity = AppIntegrity(), startup: StartupItems = StartupItems(),
                   leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(), brew: BrewUpdates? = nil,
                   malware: MalwareScanner? = nil,
-                  trash: TrashInventory? = nil, history: ActivityHistory? = nil,
+                  trash: TrashInventory? = nil, history: ActivityHistory? = nil, advancedStorage: AdvancedStorage? = nil,
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
@@ -152,6 +154,12 @@ public extension Scanner {
         if options.includeMail {
             try begin(.mail)
             mailReport = try? mail.scan(ignoring: ignored, isRunning: isRunning)
+        }
+        var advanced: AdvancedStorage.Report?
+        if options.includeAdvanced {
+            try begin(.advanced)
+            advanced = try? (advancedStorage ?? AdvancedStorage(home: home)).scan(ignoring: ignored, includeManaged: false,
+                includeDownloads: smart.downloads != nil, isRunning: isRunning)
         }
         var trashReport: TrashReport?
         if options.includeTrash {
@@ -200,7 +208,7 @@ public extension Scanner {
         try Task.checkCancellation()
         let checks: [CareCheck] = [
             .cleanup(smart.cleanup), .browser(browserReport), .mail(mailReport, enabled: options.includeMail),
-            .trash(trashReport, enabled: options.includeTrash),
+            .advanced(advanced, enabled: options.includeAdvanced), .trash(trashReport, enabled: options.includeTrash),
             .integrity(signatures, enabled: options.includeIntegrity), malwareCheck, .startup(helpers, flagged: flags.count),
             .running(samples.apps, skipped: samples.skipped, incomplete: samples.incomplete), .agents(helpers),
             .updates(updates, enabled: options.includeUpdates), .unused(triage, count: unused.count),
@@ -208,7 +216,8 @@ public extension Scanner {
             .similar(smart, enabled: options.includeSimilar), .developer(smart)
         ]
         try Task.checkCancellation()
-        let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [])
+        let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
+                                       advanced: advanced?.entries.compactMap(\.selection) ?? [])
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           malware: threats, startup: helpers, startupFlags: flags, heavyApps: samples.apps, updates: updates,
                           unusedApps: unused, leftovers: remnants?.items ?? [], checks: checks, date: .now)

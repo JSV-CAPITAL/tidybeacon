@@ -1,5 +1,6 @@
 import SwiftUI
 import CoveCore
+import UserNotifications
 
 @main
 @MainActor
@@ -27,10 +28,12 @@ struct DiskCoveApp: App {
     var body: some Scene {
         WindowGroup("DiskCove", id: "main", for: String.self) { _ in
             ContentView(workspace: workspace, metrics: metrics)
+                .environment(workspace)
                 .frame(minWidth: 930, minHeight: 650)
                 .onAppear { [openWindow] in
                     delegate.workspace = workspace
                     delegate.showDashboard = { openWindow(id: "main", value: "dashboard") }
+                    delegate.openPendingMonitor()
                 }
         } defaultValue: { "dashboard" }
         .windowStyle(.hiddenTitleBar)
@@ -85,9 +88,38 @@ struct DiskCoveApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var workspace: Workspace?
     var showDashboard: (() -> Void)?
+    private var requestedMonitor: MonitorTab?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let request = response.notification.request
+        let storage = request.identifier == "diskcove.growth" || request.identifier == "diskcove.storage"
+        guard storage || request.identifier == "diskcove.health" else { return }
+        await MainActor.run {
+            self.requestedMonitor = storage ? .storage : .health
+            self.showDashboard?()
+            self.openPendingMonitor()
+            NSApp.unhide(nil)
+            NSApp.activate()
+        }
+    }
+
+    func openPendingMonitor() {
+        guard let workspace, let requestedMonitor else { return }
+        self.requestedMonitor = nil
+        guard !workspace.locked else { return }
+        workspace.monitorTab = requestedMonitor
+        workspace.page = .monitor
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace else { return .terminateNow }

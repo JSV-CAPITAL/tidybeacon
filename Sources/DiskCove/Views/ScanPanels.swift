@@ -123,12 +123,19 @@ struct ProgressPanel: View {
             if workspace.moving {
                 if let total = workspace.moveTotal, total > 0, workspace.count >= 0 {
                     ProgressView(value: Double(workspace.count), total: Double(total)).frame(maxWidth: 360)
+                    if let start = workspace.startedAt, workspace.operationStop != nil,
+                       let seconds = CleanupOutcome.remaining(total: total, processed: workspace.count, elapsed: Date().timeIntervalSince(start)) {
+                        let estimate = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds],
+                                                                                  width: .abbreviated, maximumUnitCount: 2))
+                        Text("About \(estimate) remaining at this pace")
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    }
                 }
                 if workspace.operationStop != nil {
                     Text(workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
                          : workspace.runningTasks ? "Stopping lets the current task finish. Completed changes stay in effect."
                          : workspace.updatingApps ? "An update in progress will finish. DiskCove won’t start another app."
-                         : "Stopping leaves completed moves in Trash. Remaining items stay in place.")
+                         : "Stopping lets the current item finish. Completed changes stay in effect.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button(workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
                             workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }

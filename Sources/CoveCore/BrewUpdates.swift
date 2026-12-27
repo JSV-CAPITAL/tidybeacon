@@ -99,12 +99,15 @@ public struct BrewUpdates: Sendable {
     }
 
     public func install(_ queue: UpdateQueue, isRunning: @Sendable (String) -> Bool,
-                        shouldStop: () -> Bool, progress: (Int, String) -> Void) -> [ActivityRecord] {
+                        shouldStop: () -> Bool, onResult: (ActivityRecord) -> Void = { _ in },
+                        progress: (Int, String) -> Void) -> [ActivityRecord] {
         var stopped: String?
         return queue.items.enumerated().map { index, app in
             func record(_ problem: String? = nil, skipped: String? = nil) -> ActivityRecord {
-                ActivityRecord(.upgrade, title: "\(app.name)  ·  \(app.installed) → \(app.latest)",
+                let result = ActivityRecord(.upgrade, title: "\(app.name)  ·  \(app.installed) → \(app.latest)",
                                detail: "homebrew/cask/\(app.token)", failure: problem, updateSkip: skipped)
+                onResult(result)
+                return result
             }
             if stopped == nil && (shouldStop() || Task.isCancelled) { stopped = "Queue stopped" }
             if let stopped { return record(skipped: stopped) }

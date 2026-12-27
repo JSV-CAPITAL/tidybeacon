@@ -18,6 +18,9 @@ struct Activity: View {
         } else if let history = workspace.history {
             let restored = Set(history.records.compactMap(\.restoredID))
             VStack(alignment: .leading, spacing: 14) {
+                if let pending = history.interrupted {
+                    interruption(pending)
+                }
                 if let run = workspace.lastRun {
                     runSummary(run)
                 }
@@ -62,6 +65,31 @@ struct Activity: View {
         } else { ProgressView("Loading activity…") }
     }
 
+    private func interruption(_ pending: InterruptedCleanup) -> some View {
+        let page = Page(rawValue: pending.source) ?? .overview
+        return HStack(spacing: 12) {
+            Image(systemName: "pause.circle.fill").font(.title).foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Interrupted cleanup · \(page.rawValue)").font(.headline)
+                Text("\(pending.recorded) of \(pending.planned) results saved. Check Trash and original locations for unconfirmed changes. Scan again to review remaining items.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button(page == .activity ? "Review Trash" : "Open \(page.rawValue)") {
+                workspace.page = page == .activity ? .trash : page
+            }
+            Button { workspace.dismissInterruption() } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("Dismiss interrupted cleanup notice").buttonStyle(.borderless)
+        }.padding(14).background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func space(before: Int64?, after: Int64?, change: Int64?) -> some View {
+        let delta = change.map { $0 == 0 ? "unchanged" : ($0 > 0 ? "+" : "−") + bytes(abs($0)) } ?? "unavailable"
+        let readings = before.flatMap { start in after.map { "\(bytes(start)) → \(bytes($0))" } }
+        return Text("Free on Mac · \(readings ?? "unavailable") (\(delta)). Includes other disk activity.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     @State private var showingDetails = false
 
     private func runSummary(_ run: CareOutcome) -> some View {
@@ -95,9 +123,7 @@ struct Activity: View {
             let tasks = run.maintained == 1 ? "1 maintenance task" : "\(run.maintained) maintenance tasks"
             Text("\(run.moved) moved to Trash\(amount) · \(apps) · \(tasks) completed")
                 .monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            let change = run.freeSpaceChange.map { $0 == 0 ? "unchanged" : ($0 > 0 ? "+" : "−") + bytes(abs($0)) }
-            Text("Mac free space · \(change ?? "unavailable"). Includes other disk activity. Files in Trash still occupy space.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            space(before: run.freeBefore, after: run.freeAfter, change: run.freeSpaceChange)
         }.padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 
@@ -136,10 +162,8 @@ struct Activity: View {
                     if let amount { Text("· \(amount)").font(.headline).monospacedDigit() }
                 }
                 Text(detail).font(.callout).foregroundStyle(.secondary)
-                if let delta = outcome.freeSpaceChange {
-                    let change = delta == 0 ? "unchanged" : (delta > 0 ? "+" : "−") + bytes(abs(delta))
-                    Text("Mac free space · \(change) during this action, including other disk activity.")
-                        .font(.callout).foregroundStyle(.secondary)
+                if outcome.kind != .upgrade {
+                    space(before: outcome.freeBefore, after: outcome.freeAfter, change: outcome.freeSpaceChange)
                 }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)

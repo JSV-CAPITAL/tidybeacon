@@ -8,11 +8,26 @@ public struct AIReport: Sendable {
     public let skipped: Int
     public let comparisons: [AIModel]
 
+    // Hub metadata alone is a hint. Even one repeated shard doesn't justify removing an entire folder.
+    public var repeatedWeights: Set<URL> {
+        var first = [AIModel.Weight: URL]()
+        var repeated = Set<URL>()
+        for model in comparisons {
+            for weight in model.weights {
+                if let other = first[weight], other != model.url {
+                    repeated.insert(other)
+                    repeated.insert(model.url)
+                } else { first[weight] = model.url }
+            }
+        }
+        return repeated
+    }
+
     // Ollama tags can point to shared blobs. Two tags alone never count as copies.
     public var possibleCopies: Set<URL> {
         let groups = Dictionary(grouping: comparisons, by: \.match)
         return Set(groups.values.filter { $0.count > 1 && $0.contains { !$0.shared } }
-            .flatMap { $0.map(\.url) })
+            .flatMap { $0.map(\.url) }).union(repeatedWeights)
     }
 }
 
@@ -29,11 +44,17 @@ public struct AIModel: Identifiable, Sendable {
         let sizes: [Int64]
     }
     fileprivate let match: Match
+    struct Weight: Hashable, Sendable {
+        let blob: String
+        let size: Int64
+    }
+    let weights: [Weight]
 
-    init(url: URL, label: String, name: String, sizes: [Int64], shared: Bool = false) {
+    init(url: URL, label: String, name: String, sizes: [Int64], weights: [Weight] = [], shared: Bool = false) {
         self.url = url
         self.label = label
         self.shared = shared
+        self.weights = weights
         let lower = name.lowercased()
         let family = lower.hasSuffix("-gguf") ? String(lower.dropLast(5)) : lower
         match = Match(family: family, sizes: sizes.sorted())
@@ -91,7 +112,7 @@ public struct AIStorage: Sendable {
         return true
     }
 
-    private func hubModel(_ dir: URL, sizes: inout [Int64]) throws -> Bool {
+    private func hubModel(_ dir: URL, weights: inout [AIModel.Weight]) throws -> Bool {
         guard dir.deletingLastPathComponent().pathComponents == hub.pathComponents,
               dir.lastPathComponent.wholeMatch(of: /models--[A-Za-z0-9][A-Za-z0-9._-]*/) != nil,
               let parts = children(dir), parts.allSatisfy({ ["blobs", "snapshots", "refs", ".no_exist"].contains($0.lastPathComponent) }),
@@ -106,7 +127,7 @@ public struct AIStorage: Sendable {
         }
         // Snapshot links must point to blobs in this very cache. Never open their targets.
         var used = Set<String>()
-        var weights = Set<String>()
+        var weightIDs = Set<String>()
         for revision in revisions {
             guard revision.lastPathComponent.wholeMatch(of: /[0-9a-f]{40}/) != nil else { return false }
             var stack = [revision]
@@ -121,14 +142,18 @@ public struct AIStorage: Sendable {
                           let link = try? FileManager.default.destinationOfSymbolicLink(atPath: entry.path),
                           link.hasPrefix(prefix), lengths[String(link.dropFirst(prefix.count))] != nil else { return false }
                     used.insert(String(link.dropFirst(prefix.count)))
-                    if ["safetensors", "gguf", "bin", "onnx", "pt", "pth", "ckpt", "h5"].contains(entry.pathExtension.lowercased()) {
-                        weights.insert(String(link.dropFirst(prefix.count)))
+                    if ["safetensors", "gguf", "bin", "onnx", "pt", "pth", "ckpt", "h5",
+                        "mlmodel", "msgpack", "tflite", "ggml", "onnx_data"].contains(entry.pathExtension.lowercased()) {
+                        weightIDs.insert(String(link.dropFirst(prefix.count)))
                     }
                 }
             }
         }
-        guard !weights.isEmpty, used.count == lengths.count else { return false }
-        sizes = weights.compactMap { lengths[$0] }
+        guard !weightIDs.isEmpty, used.count == lengths.count else { return false }
+        for id in weightIDs {
+            guard let size = lengths[id] else { return false }
+            weights.append(AIModel.Weight(blob: id, size: size))
+        }
         for part in parts where ["refs", ".no_exist"].contains(part.lastPathComponent) {
             var stack = [part]
             while let folder = stack.popLast() {
@@ -153,9 +178,11 @@ public struct AIStorage: Sendable {
     private func inspect(_ dir: URL) throws -> (item: ToolItem, model: AIModel)? {
         guard FileManager.default.isDeletableFile(atPath: dir.path) else { return nil }
         var sizes = [Int64]()
+        var weights = [AIModel.Weight]()
         let label: String
         let name: String
-        if try hubModel(dir, sizes: &sizes) {
+        if try hubModel(dir, weights: &weights) {
+            sizes = weights.map(\.size)
             name = dir.lastPathComponent.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
             label = "Hugging Face · \(name)"
         } else if try studioModel(dir, sizes: &sizes) {
@@ -164,7 +191,7 @@ public struct AIStorage: Sendable {
         } else { return nil }
         guard let item = try ToolItem.capture(dir, label: label) else { return nil }
         let family = name.split(separator: "/").last.map(String.init) ?? name
-        return (item, AIModel(url: dir, label: label, name: family, sizes: sizes))
+        return (item, AIModel(url: dir, label: label, name: family, sizes: sizes, weights: weights))
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> AIReport {

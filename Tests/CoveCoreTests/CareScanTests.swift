@@ -30,7 +30,7 @@ final class CareScanTests: XCTestCase {
 
     private static func scan(_ home: URL, options: CareOptions = .init(),
                              catalog: AppCatalog = AppCatalog { XCTFail("Unexpected catalog access"); return Data() },
-                             running: Set<String> = [], ignoring: IgnoreList = .init(),
+                             running: Set<String> = [], ignoring: IgnoreList = .init(), advanced: AdvancedStorage? = nil,
                              progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
         var scanner = CoveCore.Scanner(home: home)
         scanner.ignored = ignoring
@@ -44,7 +44,8 @@ final class CareScanTests: XCTestCase {
             integrity: AppIntegrity { app in
                 XCTAssertTrue(options.includeIntegrity)
                 return IntegrityRow(app: app, status: .adHoc)
-            }, startup: startup, leftovers: Leftovers(home: home, applications: apps), catalog: catalog, isRunning: { id in
+            }, startup: startup, leftovers: Leftovers(home: home, applications: apps), catalog: catalog,
+            advancedStorage: advanced, isRunning: { id in
                 if id == "com.apple.mail" { XCTAssertTrue(options.includeMail) }
                 return running.contains(id)
             }, isKnown: { _ in false }, visibleApps: { [:] }, progress: progress)
@@ -138,6 +139,30 @@ final class CareScanTests: XCTestCase {
         }
         do { _ = try await job.value; XCTFail("Cancelled scan returned a report") }
         catch is CancellationError {}
+    }
+
+    func testAdvancedIsManualRespectsFolderScopeAndRechecksTheSelection() async throws {
+        let home = try prepare()
+        let path = home.appending(path: "Downloads/Unused.pkg.crdownload")
+        try Data(repeating: 65, count: 4096).write(to: path)
+        let old = AdvancedStorage(home: home, now: { Date().addingTimeInterval(45 * 86_400) })
+        let baseline = try await Self.scan(home, advanced: old)
+        XCTAssertEqual(baseline.checks.first(where: { $0.id == .advanced })?.status, .off)
+        var options = CareOptions(fileFolders: [])
+        options.includeAdvanced = true
+        let excluded = try await Self.scan(home, options: options, advanced: old)
+        XCTAssertNil(excluded.cleanup.plan(selecting: [path]))
+        options.fileFolders = nil
+        let included = try await Self.scan(home, options: options, advanced: old)
+        XCTAssertEqual(included.checks.first(where: { $0.id == .advanced })?.count, 1)
+        let plan = try XCTUnwrap(included.cleanup.plan(selecting: [path]))
+        XCTAssertEqual(plan.sections.map(\.id), [.advanced])
+        XCTAssertFalse(SmartCleanup.Category.advanced.recommended)
+        try Data("New download".utf8).write(to: path, options: .atomic)
+        let result = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
+            mail: MailDownloads(home: home), isRunning: { _ in false }, xcodeIsBusy: { false }, shouldStop: { false },
+            progress: { _, _ in }, moveFile: { _ in XCTFail("Changed file"); return nil }, moveFolder: { _ in XCTFail("Folder") })
+        XCTAssertEqual(result.map(\.failed), [true])
     }
 
     func testTrashIsMeasuredSeparatelyAndCannotEnterSmartCleanup() async throws {

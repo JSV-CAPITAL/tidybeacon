@@ -33,6 +33,97 @@ final class ActivityHistoryTests: XCTestCase {
         return reloaded
     }
 
+    func testInterruptedBatchRestoresOnlyRecordedResultsAndNeverReplays() async throws {
+        let (home, receipt) = try scenario()
+        let empty = await ActivityHistory.load(home: home)
+        let batch = try empty.startBatch(source: "Downloads", planned: 3)
+        XCTAssertThrowsError(try empty.startBatch(source: "Trash Review", planned: 1))
+        let entry = ActivityRecord(.trash, title: receipt.original.lastPathComponent, receipt: receipt)
+        batch.record(entry)
+        batch.record(ActivityRecord(.trash, title: "Second", failure: "Sensitive error"))
+        XCTAssertFalse(batch.failed)
+        let path = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        XCTAssertFalse(try String(contentsOf: path, encoding: .utf8).contains("Sensitive error"))
+        let handle = try FileHandle(forWritingTo: path)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{\"id\":".utf8))
+        try handle.close()
+        let resumed = await ActivityHistory.load(home: home)
+        XCTAssertNil(resumed.warning)
+        XCTAssertEqual(resumed.interrupted?.recorded, 2)
+        XCTAssertEqual(resumed.interrupted?.planned, 3)
+        XCTAssertEqual(resumed.records.map(\.failed), [true, false])
+        XCTAssertEqual(resumed.records.last?.recovery?.id, receipt.id)
+        XCTAssertEqual(try resumed.recoverable(cleanupID: entry.id, ignoring: .init()).count, 1)
+        XCTAssertTrue(fm.fileExists(atPath: receipt.trashed.path))
+        XCTAssertFalse(fm.fileExists(atPath: path.path))
+        let again = await ActivityHistory.load(home: home)
+        XCTAssertEqual(again.records.map(\.id), resumed.records.map(\.id))
+        _ = await again.acknowledgingInterruption()
+        let dismissed = await ActivityHistory.load(home: home)
+        XCTAssertNil(dismissed.interrupted)
+        XCTAssertEqual(dismissed.records.count, 2)
+    }
+
+    func testBatchCommitAndCrashBetweenSaveAndLogRemovalAreIdempotent() async throws {
+        let (home, _) = try scenario()
+        let empty = await ActivityHistory.load(home: home)
+        let batch = try empty.startBatch(source: "Trash Review", planned: 2)
+        let record = ActivityRecord(.permanent, title: "Fixture")
+        batch.record(record)
+        let path = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        let bytes = try Data(contentsOf: path)
+        let finished = await empty.adding([record], completing: batch)
+        XCTAssertNil(finished.warning)
+        XCTAssertFalse(fm.fileExists(atPath: path.path))
+        try bytes.write(to: path)
+        let recovered = await ActivityHistory.load(home: home)
+        XCTAssertNil(recovered.interrupted)
+        XCTAssertEqual(recovered.records.map(\.id), [record.id])
+        XCTAssertFalse(fm.fileExists(atPath: path.path))
+        _ = try recovered.startBatch(source: "Downloads", planned: 1)
+        let pending = await ActivityHistory.load(home: home)
+        XCTAssertEqual(pending.interrupted?.recorded, 0)
+        XCTAssertEqual(pending.records.count, 1)
+    }
+
+    func testClearGuardsAgainstUnseenJournalAndRemovesBothAfterReload() async throws {
+        let (home, item) = try scenario()
+        let history = try await saved(home, item)
+        let batch = try history.startBatch(source: "Downloads", planned: 1)
+        batch.record(ActivityRecord(.trash, title: "Example"))
+        do {
+            _ = try await history.cleared()
+            XCTFail("Clear should require reloading the pending journal")
+        } catch SupportFile.Failure.stale {}
+        let folder = home.appending(path: "Library/Application Support/DiskCove")
+        try contents.write(to: folder.appending(path: "Activity.json"))
+        let damaged = await ActivityHistory.load(home: home)
+        XCTAssertNotNil(damaged.warning)
+        _ = try await damaged.cleared()
+        let reopened = await ActivityHistory.load(home: home)
+        XCTAssertFalse(reopened.canClear)
+        XCTAssertNil(reopened.interrupted)
+        XCTAssertNil(reopened.warning)
+        XCTAssertFalse(fm.fileExists(atPath: folder.appending(path: "Cleanup.jsonl").path))
+    }
+
+    func testJournalRejectsReplacedDestination() async throws {
+        let (home, _) = try scenario()
+        let empty = await ActivityHistory.load(home: home)
+        let batch = try empty.startBatch(source: "Downloads", planned: 2)
+        let path = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        try contents.write(to: path, options: .atomic)
+        batch.record(ActivityRecord(.trash, title: "Do not append"))
+        XCTAssertTrue(batch.failed)
+        XCTAssertEqual(try Data(contentsOf: path), contents)
+        let next = await ActivityHistory.load(home: home)
+        XCTAssertNotNil(next.warning)
+        XCTAssertThrowsError(try next.startBatch(source: "Downloads", planned: 1))
+        _ = try await next.cleared()
+        XCTAssertFalse(fm.fileExists(atPath: path.path))
+    }
+
     func testPutBackAcrossSessionsAndForgetOnlyHistory() async throws {
         let (home, item) = try scenario()
         let history = try await saved(home, item)

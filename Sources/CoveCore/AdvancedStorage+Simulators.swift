@@ -8,6 +8,8 @@ extension AdvancedStorage {
             let udid: String
             let isAvailable: Bool?
             let dataPathSize: Int64?
+            let state: String?
+            let lastBootedAt: String?
         }
         struct Runtime: Decodable {
             let name: String
@@ -25,8 +27,16 @@ extension AdvancedStorage {
     func simulators(_ data: Data, ignoring ignored: IgnoreList, report: inout Report) throws {
         let inventory = try JSONDecoder().decode(Inventory.self, from: data)
         let devices = home.appending(path: "Library/Developer/CoreSimulator/Devices", directoryHint: .isDirectory)
-        for device in inventory.devices.values.joined() where device.isAvailable == false {
+        for device in inventory.devices.values.joined() {
             try Task.checkCancellation()
+            let boot = device.lastBootedAt.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: $0.contains(".")).parse($0) }
+            let kind: Kind
+            if device.isAvailable == false {
+                kind = .simulator
+            } else if device.isAvailable == true, device.state == "Shutdown",
+                      let boot, boot.timeIntervalSince1970 > 0, now().timeIntervalSince(boot) > 90 * 86_400 {
+                kind = .inactive
+            } else { continue }
             guard let id = UUID(uuidString: device.udid) else { report.skipped += 1; continue }
             // Never follow a device path supplied by simctl outside this account's device folder.
             let dir = devices.appending(component: id.uuidString, directoryHint: .isDirectory)
@@ -35,8 +45,8 @@ extension AdvancedStorage {
             let bytes: Int64?
             if let size = device.dataPathSize, size > 0 { bytes = size }
             else { bytes = try ToolItem.allocatedSize(dir) }
-            report.entries.append(Entry(kind: .simulator, name: device.name, url: dir, bytes: bytes,
-                                        modified: nil, selection: nil))
+            report.entries.append(Entry(kind: kind, name: device.name, url: dir, bytes: bytes,
+                                        modified: boot, selection: nil))
         }
         let installed = inventory.runtimes.filter {
             $0.identifier.hasPrefix("com.apple.CoreSimulator.SimRuntime.") && $0.bundlePath != nil

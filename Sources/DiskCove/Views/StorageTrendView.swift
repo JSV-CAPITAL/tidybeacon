@@ -25,10 +25,46 @@ extension TrackedFolder {
         case .vscode: "VS Code cache"
         }
     }
+
+    var reviewTitle: String {
+        switch self {
+        case .downloads: "Downloads"
+        case .movies: "Large & Old"
+        case .xcode: "Xcode"
+        case .docker: "Docker cache"
+        case .lima, .colima, .runs, .worktrees: "Environments"
+        case .ollama, .lmStudio, .huggingFace: "Local Models"
+        case .codex, .cursor, .claude, .gemini: "AI Assistants"
+        case .chrome: "Browser Privacy"
+        case .slack, .vscode: "Advanced Cleanup"
+        }
+    }
+
+    @MainActor func review(in workspace: Workspace) {
+        guard !workspace.locked else { return }
+        switch self {
+        case .downloads:
+            if workspace.picks[.downloads]?.isEmpty == false { workspace.page = .downloads }
+            else { workspace.start(.downloads) }
+        case .movies:
+            if workspace.picks[.files]?.isEmpty == false { workspace.page = .files }
+            else { workspace.start(.files(location(in: FileManager.default.homeDirectoryForCurrentUser))) }
+        case .xcode, .docker, .lima, .colima, .runs, .worktrees:
+            workspace.showingEnvironments = self != .docker && self != .xcode
+            workspace.showingDocker = self == .docker
+            workspace.page = .developer
+        case .ollama, .lmStudio, .huggingFace, .codex, .cursor, .claude, .gemini:
+            workspace.showingAssistants = [.codex, .cursor, .claude, .gemini].contains(self)
+            workspace.page = .ai
+        case .chrome: workspace.page = .browser
+        case .slack, .vscode: workspace.page = .advanced
+        }
+    }
 }
 
 struct StorageTrendView: View {
     let metrics: Metrics
+    @Environment(Workspace.self) private var workspace
     private var trends: StorageTrends { metrics.trends }
     @State private var days = 7
     @State private var confirming = false
@@ -49,9 +85,13 @@ struct StorageTrendView: View {
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+                target
+                if let growth = trends.growth, let alert = trends.alert {
+                    breakdown(growth, title: alert)
+                }
                 graph
                 HStack {
-                    Picker("Flag a drop of", selection: Binding(get: { trends.limitGB }, set: { trends.limitGB = $0 })) {
+                    Picker("Flag growth of", selection: Binding(get: { trends.limitGB }, set: { trends.limitGB = $0 })) {
                         ForEach(StorageTrends.limits, id: \.self) { size in Text("\(size) GB").tag(size) }
                     }.fixedSize()
                     Text("within 24 hours").foregroundStyle(.secondary)
@@ -61,9 +101,8 @@ struct StorageTrendView: View {
                         if on { metrics.refresh() }
                     })).toggleStyle(.switch)
                 }
-                if let alert = trends.alert {
-                    Label(alert, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
+                Text("Alerts cover declines in free space and increases in any tracked folder.")
+                    .font(.callout).foregroundStyle(.secondary)
                 folders
                 HStack(spacing: 18) {
                     Text("Hourly free space and optional folder sizes stay on this Mac for up to 90 days. DiskCove saves no filenames here. Pausing keeps existing history.")
@@ -79,6 +118,89 @@ struct StorageTrendView: View {
         } message: {
             Text("This removes the saved storage readings and folder choices. Your files and Activity stay in place.")
         }
+    }
+
+    private var target: some View {
+        let goal = Int64(metrics.health.limitGB) * 1_000_000_000
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                FreeSpaceTarget(metrics: metrics)
+                Spacer()
+                if let disk = metrics.disk {
+                    if goal >= disk.total {
+                        Text("Choose a smaller target").foregroundStyle(.orange)
+                    } else if disk.available < goal {
+                        Text("\(bytes(goal - disk.available)) below target").foregroundStyle(.orange)
+                    } else if disk.available == goal {
+                        Text("At target").foregroundStyle(.teal)
+                    } else {
+                        Text("\(bytes(disk.available - goal)) above target").foregroundStyle(.teal)
+                    }
+                }
+            }.font(.headline)
+            if let current = trends.current, let forecast = trends.history.forecast(at: current, target: goal) {
+                let full = "Full in \(duration(forecast.daysToFull))"
+                let target = "Target in \(duration(forecast.daysToTarget))"
+                Text(forecast.daysToTarget > 0 ? "\(target) · \(full)" : full).fontWeight(.medium)
+                Text("Rough estimates if the pace over the last \(forecast.days) days continues. Downloads and cleanup can change them quickly.")
+                    .foregroundStyle(.secondary).font(.callout)
+            } else if trends.recording {
+                Text("Forecasts need at least three days of consistent free-space loss and regular readings.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            HStack {
+                Text("Shared with Health alerts").foregroundStyle(.secondary).font(.callout)
+                Spacer()
+                Button("Space Explorer") { workspace.page = .space }
+                Button("Review Trash") { workspace.page = .trash }
+            }.disabled(workspace.locked)
+        }.padding(16).panel()
+    }
+
+    private func duration(_ days: Double) -> String {
+        if days < 1 { return "under a day" }
+        if days > 90 { return "over 90 days" }
+        return days < 1.5 ? "about a day" : "about \(Int(days.rounded())) days"
+    }
+
+    private func breakdown(_ growth: StorageTrend.Growth, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(title, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.headline)
+            if growth.drop > 0 {
+                Text("From the high at \(growth.since.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            if growth.increases.isEmpty {
+                Text(trends.watching.isEmpty ? "Choose folders below to see future changes." :
+                        "No comparable increases yet. Use Measure Now below to check tracked folders.")
+            } else {
+                ForEach(growth.increases, id: \.folder) { item in
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.folder.name)
+                            Text("\(item.from.formatted(date: .abbreviated, time: .shortened)) → \(item.to.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("+\(bytes(item.bytes))").fontWeight(.medium).monospacedDigit()
+                        reviewButton(item.folder)
+                    }
+                }
+                if growth.unexplained > 0 {
+                    Text("\(bytes(growth.unexplained)) of the drop remains unexplained.")
+                }
+                Text("These are measured increases around the alert. Other disk changes can offset growth. Only a fresh review can estimate what’s removable.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
+    }
+
+    private func reviewButton(_ folder: TrackedFolder) -> some View {
+        Button(folder.reviewTitle) { folder.review(in: workspace) }
+            .help("Review \(folder.name) in \(folder.reviewTitle)")
+            .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
+            .disabled(workspace.locked)
     }
 
     private var graph: some View {
@@ -180,6 +302,7 @@ struct StorageTrendView: View {
                         Text("First reading").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+                reviewButton(folder)
                 RevealButton(url: url)
             } else {
                 Text(trends.measuring ? "Measuring…" : "No readings in this period").foregroundStyle(.secondary)

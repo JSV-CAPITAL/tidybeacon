@@ -8,6 +8,7 @@ public struct SmartCleanup: Sendable {
         case copies = "Extra copies in Downloads"
         case personalCopies = "Extra copies in selected folders"
         case largeFiles = "Large or old files"
+        case advanced = "Advanced Cleanup"
         case browser = "Browser caches"
         case installers = "Installers"
         case xcode = "Xcode build data"
@@ -37,12 +38,12 @@ public struct SmartCleanup: Sendable {
     public let bytes: Int64
     private let smart: SmartReport
 
-    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem]) throws {
+    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [ToolItem] = []) throws {
         self.smart = smart
         var seen = Set<String>()
         var sections = [Section]()
-        // Browser, Mail and Xcode own separate trees. Keep those roots out of file selections.
-        let roots = Set((browsers + smart.xcode).map { $0.url.path })
+        // A selected cache owns the whole tree. Never offer individual files within it.
+        let roots = Set((browsers + smart.xcode + advanced).map { $0.url.path })
         let shortestRoot = roots.map(\.utf8.count).min() ?? Int.max
         func append(_ category: Category, _ entries: [Entry]) throws {
             let items = try entries.filter { entry in
@@ -78,6 +79,7 @@ public struct SmartCleanup: Sendable {
             }
             try append(category, files(group.files, keeping: group.keepers))
         }
+        try append(.advanced, tools(advanced))
         try append(.browser, tools(browsers))
         try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
         try append(.xcode, tools(smart.xcode))
@@ -129,7 +131,7 @@ public struct SmartCleanup: Sendable {
             guard let plan = TrashPlan(report: smart.cleanup, selection: installers) else { return nil }
             plans.append(plan)
         }
-        return Plan(sections: groups, count: selection.count, filePlans: plans)
+        return Plan(sections: groups, count: selection.count, filePlans: plans, home: smart.cleanup.home)
     }
 
     public struct Plan: Sendable {
@@ -137,6 +139,7 @@ public struct SmartCleanup: Sendable {
         public let count: Int
         public var bytes: Int64 { sections.reduce(0) { $0 + $1.bytes } }
         fileprivate let filePlans: [TrashPlan]
+        fileprivate let home: URL
 
         public func conflicts(with ignored: IgnoreList) -> Bool {
             sections.contains { group in group.items.contains {
@@ -146,25 +149,29 @@ public struct SmartCleanup: Sendable {
 
         public func clean(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage,
                           mail: MailDownloads, isRunning: @Sendable (String) -> Bool, xcodeIsBusy: @Sendable () -> Bool,
-                          shouldStop: @Sendable () -> Bool, progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
+                          shouldStop: @Sendable () -> Bool, record: @Sendable (ActivityRecord) -> Void = { _ in },
+                          progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
             execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                     isRunning: isRunning, xcodeIsBusy: xcodeIsBusy, shouldStop: shouldStop,
-                    progress: progress, moveFile: TrashRecovery.trash) { url in
+                    record: record, progress: progress, moveFile: TrashRecovery.trash) { url in
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
         }
 
         func execute(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage,
                      mail: MailDownloads, isRunning: (String) -> Bool, xcodeIsBusy: () -> Bool,
-                     shouldStop: () -> Bool, progress: (Int, String) -> Void,
+                     shouldStop: () -> Bool, record: (ActivityRecord) -> Void = { _ in }, progress: (Int, String) -> Void,
                      moveFile: (URL) throws -> TrashRecovery?, moveFolder: (URL) throws -> Void) -> [ActivityRecord] {
             var records = [ActivityRecord]()
             for plan in filePlans {
                 let offset = records.count
-                let results = plan.process(ignoring: ignored, shouldStop: shouldStop, progress: {
+                let results = plan.process(ignoring: ignored, shouldStop: shouldStop, record: { receipt in
+                    let entry = ActivityRecord.file(receipt)
+                    records.append(entry)
+                    record(entry)
+                }, progress: {
                     progress(offset + $0, "Moving selected files to Trash")
                 }, move: moveFile)
-                records.append(contentsOf: results.map(ActivityRecord.file))
                 if results.count < plan.files.count { return records }
             }
             for section in sections {
@@ -178,13 +185,23 @@ public struct SmartCleanup: Sendable {
                         results = [ToolReceipt(item: item, failure: "Protected by the Ignore List.")]
                     } else {
                         switch section.id {
+                        case .advanced:
+                            results = AdvancedStorage(home: home).clean([item], ignoring: ignored, isRunning: isRunning) { url, file in
+                                if file { return try moveFile(url) }
+                                try moveFolder(url)
+                                return nil
+                            }
                         case .browser: results = browsers.clean([item], isRunning: isRunning, move: moveFolder)
                         case .xcode: results = xcode.clean([item], isBusy: xcodeIsBusy, move: moveFolder)
                         case .mail: results = mail.clean([item], isRunning: isRunning, move: moveFile)
                         default: continue
                         }
                     }
-                    records.append(contentsOf: results.map(ActivityRecord.tool))
+                    for result in results {
+                        let entry = ActivityRecord.tool(result)
+                        records.append(entry)
+                        record(entry)
+                    }
                     progress(records.count, phase)
                 }
             }

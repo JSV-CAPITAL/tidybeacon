@@ -1,3 +1,5 @@
+import Foundation
+
 /// One completed operation. Allocation is counted only for confirmed successes.
 public struct CleanupOutcome {
     public let kind: ActivityRecord.Kind
@@ -6,6 +8,8 @@ public struct CleanupOutcome {
     public let skipped: Int
     public let amount: Int64?
     public let freeSpaceChange: Int64?
+    public let freeBefore: Int64?
+    public let freeAfter: Int64?
 
     public init?(_ records: [ActivityRecord], skipped: Int = 0,
                  before: StorageTrend.Point? = nil, after: StorageTrend.Point? = nil, emptyKind: ActivityRecord.Kind = .trash) {
@@ -20,7 +24,16 @@ public struct CleanupOutcome {
         completed = sizes.count
         failed = records.count - completed - omitted
         amount = Self.total(sizes)
+        freeBefore = before?.free
+        freeAfter = after?.free
         freeSpaceChange = kind == .upgrade ? nil : Self.change(before: before, after: after)
+    }
+
+    public static func remaining(total: Int, processed: Int, elapsed: TimeInterval) -> Int? {
+        guard processed >= 2, processed < total, elapsed.isFinite, elapsed >= 2 else { return nil }
+        let seconds = elapsed / Double(processed) * Double(total - processed)
+        guard seconds < 86_400 else { return nil }
+        return max(1, Int(seconds.rounded(.up)))
     }
 
     static func change(before: StorageTrend.Point?, after: StorageTrend.Point?) -> Int64? {

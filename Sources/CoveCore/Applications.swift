@@ -141,6 +141,7 @@ public struct Applications: Sendable {
             (library.appending(path: "Logs/\(id)", directoryHint: .isDirectory), "Logs", reset: false),
             (library.appending(path: "Preferences/\(id).plist", directoryHint: .notDirectory), "Preferences", reset: true),
             (library.appending(path: "Application Support/\(id)/GPUCache", directoryHint: .isDirectory), "Graphics cache", reset: true),
+            (library.appending(path: "Application Support/\(id)/Cache/Cache_Data", directoryHint: .isDirectory), "Web cache", reset: true),
             (library.appending(path: "Application Support/\(id)/Code Cache/js", directoryHint: .isDirectory), "JavaScript cache", reset: true),
             (library.appending(path: "Application Support/\(id)/Code Cache/wasm", directoryHint: .isDirectory), "WebAssembly cache", reset: true)
         ]
@@ -269,13 +270,13 @@ public struct Applications: Sendable {
     }
 
     public func uninstall(_ app: InstalledApp, extras: Set<URL>,
-                          isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {
-        execute(app, extras: extras, isRunning: isRunning) { url in
+                          isRunning: @Sendable (String) -> Bool, batch: ToolBatch = .init()) -> [ToolReceipt] {
+        execute(app, extras: extras, isRunning: isRunning, batch: batch) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
     }
 
-    func execute(_ app: InstalledApp, extras: Set<URL>, isRunning: (String) -> Bool,
+    func execute(_ app: InstalledApp, extras: Set<URL>, isRunning: (String) -> Bool, batch: ToolBatch = .init(),
                  move: (URL) throws -> Void) -> [ToolReceipt] {
         let bundle = app.bundle ?? ToolItem(url: app.url, bytes: nil, label: app.name)
         let selected = app.extras.filter { extras.contains($0.url) }
@@ -284,6 +285,7 @@ public struct Applications: Sendable {
         let running = "Quit \(app.name) before uninstalling."
         var receipts: [ToolReceipt] = []
         for item in [bundle] + selected {
+            if batch.shouldStop() { break }
             let failure: String?
             do {
                 if item.url == app.url {
@@ -307,7 +309,9 @@ public struct Applications: Sendable {
             } catch {
                 failure = error.localizedDescription
             }
-            receipts.append(ToolReceipt(item: item, failure: failure))
+            let receipt = ToolReceipt(item: item, failure: failure)
+            receipts.append(receipt)
+            batch.record(receipt)
         }
         return receipts
     }

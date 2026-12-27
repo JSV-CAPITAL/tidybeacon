@@ -38,23 +38,24 @@ public struct AppPlan: Sendable {
 }
 
 extension Applications {
-    public func execute(_ plan: AppPlan, isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {
-        execute(plan, isRunning: isRunning) { url in
+    public func execute(_ plan: AppPlan, isRunning: @Sendable (String) -> Bool, batch: ToolBatch = .init()) -> [ToolReceipt] {
+        execute(plan, isRunning: isRunning, batch: batch) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
     }
 
-    func execute(_ plan: AppPlan, isRunning: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+    func execute(_ plan: AppPlan, isRunning: (String) -> Bool, batch: ToolBatch = .init(),
+                 move: (URL) throws -> Void) -> [ToolReceipt] {
         if !plan.isReset && !plan.isLeftovers {
             let picked = Set(plan.items.map(\.url))
             return plan.apps.flatMap { app in
                 let extras = Set(app.extras.map(\.url)).intersection(picked)
-                return execute(app, extras: extras, isRunning: isRunning, move: move)
+                return execute(app, extras: extras, isRunning: isRunning, batch: batch, move: move)
             }
         }
         let app = plan.apps[0]
         let allowed = Set(related(app.bundleID).map(\.0))
-        return plan.items.map { item in
+        return batch.process(plan.items) { item in
             do {
                 guard allowed.contains(item.url),
                       try validExtra(item, app: app, isRunning: isRunning),

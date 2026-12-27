@@ -29,6 +29,7 @@ extension CareTool {
         case .cleanup: .cleanup
         case .browser: .browser
         case .mail: .mail
+        case .advanced: .advanced
         case .trash: .trash
         case .integrity: .integrity
         case .malware: .malware

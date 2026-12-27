@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import CoveCore
 
@@ -97,6 +98,67 @@ final class TrashDeletionTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
         XCTAssertFalse(fm.fileExists(atPath: local.path))
         XCTAssertFalse(fm.fileExists(atPath: external.path))
+    }
+
+    func testOpenInodeOutputRejectsUnknownTruncatedAndErrorResponses() {
+        XCTAssertEqual(parseOpenInodes(Data(), status: 1), [])
+        XCTAssertNil(parseOpenInodes(Data(), status: 0))
+        let mixed = Data("p43\nf7\ni486\nf11\ni490\np28\nf1\ni486\n".utf8)
+        XCTAssertEqual(parseOpenInodes(mixed, status: 1), [486, 490])
+        XCTAssertEqual(parseOpenInodes(mixed, status: 0), [486, 490])
+        XCTAssertNil(parseOpenInodes(mixed, status: 2))
+        for invalid in ["p3\n", "f7\ni486\n", "p3\nf7\ni48", "p3\nf7\n", "lsof: warning\n", "p3\nf7\ni?\n"] {
+            XCTAssertNil(parseOpenInodes(Data(invalid.utf8), status: 1))
+        }
+    }
+
+    func testOpeningFileAfterCheckPreventsRemovalAndStoppingPreservesRemainingItems() throws {
+        let home = try fixture()
+        let paths = try (0..<3).map { try file(home, ".Trash/\($0).txt") }
+        let report = try TrashInventory(home: home, mounts: []).scan()
+        let plan = try XCTUnwrap(TrashDeletion(report: report, selection: Set(paths)))
+        let second = plan.items[1].id
+        let log = OSAllocatedUnfairLock(initialState: [UUID]())
+        let reader = OSAllocatedUnfairLock(initialState: FileHandle?.none)
+        defer { reader.withLock { try? $0?.close() } }
+        let records = plan.execute(ignoring: .init(), shouldStop: { log.withLock { $0.count == 2 } }, record: { record in
+            log.withLock { $0.append(record.id) }
+            if log.withLock({ $0.count == 1 }) {
+                reader.withLock { $0 = try? FileHandle(forReadingFrom: second) }
+            }
+        }, progress: { _, _ in })
+        XCTAssertNotNil(reader.withLock { $0 })
+        XCTAssertEqual(log.withLock { $0 }, records.map(\.id))
+        XCTAssertEqual(records.map(\.failed), [false, true])
+        XCTAssertTrue(fm.fileExists(atPath: second.path))
+        XCTAssertTrue(fm.fileExists(atPath: plan.items[2].id.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: second.deletingLastPathComponent().path).count, 2)
+    }
+
+    func testBulkTrashPerformanceAndOpenFilePreservation() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Requires kernel open-file protection") }
+        let home = try fixture()
+        let count = ProcessInfo.processInfo.environment["DISKCOVE_BENCHMARK"] == "1" ? 1_000 : 200
+        let paths = try (0..<count).map { try file(home, ".Trash/Report \($0).txt", size: 512) }
+        let unreadable = try XCTUnwrap(paths.last)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable.path)
+        let report = try TrashInventory(home: home, mounts: []).scan()
+        let plan = try XCTUnwrap(TrashDeletion(report: report, selection: Set(paths)))
+        let preserved = plan.items[count / 2].id == unreadable ? plan.items[0] : plan.items[count / 2]
+        guard TrashDeletion.bulkVolume(preserved) != nil else { throw XCTSkip("Requires supported APFS") }
+        let handle = try FileHandle(forReadingFrom: preserved.id)
+        defer { try? handle.close() }
+        var expected = Set([preserved.id])
+        if !fm.isReadableFile(atPath: unreadable.path) { expected.insert(unreadable) }
+        let start = ContinuousClock.now
+        let records = plan.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })
+        print("DiskCove benchmark trash files=\(count) time=\(start.duration(to: .now))")
+        XCTAssertEqual(records.count, count)
+        let failures = Set(records.filter(\.failed).compactMap(\.detail))
+        XCTAssertTrue(failures == Set(expected.map(\.path)), "Unexpected failures: \(failures.count)")
+        XCTAssertTrue(preserved.file?.isCurrent() == true)
+        let remaining = try fm.contentsOfDirectory(atPath: preserved.id.deletingLastPathComponent().path)
+        XCTAssertTrue(Set(remaining) == Set(expected.map(\.lastPathComponent)), "\(remaining.count) files left")
     }
 
     func testOriginalIgnoreRuleSurvivesTrashRenameAndInPlaceEditWithoutEnablingRestore() async throws {

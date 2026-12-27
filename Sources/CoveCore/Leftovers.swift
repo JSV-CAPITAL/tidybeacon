@@ -135,8 +135,15 @@ public struct Leftovers: Sendable {
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isKnown: @Sendable (String) -> Bool) throws -> (items: [ToolItem], skipped: Int) {
+        let result = try review(ignoring: ignored, includeUnconfirmed: false, isKnown: isKnown)
+        return (result.items, result.skipped)
+    }
+
+    public func review(ignoring ignored: IgnoreList = .init(), includeUnconfirmed: Bool = true,
+                       isKnown: @Sendable (String) -> Bool) throws -> (items: [ToolItem], unconfirmed: [URL], skipped: Int) {
         let installed = try installedNamespaces()
         var ids = [String: [String]]()
+        var reviewable = Set<String>()
         for folder in ["Caches", "Logs", "Preferences", "Application Support"] {
             let root = apps.home.appending(path: "Library/\(folder)", directoryHint: .isDirectory)
             if metadata(root) == nil, errno == ENOENT { continue }
@@ -144,34 +151,50 @@ public struct Leftovers: Sendable {
                 try Task.checkCancellation()
                 if folder == "Preferences", entry.pathExtension != "plist" { continue }
                 let id = (folder == "Preferences" ? entry.deletingPathExtension() : entry).lastPathComponent
-                if permitted(id), !installed.contains(namespace(id)) { ids[id.lowercased(), default: []].append(id) }
+                if permitted(id), !installed.contains(namespace(id)) {
+                    ids[id.lowercased(), default: []].append(id)
+                    if includeUnconfirmed, folder == "Preferences" || folder == "Application Support" {
+                        reviewable.insert(id)
+                    }
+                }
             }
         }
         var items = [ToolItem]()
+        var unconfirmed = [URL]()
         var skipped = 0
         for key in ids.keys.sorted() {
             try Task.checkCancellation()
             // On case-insensitive volumes a spelling mismatch could offer the same file twice.
-            guard let names = ids[key], names.count >= 2, let id = names.first,
+            guard let names = ids[key], let id = names.first, names.count >= 2 || reviewable.contains(id),
                   names.allSatisfy({ $0 == id }) else { skipped += 1; continue }
-            guard !isKnown(id), !apps.related(id).contains(where: { ignored.overlaps($0.0) }) else { continue }
+            guard !apps.related(id).contains(where: { ignored.overlaps($0.0) }) else { continue }
+            if names.count == 1 {
+                // A single location never produces selectable items, even for several support caches.
+                let possible = try evidence(id, minimum: 1)
+                guard !possible.isEmpty, !isKnown(id) else { skipped += 1; continue }
+                unconfirmed += possible.map(\.url)
+                continue
+            }
+            guard !isKnown(id) else { continue }
             let found = try evidence(id)
             guard found.count >= 2 else { skipped += 1; continue }
             items.append(contentsOf: found)
         }
-        return (items, skipped)
+        return (items, unconfirmed, skipped)
     }
 
-    public func clean(_ items: [ToolItem], isKnown: @Sendable (String) -> Bool) -> [ToolReceipt] {
-        clean(items, isKnown: isKnown) { url in
+    public func clean(_ items: [ToolItem], isKnown: @Sendable (String) -> Bool,
+                      batch: ToolBatch = .init()) -> [ToolReceipt] {
+        clean(items, isKnown: isKnown, batch: batch) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
     }
 
-    func clean(_ items: [ToolItem], isKnown: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+    func clean(_ items: [ToolItem], isKnown: (String) -> Bool, batch: ToolBatch = .init(),
+               move: (URL) throws -> Void) -> [ToolReceipt] {
         // Only our own successful moves may reduce the initial two-location evidence.
         var remaining = [String: [ToolItem]]()
-        return items.map { item in
+        return batch.process(items) { item in
             let url = item.url
             let id = apps.extraIdentifier(url)
             do {
@@ -180,7 +203,7 @@ public struct Leftovers: Sendable {
                 }
                 let current = try evidence(id, minimum: remaining[id] == nil ? 2 : 1)
                 guard current.contains(item), remaining[id] == nil || remaining[id] == current,
-                      directoryIsIdle(url, regularFile: !url.hasDirectoryPath),
+                      directoryIsIdle(url, regularFile: !url.hasDirectoryPath, shouldStop: batch.shouldStop),
                       try !installedNamespaces().contains(namespace(id)), !isKnown(id), item.isCurrent() else {
                     return ToolReceipt(item: item, failure: "The app or its files may be in use or changed. Scan again.")
                 }

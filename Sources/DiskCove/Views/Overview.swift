@@ -19,7 +19,10 @@ struct Overview: View {
                     ForEach(items, id: \.page) { item in
                         if item.page != items.first?.page { Divider().padding(.leading, 66) }
                         Button {
-                            if item.page == .monitor { workspace.monitorTab = metrics.trends.alert == nil ? .health : .storage }
+                            if item.page == .monitor {
+                                workspace.monitorTab = metrics.trends.alert != nil || metrics.health.active[.storage] != nil
+                                    ? .storage : .health
+                            }
                             if item.page == .overview { workspace.showingSuggestions = workspace.care?.cleanup.count ?? 0 > 0 }
                             if let report = item.report { workspace.review(report) }
                             else { workspace.showResults(item.page) }
@@ -83,6 +86,9 @@ struct Overview: View {
             items.append(Recommendation(page: page, title: title, detail: detail, amount: amount, report: report))
         }
 
+        if let interrupted = workspace.history?.interrupted {
+            add(.activity, "Review interrupted cleanup", "\(interrupted.recorded) of \(interrupted.planned) results saved. Nothing resumes automatically.")
+        }
         if !workspace.detections.isEmpty {
             add(.malware, "Review flagged files", "Flagged by ClamAV · \(workspace.detections.count) to review · No automatic changes")
         }

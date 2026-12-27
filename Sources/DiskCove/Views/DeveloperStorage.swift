@@ -5,16 +5,15 @@ struct DeveloperStorage: View {
     private enum Tab { case xcode, docker, environments }
     @Bindable var workspace: Workspace
     @State private var revision = 0
-    @State private var environments = false
     @State private var project: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             HStack {
                 Picker("Developer storage", selection: Binding<Tab>(get: {
-                    environments ? .environments : workspace.showingDocker ? .docker : .xcode
+                    workspace.showingEnvironments ? .environments : workspace.showingDocker ? .docker : .xcode
                 }, set: { tab in
-                    environments = tab == .environments
+                    workspace.showingEnvironments = tab == .environments
                     workspace.showingDocker = tab == .docker
                 })) {
                     Text("Xcode").tag(Tab.xcode)
@@ -24,7 +23,7 @@ struct DeveloperStorage: View {
                 Spacer()
                 Button { revision += 1 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
-            if environments {
+            if workspace.showingEnvironments {
                 environmentReview
             } else if workspace.showingDocker {
                 description("shippingbox.fill", "Docker build cache",
@@ -80,6 +79,12 @@ struct DeveloperStorage: View {
             Inspection(title: "Measuring protected storage…", load: { [advanced = workspace.advanced, ignored = workspace.ignored, project] in
                 try advanced.environments(project: project, ignoring: ignored)
             }) { report in
+                let stale = report.items.filter(\.needsReview)
+                if !stale.isEmpty {
+                    Label("Review in the harness · \(bytes(stale.reduce(0) { $0 + $1.bytes })) in runs over two hours old with no live owner PID.",
+                          systemImage: "clock.badge.exclamationmark")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if report.skipped > 0 {
                     Label("\(report.skipped) inaccessible or incomplete locations skipped.", systemImage: "info.circle")
                         .foregroundStyle(.secondary)
@@ -94,7 +99,7 @@ struct DeveloperStorage: View {
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(entry.name).font(.headline)
-                                        Text(entry.detail).foregroundStyle(.secondary)
+                                        Text(entry.detail).foregroundColor(entry.needsReview ? .orange : .secondary)
                                         Text(shortPath(entry.url)).font(.callout).foregroundStyle(.secondary).help(entry.url.path)
                                     }.lineLimit(1).truncationMode(.middle)
                                     Spacer()

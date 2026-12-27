@@ -8,8 +8,13 @@ struct AIReview: View {
         case compare = "Compare Models"
         case assistants = "AI Assistants"
     }
-    @State private var tab = Tab.models
+    @State private var tab: Tab
     @State private var revision = 0
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tab = State(initialValue: workspace.showingAssistants ? .assistants : .models)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -42,7 +47,7 @@ struct AIReview: View {
         case .models:
             "Review downloaded weights in the default Hugging Face and LM Studio folders. A model folder can include several revisions. Moving it to Trash takes it offline."
         case .compare:
-            "Compare weight file sizes across model stores. Possible copies have matching model names and file sizes. Contents may differ. Ollama tags can share files."
+            "Look for matching model names and sizes, or a repeated weight ID and size across Hugging Face downloads. Folders can still contain different files. Ollama tags may share data."
         case .assistants:
             "Review Codex, Claude, Cursor and Gemini caches unchanged for 30 days. Quit the assistant before cleanup. Logs and temporary folders can contain conversations and stay protected."
         }
@@ -90,15 +95,16 @@ private struct ModelComparison: View {
 
     var body: some View {
         let copies = report.possibleCopies
+        let repeated = report.repeatedWeights
         let models = report.comparisons.filter { !matchesOnly || copies.contains($0.url) }
         if report.comparisons.isEmpty {
             ContentUnavailableView("No models to compare", systemImage: "brain",
                 description: Text("Only recognized model folders and complete Ollama tags are included."))
         } else {
             HStack {
-                Text("\(report.comparisons.count) models · \(copies.count) possible copies").font(.headline)
+                Text("\(report.comparisons.count) models · \(copies.count) possible matches").font(.headline)
                 Spacer()
-                Toggle("Possible copies only", isOn: $matchesOnly).toggleStyle(.checkbox).disabled(copies.isEmpty)
+                Toggle("Matches only", isOn: $matchesOnly).toggleStyle(.checkbox).disabled(copies.isEmpty)
             }
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -109,7 +115,9 @@ private struct ModelComparison: View {
                                 HStack {
                                     Text("\(model.weightCount) weight file\(model.weightCount == 1 ? "" : "s")")
                                     if model.shared { Text("· Shared store") }
-                                    if copies.contains(model.url) {
+                                    if repeated.contains(model.url) {
+                                        Label("Repeated weight ID", systemImage: "square.on.square").foregroundStyle(Color.ocean)
+                                    } else if copies.contains(model.url) {
                                         Label("Possible copy", systemImage: "square.on.square").foregroundStyle(Color.ocean)
                                     }
                                 }.font(.callout).foregroundStyle(.secondary)

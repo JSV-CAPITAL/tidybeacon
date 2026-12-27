@@ -8,6 +8,7 @@ extension AdvancedStorage {
         public let name: String
         public let bytes: Int64
         public let detail: String
+        public internal(set) var needsReview = false
     }
 
     // Read-only inventories can measure worktrees. They must never produce ToolItems.
@@ -24,7 +25,7 @@ extension AdvancedStorage {
         return inventory.measured
     }
 
-    private func runDetail(_ folder: URL, ignoring ignored: IgnoreList) -> String {
+    private func runDetail(_ folder: URL, ignoring ignored: IgnoreList) -> (detail: String, needsReview: Bool) {
         let marker = folder.appending(path: ".harness-run.json")
         guard !ignored.contains(marker), let file = FileItem.capture(marker), file.size <= 65_536,
               let data = try? Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: Int(file.size)) }),
@@ -32,9 +33,15 @@ extension AdvancedStorage {
               values["schema"] as? String == "harness-run-v1", values["owner"] as? String == "codex-harness",
               values["host"] as? String == ProcessInfo.processInfo.hostName,
               values["runId"] as? String == folder.lastPathComponent,
-              let pid = values["pid"] as? Int32, pid > 1 else { return "Run status unknown" }
-        if kill(pid, 0) == 0 { return "Owner PID in use" }
-        return errno == ESRCH ? "Owner process exited · Check the harness" : "Run status unknown"
+              let pid = values["pid"] as? Int32, pid > 1 else { return ("Run status unknown", false) }
+        if kill(pid, 0) == 0 { return ("Owner PID in use", false) }
+        guard errno == ESRCH else { return ("Run status unknown", false) }
+        guard let kind = values["kind"] as? String, ["unit", "qa", "clearance", "release-prep", "other"].contains(kind),
+              let timestamp = values["startedAt"] as? String,
+              let start = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp),
+              now().timeIntervalSince(start) >= 2 * 3600
+        else { return ("Owner process exited · Check the harness", false) }
+        return ("Owner exited · Started \(start.formatted(date: .abbreviated, time: .shortened))", true)
     }
 
     public func environments(project: URL? = nil, ignoring ignored: IgnoreList = .init()) throws
@@ -50,11 +57,11 @@ extension AdvancedStorage {
             ) else { skipped += 1; return [] }
             return list
         }
-        func addFolder(_ folder: URL, name: String, detail: String) throws {
+        func addFolder(_ folder: URL, name: String, detail: String, needsReview: Bool = false) throws {
             if ignored.contains(folder) { return }
             guard let size = try Self.environmentBytes(folder, home: home, ignoring: ignored)
             else { skipped += 1; return }
-            if size > 0 { items.append(Environment(url: folder, name: name, bytes: size, detail: detail)) }
+            if size > 0 { items.append(Environment(url: folder, name: name, bytes: size, detail: detail, needsReview: needsReview)) }
         }
         if let project {
             let parts = project.pathComponents.dropFirst(home.pathComponents.count)
@@ -63,7 +70,8 @@ extension AdvancedStorage {
                   let info = directoryInfo(project), info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0
             else { throw ScanError.unsupportedFolder }
             for name in [".build", ".gradle", ".next", "build", "dist", "target", "node_modules", ".venv",
-                         ".worktrees", "coverage", "test-results"] {
+                         ".worktrees", "coverage", "test-results", ".turbo", ".nuxt", ".pytest_cache", ".mypy_cache",
+                         ".ruff_cache", ".tox", "__pycache__", "DerivedData", "xcresults", "playwright-report"] {
                 try Task.checkCancellation()
                 let dir = project.appending(component: name, directoryHint: .isDirectory)
                 if ignored.contains(dir) || (metadata(dir) == nil && errno == ENOENT) { continue }
@@ -98,8 +106,8 @@ extension AdvancedStorage {
                 for dir in try children(home.appending(path: path, directoryHint: .isDirectory)) {
                     try Task.checkCancellation()
                     guard !ignored.contains(dir), directoryInfo(dir)?.st_uid == getuid() else { continue }
-                    try addFolder(dir, name: "\(label) · \(dir.lastPathComponent)",
-                        detail: path == ".codex/runs" ? runDetail(dir, ignoring: ignored) : "May contain unpublished changes")
+                    let state = path == ".codex/runs" ? runDetail(dir, ignoring: ignored) : ("May contain unpublished changes", false)
+                    try addFolder(dir, name: "\(label) · \(dir.lastPathComponent)", detail: state.0, needsReview: state.1)
                 }
             }
         }

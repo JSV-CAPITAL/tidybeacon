@@ -68,8 +68,9 @@ struct MenuMonitor: View {
                         ? "Network. Download \(NetworkUsage.rate(s.network.download)), upload \(NetworkUsage.rate(s.network.upload))"
                         : "Network. \(s.network.status)")
             } else { ProgressView("Sampling…") }
-            Button { open(.health) } label: { HealthBadge(health: metrics.health) }
-                .buttonStyle(.plain).disabled(workspace.locked).help("View health monitoring")
+            let storageAlert = metrics.health.alertCount == 1 && (metrics.health.growth != nil || metrics.health.active[.storage] != nil)
+            Button { open(storageAlert ? .storage : .health) } label: { HealthBadge(health: metrics.health) }
+                .buttonStyle(.plain).disabled(workspace.locked).help(storageAlert ? "Review storage" : "View health monitoring")
             Divider()
             Button { open(nil) } label: {
                 HStack {

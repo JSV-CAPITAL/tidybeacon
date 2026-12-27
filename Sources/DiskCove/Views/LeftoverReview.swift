@@ -6,6 +6,7 @@ struct LeftoverReview: View {
     @State private var recent = true
     @State private var revision = 0
     @State private var selected = Set<URL>()
+    @State private var showUnconfirmed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -45,20 +46,42 @@ struct LeftoverReview: View {
     private var older: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Caches, logs or settings matching an absent app in two or more locations, unchanged for 30 days. Copies elsewhere may still use them.")
+                Text("Cleanup requires two or more matching locations unchanged for 30 days. Copies of the app elsewhere may still use them.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button {
                     selected.removeAll()
+                    showUnconfirmed = false
                     revision += 1
                 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
             }
             Inspection(title: "Checking app ownership and file ages…", load: { [scanner = workspace.leftovers, ignored = workspace.ignored] in
-                try scanner.scan(ignoring: ignored, isKnown: appIsKnown)
+                try scanner.review(ignoring: ignored, isKnown: appIsKnown)
             }) { result in
-                if result.items.isEmpty {
-                    ContentUnavailableView("No matching leftovers", systemImage: "checkmark.circle",
-                        description: Text("No files met all the checks. Unknown support files and sandbox containers are protected."))
+                if !result.unconfirmed.isEmpty {
+                    Picker("Ownership evidence", selection: $showUnconfirmed) {
+                        Text("Eligible (\(result.items.count))").tag(false)
+                        Text("Read-only (\(result.unconfirmed.count))").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                if showUnconfirmed && !result.unconfirmed.isEmpty {
+                    Label("Only one location matched. These settings or caches may still be in use.", systemImage: "lock")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(result.unconfirmed, id: \.self) { url in
+                                HStack {
+                                    Text(shortPath(url)).lineLimit(1).truncationMode(.middle).help(url.path)
+                                    Spacer()
+                                    RevealButton(url: url)
+                                }.padding(.vertical, 9)
+                                Divider()
+                            }
+                        }.padding(.horizontal, 15)
+                    }.panel()
+                } else if result.items.isEmpty {
+                    ContentUnavailableView("No leftovers eligible for cleanup", systemImage: "checkmark.circle",
+                        description: Text("Unknown support files and sandbox containers stay protected."))
                 } else {
                     ToolList(workspace: workspace, items: result.items, selection: $selected)
                     let picked = result.items.filter { selected.contains($0.url) }

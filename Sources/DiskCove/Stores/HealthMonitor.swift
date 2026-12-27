@@ -74,8 +74,9 @@ final class HealthMonitor {
         checked = now
         if watch.active != active { active = watch.active }
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
-        if let growth, let growthSince {
-            notify("growth", title: "Storage alert", body: "\(growth). Open System Monitor → Storage.", since: growthSince)
+        if growth != nil, let growthSince {
+            notify("growth", title: "Rapid storage growth",
+                   body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince)
         }
         guard notifications, !posting, !active.isEmpty else { return }
         let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent)
@@ -166,8 +167,11 @@ final class HealthMonitor {
         guard notifications, !paused, !issues.isEmpty else { return }
         let content = UNMutableNotificationContent()
         content.title = issues.map(\.rawValue).joined(separator: " · ")
-        content.body = "Open System Monitor → Health in DiskCove for details and suggestions."
-        let request = UNNotificationRequest(identifier: "diskcove.health", content: content, trigger: nil)
+        let storage = issues == [.storage]
+        content.body = storage ? "Review your free space target and cleanup options in Storage." :
+            "Open System Monitor → Health in DiskCove for details and suggestions."
+        let request = UNNotificationRequest(identifier: storage ? "diskcove.storage" : "diskcove.health",
+                                            content: content, trigger: nil)
         do {
             try await UNUserNotificationCenter.current().add(request)
             watch.didPost(issues)
