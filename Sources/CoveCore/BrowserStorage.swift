@@ -81,12 +81,17 @@ public struct BrowserStorage: Sendable {
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> BrowserReport {
+        try scan(under: nil, ignoring: ignored, isRunning: isRunning)
+    }
+
+    func scan(under rootFilter: URL?, ignoring ignored: IgnoreList, isRunning: @Sendable (String) -> Bool) throws -> BrowserReport {
         var groups = [String: [ToolItem]]()
         var running = [String]()
         var skipped = 0
         for browser in Self.browsers {
             try Task.checkCancellation()
             let folder = root.appending(path: browser.folder, directoryHint: .isDirectory)
+            if let rootFilter, rootFilter != folder { continue }
             if ignored.contains(folder) { continue }
             if metadata(folder) == nil && errno == ENOENT { continue }
             if browser.bundleIDs.contains(where: isRunning) {

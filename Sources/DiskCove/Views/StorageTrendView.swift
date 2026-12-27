@@ -32,8 +32,7 @@ extension TrackedFolder {
         case .downloads: "Downloads"
         case .movies: "Large & Old"
         case .xcode: "Xcode"
-        case .docker: "Docker cache"
-        case .lima, .colima, .runs, .worktrees: "Environments"
+        case .docker, .lima, .colima, .runs, .worktrees: "Environments"
         case .ollama, .lmStudio, .huggingFace: "Local Models"
         case .codex, .cursor, .claude, .gemini: "AI Assistants"
         case .chrome: "Browser Privacy"
@@ -52,8 +51,8 @@ extension TrackedFolder {
             if workspace.picks[.files]?.isEmpty == false { workspace.page = .files }
             else { workspace.start(.files(location(in: home))) }
         case .xcode, .docker, .lima, .colima, .runs, .worktrees:
-            workspace.showingEnvironments = self != .docker && self != .xcode
-            workspace.showingDocker = self == .docker
+            workspace.showingEnvironments = self != .xcode
+            workspace.showingDocker = false
             workspace.page = .developer
         case .ollama, .lmStudio, .huggingFace, .codex, .cursor, .claude, .gemini:
             workspace.showingAssistants = [.codex, .cursor, .claude, .gemini].contains(self)
@@ -93,10 +92,10 @@ struct StorageTrendView: View {
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+                StorageInvestigationPanel(trends: trends, start: start, days: days)
                 if let growth = trends.growth, let alert = trends.alert {
                     breakdown(growth, title: alert)
                 }
-                StorageInvestigationPanel(trends: trends, start: start, days: days)
                 volumeComparison
                 target
                 graph

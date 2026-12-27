@@ -11,6 +11,7 @@ struct StartupReview: View {
     @State private var usage = [URL: BackgroundItems.Usage]()
     @AppStorage("reviewedHelpers") private var saved = Data()
     @State private var changedOnly = false
+    @State private var showingCoverage = false
 
     private enum Filter: String, CaseIterable {
         case all = "All items", live = "Observed running", missing = "Missing programs"
@@ -79,12 +80,20 @@ struct StartupReview: View {
         }
         let visible = report.entries.filter { matches($0) && (!changedOnly || baseline == nil || changes[$0.id] != nil) }
         let groups = Dictionary(grouping: visible, by: { $0.owner?.path ?? "" })
-        let skipped = report.launch.skipped + report.skippedApps
         return VStack(alignment: .leading, spacing: 12) {
             comparison(report, baseline: baseline, count: changes.count)
-            if !report.launch.warnings.isEmpty {
-                Label(report.launch.warnings.joined(separator: " "), systemImage: "exclamationmark.triangle")
-                    .fixedSize(horizontal: false, vertical: true)
+            let launch = report.launch
+            if !launch.issues.isEmpty || !report.appIssues.isEmpty || !launch.placeholders.isEmpty || !launch.warnings.isEmpty {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Launch gaps \(launch.issues.count) · App gaps \(report.skippedApps) · Empty placeholders \(launch.placeholders.count)")
+                        if let warning = launch.warnings.first {
+                            Text(warning).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.font(.callout)
+                    Spacer()
+                    Button("Review Coverage…") { showingCoverage = true }.tint(.ocean)
+                }.sheet(isPresented: $showingCoverage) { coverage(report) }
             }
             HStack {
                 TextField("Search items, apps or programs", text: $query).textFieldStyle(.roundedBorder)
@@ -110,23 +119,74 @@ struct StartupReview: View {
                     }.padding(.horizontal, 16)
                 }.panel()
             }
-            Text("\(visible.count) of \(report.entries.count) items · \(skipped) skipped or incomplete · Changes apply to future launches.")
+            Text("\(visible.count) of \(report.entries.count) items · Changes apply to future launches.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
+    private func coverage(_ report: BackgroundItems) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Text("Background Items coverage").font(.title2.bold())
+            Text("Launch checks cover your agents, shared agents and system daemons. App checks look inside local applications. Retry checks both sources before allowing changes.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(report.launch.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+                    issueList("Launch folders and records", report.launch.issues)
+                    issueList("Apps and components", report.appIssues)
+                    if !report.launch.placeholders.isEmpty {
+                        Text("Empty placeholders").font(.headline)
+                        Text("These files contain empty dictionaries. They define no launch job or label. TidyBeacon leaves them alone and checks again before changing a launch setting.")
+                        ForEach(report.launch.placeholders, id: \.self) { url in
+                            Text(shortPath(url)).textSelection(.enabled)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            HStack {
+                Button("Login Items in Settings…") { SMAppService.openSystemSettingsLoginItems() }
+                Spacer()
+                Button("Done") { showingCoverage = false }.keyboardShortcut(.cancelAction)
+                Button("Retry Scan") {
+                    showingCoverage = false
+                    usage = [:]
+                    revision += 1
+                }.buttonStyle(.borderedProminent).disabled(workspace.locked)
+            }
+        }.padding(22).frame(width: 590, height: 435)
+    }
+
+    @ViewBuilder private func issueList(_ title: String, _ issues: [BackgroundIssue]) -> some View {
+        if !issues.isEmpty {
+            Text(title).font(.headline)
+            ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(shortPath(issue.url)).textSelection(.enabled)
+                    Text(issue.reason).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private func comparison(_ report: BackgroundItems, baseline: StartupReport.Baseline?, count: Int) -> some View {
-        HStack(spacing: 12) {
+        let launchOnly = !report.canSaveBaseline && report.launch.canSaveBaseline && (saved.isEmpty || baseline?.includesComponents == false)
+        let canSave = report.canSaveBaseline || launchOnly
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if let baseline {
                     Text("\(count) new or changed since \(baseline.date.formatted(date: .abbreviated, time: .shortened))").font(.headline)
                     if !baseline.includesComponents {
-                        Text("Save again to include app components.").foregroundStyle(.secondary)
+                        Text("Comparing launch records only.").foregroundStyle(.secondary)
+                    } else if !canSave {
+                        Text("Comparing verified entries only. Your last baseline is preserved.").foregroundStyle(.secondary)
                     }
                     Toggle("Only new or changed", isOn: $changedOnly).toggleStyle(.checkbox)
                 } else {
                     Text(saved.isEmpty ? "Spot new background items" : "Couldn’t read saved helper details").font(.headline)
-                    Text("Save local fingerprints and the date for all listed items, including filtered results.")
+                    Text(launchOnly ? "Only launch records can be saved. App coverage is incomplete." :
+                         canSave ? "Save local fingerprints and the date for all listed items, including filtered results." :
+                         "Complete the launch inventory before saving. Review coverage for details.")
                         .foregroundStyle(.secondary)
                 }
             }.fixedSize(horizontal: false, vertical: true)
@@ -135,16 +195,17 @@ struct StartupReview: View {
                 Button("Forget") { saved = Data(); changedOnly = false }
                     .help("Forget the saved comparison. Helpers stay in place.").tint(.ocean)
             }
-            Button(baseline == nil ? "Save Baseline" : "Mark All Reviewed") {
-                guard let snapshot = report.baseline(), let data = try? JSONEncoder().encode(snapshot) else {
+            Button(launchOnly ? "Save Launch Baseline" : baseline == nil ? "Save Baseline" : "Mark All Reviewed") {
+                guard let snapshot = launchOnly ? report.launch.baseline() : report.baseline(),
+                      let data = try? JSONEncoder().encode(snapshot) else {
                     workspace.error = "Couldn’t save the helper comparison."
                     return
                 }
                 saved = data
                 changedOnly = false
-            }.disabled(!report.canSaveBaseline).tint(.ocean)
-                .help(report.canSaveBaseline ? "Remember all listed items in this scan, including filtered results." :
-                    "Saving requires readable startup folders with no skipped helpers and at most 2,000 entries.")
+            }.disabled(!canSave).tint(.ocean)
+                .help(launchOnly ? "Save verified launch records only." : canSave ? "Remember all listed items, including filtered results." :
+                    "Saving requires complete coverage and at most 2,000 entries.")
         }.font(.callout).padding(12).panel()
     }
 

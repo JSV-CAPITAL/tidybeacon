@@ -24,6 +24,9 @@ final class StorageTrends {
     private(set) var folderWarning: String?
     private(set) var investigation: StorageInvestigation?
     private(set) var investigating: String?
+    private(set) var automaticChecks: Bool
+    @ObservationIgnored private var spikeChecks = StorageSpikeChecks()
+    @ObservationIgnored private var automaticInquiry = false
     var historyDays = 7
     @ObservationIgnored private var inquiry: Task<Void, Never>?
     @ObservationIgnored private var inquiryID: UUID?
@@ -75,6 +78,7 @@ final class StorageTrends {
         let saved = defaults.integer(forKey: "dropLimitGB")
         limitGB = Self.limits.contains(saved) ? saved : 10
         recording = !defaults.bool(forKey: "storageHistoryPaused")
+        automaticChecks = defaults.bool(forKey: "investigateStorageSpikes")
         watching = TrackedFolder.restore(defaults.stringArray(forKey: "storageFolders") ?? [], home: home)
         update()
     }
@@ -93,6 +97,13 @@ final class StorageTrends {
         update()
         let elapsed = Date().timeIntervalSince(lastAttempt ?? .distantPast)
         if (growth?.drop ?? 0) == 0 { checkedDrop = false }
+        let spike = (growth?.drop ?? 0) > 0 ||
+            (growth?.increases.first?.bytes ?? 0) >= Int64(limitGB) * 1_000_000_000
+        if automaticChecks, !watching.isEmpty, !measuring, investigating == nil,
+           spikeChecks.begin(spike: spike, ready: current != nil && warning == nil && !history.measurements.isEmpty) {
+            investigate(since: Date().addingTimeInterval(-86_400), automatic: true)
+            return
+        }
         if elapsed >= 6 * 3600 || (elapsed >= 900 && !checkedDrop && (growth?.drop ?? 0) > 0) {
             measureFolders()
         }
@@ -102,12 +113,22 @@ final class StorageTrends {
         recording = enabled
         defaults.set(!enabled, forKey: "storageHistoryPaused")
         if !enabled {
+            setAutomaticChecks(false)
             stopMeasuring()
             current = nil
             livePeak = .init()
             hourlyPeak = .init(interval: 3600)
             setComparingVolumes(false)
             growth = nil
+        }
+    }
+
+    func setAutomaticChecks(_ enabled: Bool) {
+        automaticChecks = enabled && recording && !watching.isEmpty
+        defaults.set(automaticChecks, forKey: "investigateStorageSpikes")
+        if !automaticChecks {
+            if automaticInquiry || investigation?.automatic == true { resetInvestigation() }
+            spikeChecks = .init()
         }
     }
 
@@ -153,6 +174,7 @@ final class StorageTrends {
         resetInvestigation()
         stopMeasuring()
         if enabled { watching.insert(folder) } else { watching.remove(folder) }
+        if watching.isEmpty { setAutomaticChecks(false) }
         unavailable.remove(folder)
         refreshGrowth()
         defaults.set(watching.map(\.rawValue), forKey: "storageFolders")
@@ -171,6 +193,8 @@ final class StorageTrends {
 
     func resetInvestigation() {
         inquiry?.cancel()
+        if automaticInquiry { spikeChecks.finish(complete: true) }
+        automaticInquiry = false
         inquiryID = nil
         inquiryRules = nil
         investigating = nil
@@ -186,8 +210,10 @@ final class StorageTrends {
         }
     }
 
-    func investigate(since start: Date) {
+    func investigate(since start: Date, automatic: Bool = false) {
         guard !clearing, investigating == nil else { return }
+        guard !automatic || (automaticChecks && recording && !watching.isEmpty) else { return }
+        automaticInquiry = automatic
         stopMeasuring()
         let rules = IgnoreList(defaults: defaults)
         let id = UUID()
@@ -196,7 +222,8 @@ final class StorageTrends {
         investigation = nil
         investigating = "Checking folders…"
         let job = Task.detached(priority: .utility) { [self, home, history, watching] in
-            try StorageInvestigation(home: home, ignoring: rules, watching: watching, history: history, since: start) { folder in
+            try StorageInvestigation(home: home, ignoring: rules, watching: watching, history: history, since: start,
+                                     automatic: automatic, isRunning: appIsRunning) { folder in
                 Task { @MainActor in
                     guard self.inquiryID == id else { return }
                     self.investigating = "Measuring \(folder.name)…"
@@ -210,13 +237,16 @@ final class StorageTrends {
             guard !Task.isCancelled, inquiryID == id else { return }
             inquiryID = nil
             investigating = nil
+            automaticInquiry = false
             guard let report, rules == IgnoreList(defaults: defaults) else {
                 folderWarning = "The storage check couldn’t finish or exclusions changed. Try again."
                 return
             }
             investigation = report
+            if automaticChecks { spikeChecks.finish(complete: report.unavailable.isEmpty) }
             if recording && !watching.isEmpty {
                 lastAttempt = report.date
+                checkedDrop = (growth?.drop ?? 0) > 0
                 let readings = report.items.map(\.reading).filter { watching.contains($0.folder) }
                 unavailable = watching.subtracting(readings.map(\.folder))
                 update(readings)

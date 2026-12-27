@@ -27,6 +27,7 @@ struct AppUpdates: View {
     @State private var filter = UpdateFilter.all
     @State private var showSources = false
     @State private var showPending = false
+    @State private var guided = false
     @State private var details: UpdateRow?
     @State private var selection = Set<URL>()
     private var maintenance: Maintenance { workspace.maintenance }
@@ -81,7 +82,7 @@ struct AppUpdates: View {
                                         ForEach(Array(workspace.pendingUpdates.names.enumerated()), id: \.offset) { Text($0.element) }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }.frame(maxHeight: 140)
-                                Text("Rechecking only offers the same eligible releases from enabled sources. Changed or hidden items stay here. Check Activity for installation errors.")
+                                Text("\(workspace.pendingUpdates.manualCount) manual. Rechecking offers only matching direct updates for review. Tracked manual updates clear when their installed versions reach the goal. Changed or hidden items may remain here.")
                                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 Button("Forget Queue") {
                                     showPending = false
@@ -132,7 +133,8 @@ struct AppUpdates: View {
         }.onChange(of: workspace.updates?.date) {
             details = nil
             selection.removeAll()
-        }.sheet(item: $details) { row in
+        }.sheet(isPresented: $guided) { GuidedUpdates(workspace: workspace) }
+        .sheet(item: $details) { row in
             UpdateDetails(original: row, workspace: workspace)
         }
     }
@@ -182,6 +184,11 @@ struct AppUpdates: View {
                 Picker("Show", selection: $filter) {
                     ForEach(UpdateFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.fixedSize()
+                let manual = report.rows.filter { $0.manualChannel != nil }.count
+                if manual > 0 {
+                    Button("Guided (\(manual))…") { guided = true }
+                        .help("Review all manual updates by source and track their installed versions.")
+                }
                 ignoredMenu
             }
             if !eligible.isEmpty {

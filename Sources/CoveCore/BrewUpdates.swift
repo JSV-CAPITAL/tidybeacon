@@ -4,6 +4,7 @@ import Foundation
 public struct BrewReport: Sendable {
     public let updates: [BrewUpdate]
     public let skipped: Int
+    var blocks: [URL: String] = [:]
 }
 
 public struct BrewUpdate: Identifiable, Equatable, Sendable {
@@ -124,9 +125,13 @@ public struct BrewUpdates: Sendable {
         var updates: [BrewUpdate] = []
         var seen = Set<String>()
         var candidates: [String: String] = [:]
+        var blocks: [URL: String] = [:]
         for row in rows {
             guard let token = row["name"] as? String, let item = sources[token],
                   seen.insert(token).inserted else { throw BrewError.failed }
+            if row["pinned"] as? Bool == true {
+                blocks[item.appURL] = "Homebrew has pinned this app. Review the pin before updating."
+            }
             guard row["pinned"] as? Bool == false,
                   row["installed_versions"] as? [String] == [item.version],
                   let next = row["current_version"] as? String, let latest = Self.release(next),
@@ -138,6 +143,13 @@ public struct BrewUpdates: Sendable {
         for info in details {
             guard let token = info["token"] as? String, let item = sources[token],
                   let next = candidates[token], seen.insert(token).inserted else { throw BrewError.failed }
+            if info["auto_updates"] as? Bool == true {
+                blocks[item.appURL] = "Homebrew identifies this app as self-updating. Use its own update menu."
+            } else if let rules = info["depends_on"] as? [String: Any], Self.compatibleRequirements(rules) == nil {
+                blocks[item.appURL] = "The Homebrew requirements are unsupported or incompatible with this Mac. Check requirements before updating."
+            } else {
+                blocks[item.appURL] = "Homebrew couldn’t verify a simple, unpinned package matching this installation."
+            }
             guard info["tap"] as? String == "homebrew/cask", info["pinned"] as? Bool == false,
                   info["disabled"] as? Bool == false, info["deprecated"] as? Bool != true,
                   info["auto_updates"] as? Bool != true, info["installed"] as? String == item.version,
@@ -146,10 +158,11 @@ public struct BrewUpdates: Sendable {
                   let dependencies = info["depends_on"] as? [String: Any],
                   let requirements = Self.compatibleRequirements(dependencies),
                   appURL(info["artifacts"]) == item.appURL else { continue }
+            blocks.removeValue(forKey: item.appURL)
             updates.append(BrewUpdate(latest: next, requirements: requirements, sha: sha, source: item))
         }
         guard seen.count == candidates.count else { throw BrewError.failed }
-        return BrewReport(updates: updates, skipped: skipped + rows.count - updates.count)
+        return BrewReport(updates: updates, skipped: skipped + rows.count - updates.count, blocks: blocks)
     }
 
     // Only reviewed cask requirements can enter the queue. Re-evaluate them at install time.

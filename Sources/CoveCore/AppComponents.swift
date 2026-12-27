@@ -10,6 +10,7 @@ public struct AppComponents: Sendable {
 
     public let entries: [Entry]
     public let partial: Bool
+    let issues: [BackgroundIssue]
 
     // A name or a shared vendor ID alone doesn't establish which app a helper belongs to.
     public init(app: InstalledApp, startup: StartupItems, ignoring ignored: IgnoreList) throws {
@@ -21,7 +22,7 @@ public struct AppComponents: Sendable {
         let contents = app.url.appending(path: "Contents", directoryHint: .isDirectory)
         guard !ignored.overlaps(app.url), let root = directoryInfo(app.url), Stamp(root) == app.directoryStamp,
               directoryInfo(contents) != nil else { throw CocoaError(.fileReadNoPermission) }
-        var partial = partial
+        var issues = [BackgroundIssue]()
         var items = [Entry]()
         for helper in report.items {
             guard let program = helper.program, program.hasPrefix(contents.path + "/"),
@@ -41,23 +42,32 @@ public struct AppComponents: Sendable {
             try Task.checkCancellation()
             let dir = contents.appending(path: folder)
             guard let info = directoryInfo(dir) else {
-                if errno != ENOENT { partial = true }
+                if errno != ENOENT {
+                    issues.append(BackgroundIssue(url: dir, reason: "Component folder inaccessible or linked. Check the app’s settings."))
+                }
                 continue
             }
             guard info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS) == 0,
                   let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [],
                                                                            options: .skipsHiddenFiles)
-            else { partial = true; continue }
+            else {
+                issues.append(BackgroundIssue(url: dir, reason: "Couldn’t verify a local component folder. Check access and retry."))
+                continue
+            }
             for url in files where url.pathExtension.lowercased() == suffix {
                 try Task.checkCancellation()
                 guard let file = metadata(url), file.st_mode & S_IFMT == (suffix == "plist" ? S_IFREG : S_IFDIR),
                       file.st_dev == root.st_dev, file.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0
-                else { partial = true; continue }
+                else {
+                    issues.append(BackgroundIssue(url: url, reason: "Component is hidden, linked, unavailable or has an unexpected type."))
+                    continue
+                }
                 items.append(Entry(url: url, kind: kind))
             }
         }
         guard let end = directoryInfo(app.url), Stamp(end) == app.directoryStamp else { throw CocoaError(.fileReadUnknown) }
-        self.partial = partial
+        self.partial = partial || !issues.isEmpty
+        self.issues = issues
         entries = items.sorted { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
     }
 }

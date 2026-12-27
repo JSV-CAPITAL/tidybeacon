@@ -5,7 +5,7 @@ import Security
 
 extension UpdateRow {
     public var publisherUpgrade: PublisherUpdate? {
-        guard available, upgrade == nil, let candidate = release?.publisherUpgrade,
+        guard available, upgrade == nil, brewBlock == nil, let candidate = release?.publisherUpgrade,
               candidate.appURL == app.url, candidate.installed == app.version, candidate.bundleID == app.bundleID
         else { return nil }
         return candidate
@@ -27,6 +27,19 @@ struct PublisherPackage: Equatable, Sendable {
     static let appCleaner = Signer(bundleID: "net.freemacsoft.AppCleaner", name: "AppCleaner",
                                    feed: "freemacsoft.net/appcleaner/updates.xml",
                                    key: "O2Epgi8/fPuiTm7z9VyPvqf1vHWwiy1CisTVwEqd5EY=", team: "X85ZX835W9")
+    static let sloth = Signer(bundleID: "org.sveinbjorn.Sloth", name: "Sloth",
+                              feed: "sveinbjorn.org/files/appcasts/SlothAppcast.xml",
+                              key: "XqfjBk0i1aF2FrZQfUIcpU+h7151345+3pSN9Bs7GwI=", team: "5WX26Y89JP")
+    static let latest = Signer(bundleID: "com.max-langer.Latest", name: "Latest",
+                               feed: "max.codes/latest/update.xml",
+                               key: "NfLJeVm80lYhhgOPJLoM6O3cND6MaNeydb5q05ML88Y=", team: "VFABJ5RE5Q")
+    static let itsycal = Signer(bundleID: "com.mowglii.ItsycalApp", name: "Itsycal",
+                                feed: "s3.amazonaws.com/itsycal/itsycal.xml",
+                                key: "TxKIjUS10OYKgZaAQlRvDjFNEc28hG82wtRWlcNUYSc=", team: "HFT3T55WND")
+    static let keyboardCleanTool = Signer(bundleID: "com.hegenberg.KeyboardCleanTool", name: "KeyboardCleanTool",
+                                          feed: "updates.folivora.ai/keyboardcleantool.xml",
+                                          key: "bqXqRGS3hE2phAgEmWWO6EowsrHzStORjh6MsrB8zhQ=", team: "DAFVSXZ82P")
+
     let signer: Signer
     let build: String
     let minimumSystem: String
@@ -35,32 +48,49 @@ struct PublisherPackage: Equatable, Sendable {
     let bytes: Int64
     let signature: Data
 
-    init?(enclosure: XMLElement, id: String, version: String, minimumSystem: String) {
+    init?(enclosure: XMLElement, id: String, version: String, build: String, minimumSystem: String) {
         func attribute(_ name: String) -> String? {
             enclosure.attributes?.first { $0.name == name }?.stringValue
         }
-        guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil, AppVersion(version) != nil,
-              AppVersion(minimumSystem) != nil, let build = attribute("sparkle:version") else { return nil }
+        guard version.wholeMatch(of: /[0-9]+\.[0-9]+(\.[0-9]+)?/) != nil, AppVersion(version) != nil,
+              AppVersion(minimumSystem) != nil, let enclosureURL = attribute("url"),
+              id == Self.iTerm.bundleID || build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil else { return nil }
         let address: String
         switch id {
         case Self.iTerm.bundleID:
             signer = Self.iTerm
             let file = "iTerm2-" + version.replacingOccurrences(of: ".", with: "_") + ".zip"
             address = "https://iterm2.com/downloads/stable/" + file
-            guard build == version, attribute("url") == address else { return nil }
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
+                  build == version, attribute("sparkle:version") == build else { return nil }
         case Self.appCleaner.bundleID:
             signer = Self.appCleaner
             let tag = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
             let file = "AppCleaner_\(tag).zip"
             // Use the author's direct mirror. The GitHub enclosure redirects to a temporary URL.
             address = "https://freemacsoft.net/downloads/" + file
-            guard build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil,
-                  attribute("sparkle:shortVersionString") == version,
-                  attribute("url") == "https://github.com/freemacsoft/appcleaner/releases/download/\(tag)/\(file)"
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
+                  attribute("sparkle:version") == build, attribute("sparkle:shortVersionString") == version,
+                  enclosureURL == "https://github.com/freemacsoft/appcleaner/releases/download/\(tag)/\(file)"
             else { return nil }
+        case Self.sloth.bundleID:
+            signer = Self.sloth
+            address = "https://sveinbjorn.org/files/software/sloth/sloth-\(version).zip"
+        case Self.latest.bundleID:
+            signer = Self.latest
+            address = "https://max.codes/latest/\(version).zip"
+        case Self.itsycal.bundleID:
+            signer = Self.itsycal
+            address = "https://d1w6hgnrqxn8i.cloudfront.net/Itsycal-\(version).zip"
+        case Self.keyboardCleanTool.bundleID:
+            signer = Self.keyboardCleanTool
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+/) != nil else { return nil }
+            let tag = version.hasSuffix(".0") ? String(version.dropLast(2)) : "-" + version
+            address = "https://folivora.ai/releases/KeyboardCleanTool\(tag).zip"
         default: return nil
         }
-        guard let url = URL(string: address),
+        guard signer == Self.appCleaner || enclosureURL == address,
+              let url = URL(string: address),
               let bytes = Int64(attribute("length") ?? ""), (1...134_217_728).contains(bytes),
               let signature = Data(base64Encoded: attribute("sparkle:edSignature") ?? ""), signature.count == 64
         else { return nil }
@@ -147,21 +177,62 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         lhs.app.plistStamp == rhs.app.plistStamp && lhs.package == rhs.package
     }
 
-    init?(app: InstalledApp, package: PublisherPackage) {
+    private init(_ app: InstalledApp, _ package: PublisherPackage) {
         self.app = app
         self.package = package
-        guard let installed = AppVersion(app.version), let offered = AppVersion(package.version), installed < offered,
-              AppRelease.supportsSystem(package.minimumSystem), eligible() else { return nil }
     }
 
-    private func eligible() -> Bool {
+    init?(app: InstalledApp, package: PublisherPackage) {
+        guard let update = Self.review(app: app, package: package).update else { return nil }
+        self = update
+    }
+
+    static func review(app: InstalledApp, package: PublisherPackage) -> (update: Self?, block: String?) {
+        guard let installed = AppVersion(app.version), let offered = AppVersion(package.version), installed < offered,
+              AppRelease.supportsSystem(package.minimumSystem) else { return (nil, nil) }
+        let update = Self(app, package)
+        if let reason = update.blocked() { return (nil, reason) }
+        return (update, nil)
+    }
+
+    // Only the system Applications directory may be writable by the macOS admin group.
+    static func allowedParent(_ parent: URL, home: URL, owner: uid_t, group: gid_t, mode: mode_t) -> Bool {
+        guard getuid() != 0, getuid() == geteuid(), mode & 0o002 == 0 else { return false }
+        if parent.path == "/Applications" {
+            return owner == 0 && (mode & 0o020 == 0 || group == 80)
+        }
+        return parent.path == home.appending(path: "Applications").path && owner == getuid() && mode & 0o020 == 0
+    }
+
+    private func blocked() -> String? {
         let apps = Applications()
-        let parent = apps.home.appending(path: "Applications", directoryHint: .isDirectory)
-        guard app.url.path == parent.appending(path: package.signer.name + ".app").path,
-              let root = directoryInfo(parent), root.st_uid == getuid(), root.st_mode & 0o022 == 0,
-              apps.stillInstalled(app), (try? apps.shared(app)) == false,
-              trusted(app), apps.stillInstalled(app) else { return false }
-        return true
+        let parent = app.url.deletingLastPathComponent()
+        guard app.url.lastPathComponent == package.signer.name + ".app" else {
+            return "This copy has a different name from the signed publisher package."
+        }
+        guard let root = directoryInfo(parent),
+              Self.allowedParent(parent, home: apps.home, owner: root.st_uid, group: root.st_gid, mode: root.st_mode),
+              access(parent.path, W_OK | X_OK) == 0, app.blocked == nil else {
+            return "This installation needs a writable, trusted Applications folder. TidyBeacon won’t request administrator access."
+        }
+        guard let file = directoryInfo(app.url), file.st_uid == getuid(), file.st_mode & 0o022 == 0 else {
+            return "Direct replacement requires an app owned by you and protected against changes by other users."
+        }
+        if parent.path == "/Applications" {
+            let brew = BrewUpdates()
+            if brew.available {
+                guard let managed = try? brew.receiptPaths(), !managed.contains(app.url) else {
+                    return "Check Homebrew first. TidyBeacon couldn’t rule out a package-managed installation."
+                }
+            }
+        }
+        guard (try? apps.shared(app)) == false else {
+            return "Another copy may share this app’s identifier. Review copies in App Manager."
+        }
+        guard apps.stillInstalled(app), trusted(app), apps.stillInstalled(app) else {
+            return "The current copy, publisher signature or update feed couldn’t be verified. Check the app’s own updater."
+        }
+        return nil
     }
 
     private func trusted(_ app: InstalledApp, replacement: Bool = false) -> Bool {
@@ -205,7 +276,7 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     func install(isRunning: @Sendable (String) -> Bool, retire: @Sendable (URL) throws -> Void) async throws {
         try Task.checkCancellation()
         guard !isRunning(bundleID) else { throw BrewError.running }
-        guard eligible() else { throw PublisherError.changed }
+        guard blocked() == nil else { throw PublisherError.changed }
         let data = try await package.download()
         try Task.checkCancellation()
         let parent = appURL.deletingLastPathComponent()
@@ -233,7 +304,7 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         try Self.run("/usr/sbin/spctl", ["--assess", "--type", "execute", target.path])
         try Task.checkCancellation()
         guard let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current),
-              current.st_mode & 0o077 == 0, eligible() else { throw PublisherError.changed }
+              current.st_mode & 0o077 == 0, blocked() == nil else { throw PublisherError.changed }
         guard !isRunning(bundleID) else { throw BrewError.running }
         do {
             try Self.swap(app, candidate) { installed in

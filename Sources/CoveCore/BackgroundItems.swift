@@ -41,6 +41,10 @@ public struct BackgroundItems: Sendable {
         public func change(from baseline: StartupReport.Baseline) -> StartupReport.Baseline.Change? {
             if let agent { return baseline.change(for: agent) }
             guard let components = baseline.components else { return nil }
+            // A failed executable lookup cannot establish a changed target.
+            if id.pathExtension.lowercased() != "plist" {
+                guard binary != nil, components[pathKey] != digest(kind + "\0") else { return nil }
+            }
             guard let target = components[pathKey] else { return .new }
             return target == targetKey ? nil : .changed
         }
@@ -49,21 +53,32 @@ public struct BackgroundItems: Sendable {
     public let launch: StartupReport
     public let entries: [Entry]
     public let skippedApps: Int
+    public let appIssues: [BackgroundIssue]
 
     public init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList) throws {
         let report = try startup.scan()
-        let inventory = try applications.managerInventory(ignoring: ignored)
+        var issues = [BackgroundIssue]()
+        let inventory = try applications.managerInventory(ignoring: ignored) { url, reason in
+            guard !ignored.overlaps(url) else { return }
+            issues.append(BackgroundIssue(url: url, reason: reason))
+        }
         let agents = Set(report.items.map(\.url))
         var owners = [URL: URL]()
         var rows = [Entry]()
-        var skipped = inventory.skipped
+        var skipped = issues.count
         for app in inventory.apps where !ignored.overlaps(app.url) {
             try Task.checkCancellation()
-            guard let components = try? AppComponents(app: app, report: report, ignoring: ignored) else {
+            let components: AppComponents
+            do {
+                components = try AppComponents(app: app, report: report, ignoring: ignored)
+            } catch {
+                try Task.checkCancellation()
+                issues.append(BackgroundIssue(url: app.url, reason: "App changed or couldn’t be read. Retry after updates finish."))
                 skipped += 1
                 continue
             }
-            if components.partial { skipped += 1 }
+            let before = issues.count
+            issues += components.issues
             for component in components.entries {
                 let url = component.url
                 if agents.contains(url) {
@@ -82,9 +97,13 @@ public struct BackgroundItems: Sendable {
                         executable = target.path
                     }
                 }
+                if executable == nil, url.pathExtension.lowercased() != "plist" {
+                    issues.append(BackgroundIssue(url: url, reason: "Couldn’t verify the component executable. Activity and changes are unknown."))
+                }
                 rows.append(Entry(id: url, owner: app.url, label: url.lastPathComponent, kind: component.kind,
                                   agent: nil, missing: false, binary: executable))
             }
+            if before != issues.count { skipped += 1 }
         }
         for item in report.items {
             try Task.checkCancellation()
@@ -106,9 +125,10 @@ public struct BackgroundItems: Sendable {
         launch = report
         entries = rows
         skippedApps = skipped
+        appIssues = issues
     }
 
-    public var canSaveBaseline: Bool { launch.canSaveBaseline && entries.count <= 2_000 }
+    public var canSaveBaseline: Bool { launch.canSaveBaseline && appIssues.isEmpty && entries.count <= 2_000 }
     public func baseline() -> StartupReport.Baseline? {
         guard canSaveBaseline, var snapshot = launch.baseline() else { return nil }
         var components = [String: String]()

@@ -7,11 +7,12 @@ struct StorageInvestigationPanel: View {
     let days: Int
     @Environment(Workspace.self) private var workspace
     @State private var expanded = false
+    @State private var prioritize = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("What’s taking up space?", systemImage: "chart.bar.xaxis").font(.headline)
+                Label("Storage recovery", systemImage: "chart.bar.xaxis").font(.headline)
                 Spacer()
                 if trends.investigating != nil {
                     ProgressView().controlSize(.small)
@@ -25,12 +26,38 @@ struct StorageInvestigationPanel: View {
                     .disabled(workspace.locked)
                 }
             }
+            Toggle("Investigate spikes in tracked folders", isOn: Binding(get: { trends.automaticChecks },
+                set: trends.setAutomaticChecks))
+                .toggleStyle(.checkbox).disabled(!trends.recording || trends.watching.isEmpty)
+            Text(trends.recording && !trends.watching.isEmpty
+                 ? "On a drop or folder increase above your threshold, check only previously measured tracked folders. No automatic cleanup."
+                 : "Record history and choose folders below to enable automatic investigations.")
+                .foregroundStyle(.secondary)
             if let phase = trends.investigating {
                 Text(phase).lineLimit(1).truncationMode(.middle)
             } else if let report = trends.investigation {
-                results(report)
+                if let before = workspace.cleanupSession?.before, before.date >= report.date {
+                    Text("Cleanup since this check. Investigate again to refresh estimates.").foregroundStyle(.secondary)
+                } else {
+                    results(report)
+                }
             } else {
                 Text("Rank Downloads, Movies, developer storage, models, app caches and tracked folders. macOS may ask for access. Nothing is removed or added to tracking.")
+                    .foregroundStyle(.secondary)
+            }
+            if let session = workspace.cleanupSession {
+                Divider()
+                HStack {
+                    if let change = session.change, let before = session.before, let after = session.after {
+                        let delta = (change > 0 ? "+" : change < 0 ? "−" : "") + bytes(abs(change))
+                        Text("Last cleanup · \(bytes(before.free)) → \(bytes(after.free)) free (\(delta))").monospacedDigit()
+                    } else {
+                        Text("Last cleanup · Space change unavailable")
+                    }
+                    Spacer()
+                    Button("View Activity") { workspace.page = .activity }.disabled(workspace.locked)
+                }
+                Text("Free space reflects all disk activity. Moving files to Trash usually leaves the space in use.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -38,11 +65,20 @@ struct StorageInvestigationPanel: View {
     }
 
     @ViewBuilder private func results(_ report: StorageInvestigation) -> some View {
-        let items = report.items.filter { $0.reading.bytes > 0 || ($0.previous?.bytes ?? 0) > 0 }
+        let items = (prioritize ? report.reviewOrder : report.items).filter { $0.reading.bytes > 0 || ($0.previous?.bytes ?? 0) > 0 }
         if items.isEmpty {
             Text("No measurable data in the checked folders. Use Space Explorer to check a different location.")
         } else {
-            Text("Largest first · \(report.date.formatted(date: .abbreviated, time: .shortened)) · Changes use the first comparable reading in the last \(days) days.")
+            HStack {
+                Picker("Order", selection: $prioritize) {
+                    Text("Review first").tag(true)
+                    Text("Largest first").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
+                Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
+            }
+            let scope = report.automatic ? "Automatic · Tracked folders · 24 hours" : "Manual · \(days) days"
+            Text("\(scope) · \(report.date.formatted(date: .abbreviated, time: .shortened))")
                 .foregroundStyle(.secondary)
             ForEach(items.prefix(expanded ? items.count : 4)) { item in
                 Divider()
@@ -52,7 +88,7 @@ struct StorageInvestigationPanel: View {
                 Button(expanded ? "Show fewer" : "Show all \(items.count) folders") { expanded.toggle() }
                     .buttonStyle(.link)
             }
-            Text("A large folder may predate the alert. Sizes can overlap. Only the listed candidates have a cleanup estimate. Review before moving anything to Trash.")
+            Text("Review first prioritizes candidates in growing folders. Estimates can overlap and include older data. Each tool checks again before cleanup.")
                 .foregroundStyle(.secondary)
         }
         if !report.unavailable.isEmpty {
@@ -79,10 +115,17 @@ struct StorageInvestigationPanel: View {
                     Text("No comparable reading").foregroundStyle(.secondary)
                 }
                 if let review = item.reviewBytes, review > 0 {
-                    let kind = folder == .downloads ? "old installers" : "old build data"
-                    Text("\(bytes(review)) of \(kind) to review").foregroundStyle(Color.ocean)
-                } else if [.runs, .worktrees, .lima, .colima, .docker].contains(folder) {
+                    let kind = switch folder {
+                    case .downloads: "old installers"
+                    case .xcode: "old build data"
+                    case .lmStudio, .huggingFace: "models · May be unique"
+                    default: "caches"
+                    }
+                    Text("\(bytes(review)) to review · \(kind)").foregroundStyle(Color.ocean)
+                } else if [.runs, .worktrees, .lima, .colima, .docker, .ollama].contains(folder) {
                     Text("Managed data · Inspect only").foregroundStyle(.secondary)
+                } else {
+                    Text(item.reviewBytes == nil ? "No verified estimate" : "No candidates found").foregroundStyle(.secondary)
                 }
             }
             Spacer()

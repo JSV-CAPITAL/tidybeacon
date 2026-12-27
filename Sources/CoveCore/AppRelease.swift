@@ -10,6 +10,7 @@ public struct AppRelease: Sendable {
     let notesURL: URL?
     private(set) var package: PublisherPackage?
     private(set) var publisherUpgrade: PublisherUpdate?
+    private(set) var publisherBlock: String?
     static let sizeLimit = 1_048_576
     public static var publisherNames: [String] { sources.values.map(\.name).sorted() }
 
@@ -38,7 +39,7 @@ public struct AppRelease: Sendable {
         let format: Format
         let endpoint: String
         let website: String
-        let notes: String
+        let notes: String?
     }
 
     #if arch(arm64)
@@ -80,6 +81,17 @@ public struct AppRelease: Sendable {
             notes: "freemacsoft.net/appcleaner/releasenotes.html"),
         PublisherPackage.iTerm.bundleID: .init(name: PublisherPackage.iTerm.name, format: .sparkle, endpoint: PublisherPackage.iTerm.feed,
             website: "iterm2.com", notes: "iterm2.com/downloads.html"),
+        PublisherPackage.sloth.bundleID: .init(name: PublisherPackage.sloth.name, format: .sparkle,
+            endpoint: PublisherPackage.sloth.feed, website: "sveinbjorn.org/sloth",
+            notes: "github.com/sveinbjornt/Sloth/releases"),
+        PublisherPackage.latest.bundleID: .init(name: PublisherPackage.latest.name, format: .sparkle,
+            endpoint: PublisherPackage.latest.feed, website: "max.codes/latest/",
+            notes: "github.com/mangerlahn/Latest/releases"),
+        PublisherPackage.itsycal.bundleID: .init(name: PublisherPackage.itsycal.name, format: .sparkle,
+            endpoint: PublisherPackage.itsycal.feed, website: "www.mowglii.com/itsycal/",
+            notes: "itsycal.s3.amazonaws.com/releasenotes.html"),
+        PublisherPackage.keyboardCleanTool.bundleID: .init(name: PublisherPackage.keyboardCleanTool.name, format: .sparkle,
+            endpoint: PublisherPackage.keyboardCleanTool.feed, website: "folivora.ai/keyboardcleantool/", notes: nil),
         "com.microsoft.VSCode": .init(name: "Visual Studio Code", format: .code,
             endpoint: "update.code.visualstudio.com/api/releases/stable", website: "code.visualstudio.com",
             notes: "code.visualstudio.com/updates/archive"),
@@ -139,9 +151,14 @@ public struct AppRelease: Sendable {
                 for (id, release) in entries {
                     let paths = release.source == "App Store" ? storeIDs[id] : direct[id]
                     var checked = release
-                    if let package = release.package, !release.requiresNewerSystem, paths?.count == 1,
-                       let app = apps.first(where: { $0.url == paths?.first }) {
-                        checked.publisherUpgrade = PublisherUpdate(app: app, package: package)
+                    if let package = release.package, !release.requiresNewerSystem {
+                        if paths?.count == 1, let app = apps.first(where: { $0.url == paths?.first }) {
+                            let offer = PublisherUpdate.review(app: app, package: package)
+                            checked.publisherUpgrade = offer.update
+                            checked.publisherBlock = offer.block
+                        } else {
+                            checked.publisherBlock = "Multiple installations share this identifier. Check which copy you use."
+                        }
                     }
                     for path in paths ?? [] { result[path] = checked }
                     matched += 1
@@ -197,7 +214,7 @@ public struct AppRelease: Sendable {
             }
             guard let release = try? JSONDecoder().decode(Release.self, from: data),
                   !release.draft, !release.prerelease, release.assets.contains(where: { $0.name.hasSuffix(".dmg") }),
-                  release.html_url == "https://\(publisher.notes)/tag/\(release.tag_name)" else { return nil }
+                  let notes = publisher.notes, release.html_url == "https://\(notes)/tag/\(release.tag_name)" else { return nil }
             version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
         case .code:
             version = (try? JSONDecoder().decode([String].self, from: data))?.first
@@ -210,7 +227,7 @@ public struct AppRelease: Sendable {
         }
         guard let version, AppVersion(version) != nil else { return nil }
         return Self(source: publisher.format == .sparkle ? "Sparkle" : "Publisher", version: version,
-                    minimumSystem: minimum, destination: page, notes: nil, notesURL: URL(string: "https://" + publisher.notes),
+                    minimumSystem: minimum, destination: page, notes: nil, notesURL: publisher.notes.flatMap { URL(string: "https://" + $0) },
                     package: package)
     }
 
@@ -223,10 +240,11 @@ public struct AppRelease: Sendable {
         var newest: (version: AppVersion, display: String, minimum: String?, package: PublisherPackage?)?
         for item in channel.elements(forName: "item") {
             guard let enclosure = item.elements(forName: "enclosure").first else { continue }
+            // Sparkle permits item elements or enclosure attributes. Ambiguous metadata is advisory only.
+            let metadata = (item.children ?? []) + (enclosure.attributes ?? [])
+            let fields = Dictionary(grouping: metadata, by: { $0.name ?? "" })
             func field(_ key: String) -> String? {
-                let name = "sparkle:" + key
-                let value = item.children?.first { $0.name == name } ?? enclosure.attributes?.first { $0.name == name }
-                return value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                fields["sparkle:" + key]?.first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard field("channel") == nil, field("maximumSystemVersion") == nil, field("deltaFrom") == nil,
                   field("os").map({ $0 == "macos" }) != false,
@@ -238,9 +256,13 @@ public struct AppRelease: Sendable {
             }
             let minimum = field("minimumSystemVersion")
             guard minimum.map({ AppVersion($0) != nil }) != false else { continue }
-            let package = item.elements(forName: "enclosure").count == 1 ? minimum.flatMap {
-                PublisherPackage(enclosure: enclosure, id: id, version: text, minimumSystem: $0)
-            } : nil
+            let package: PublisherPackage?
+            if item.elements(forName: "enclosure").count == 1, let minimum, let build = field("version"),
+               ["version", "shortVersionString", "minimumSystemVersion", "os"].allSatisfy({ (fields["sparkle:" + $0]?.count ?? 0) <= 1 }) {
+                package = PublisherPackage(enclosure: enclosure, id: id, version: text, build: build, minimumSystem: minimum)
+            } else {
+                package = nil
+            }
             newest = (version, text, minimum, package)
         }
         return newest.map { ($0.display, $0.minimum, $0.package) }

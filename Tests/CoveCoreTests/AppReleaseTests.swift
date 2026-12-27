@@ -265,6 +265,51 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertNil(PublisherUpdate(app: app, package: package))
     }
 
+    func testPinnedUtilityUpdatesRequireAnUnambiguousStableFullArchive() throws {
+        let samples: [(PublisherPackage.Signer, String, String, String, String, Bool)] = [
+            (PublisherPackage.sloth, "3.6", "392", "11.5", "https://sveinbjorn.org/files/software/sloth/sloth-3.6.zip", false),
+            (PublisherPackage.latest, "0.11", "1306", "10.15", "https://max.codes/latest/0.11.zip", true),
+            (PublisherPackage.itsycal, "0.29.0", "7008", "27.0", "https://d1w6hgnrqxn8i.cloudfront.net/Itsycal-0.29.0.zip", false),
+            (PublisherPackage.keyboardCleanTool, "9.0", "13", "13.0", "https://folivora.ai/releases/KeyboardCleanTool9.zip", true),
+            (PublisherPackage.keyboardCleanTool, "8.3", "12", "13.0", "https://folivora.ai/releases/KeyboardCleanTool-8.3.zip", true)
+        ]
+        let signature = Data(repeating: 1, count: 64).base64EncodedString()
+        for (signer, version, build, minimum, address, elements) in samples {
+            let itemVersions = """
+            <sparkle:version>\(build)</sparkle:version>
+            <sparkle:shortVersionString>\(version)</sparkle:shortVersionString>
+            """
+            let attributes = "sparkle:version=\"\(build)\" sparkle:shortVersionString=\"\(version)\""
+            let xml = """
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+            \(elements ? itemVersions : "")
+            <sparkle:minimumSystemVersion>\(minimum)</sparkle:minimumSystemVersion>
+            <enclosure url="\(address)" \(elements ? "" : attributes) length="12" sparkle:edSignature="\(signature)"/>
+            <sparkle:deltas><enclosure url="https://example.org/delta" sparkle:deltaFrom="1"/></sparkle:deltas>
+            </item></channel></rss>
+            """
+            func parse(_ text: String) -> PublisherPackage? {
+                AppRelease.publisherRelease(Data(text.utf8), id: signer.bundleID)?.package
+            }
+            let package = try XCTUnwrap(parse(xml), signer.name)
+            XCTAssertEqual(package.signer, signer)
+            XCTAssertEqual(package.url.absoluteString, address)
+            XCTAssertEqual(package.build, build)
+            XCTAssertEqual(package.version, version)
+            XCTAssertEqual(package.minimumSystem, minimum)
+            XCTAssertFalse(package.authentic(Data(repeating: 1, count: 12)))
+            XCTAssertNil(AppRelease.publisherRelease(Data(xml.utf8), id: PublisherPackage.iTerm.bundleID)?.package)
+            for (from, to) in [("https://", "https://example.org/"), (".zip", ".zip?mirror"),
+                               (address, "https://example.org/\(version).zip"), (signature, "bad"),
+                               ("<item>", "<item><sparkle:version>666</sparkle:version>"),
+                               ("<item>", "<item><sparkle:channel>beta</sparkle:channel>"),
+                               ("<item>", "<item><sparkle:minimumSystemVersion>10</sparkle:minimumSystemVersion>"),
+                               (elements ? itemVersions : attributes, "")] {
+                XCTAssertNil(parse(xml.replacingOccurrences(of: from, with: to)), signer.name)
+            }
+        }
+    }
+
     func testPublisherHelperTimeoutStopsBeforeInstallation() throws {
         try PublisherUpdate.run("/usr/bin/true", [])
         XCTAssertThrowsError(try PublisherUpdate.run("/bin/sleep", ["5"], timeout: .milliseconds(25))) {

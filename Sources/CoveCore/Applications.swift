@@ -52,7 +52,7 @@ public struct Applications: Sendable {
     }
 
     // Only the manager lists vendor subfolders. Their apps are never eligible for changes.
-    func managerInventory(ignoring ignored: IgnoreList) throws -> (apps: [InstalledApp], skipped: Int) {
+    func managerInventory(ignoring ignored: IgnoreList, onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int) {
         var locations = roots
         for root in roots {
             guard let base = directoryInfo(root), !ignored.contains(root),
@@ -67,21 +67,35 @@ public struct Applications: Sendable {
                 locations.append(url)
             }
         }
-        return try scan(in: locations)
+        return try scan(in: locations, onSkip: onSkip)
     }
 
-    private func scan(in locations: [URL]) throws -> (apps: [InstalledApp], skipped: Int) {
+    private func scan(in locations: [URL], onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int) {
         var apps: [InstalledApp] = []
         var skipped = 0
         for root in locations {
             try Task.checkCancellation()
             guard let children = try? candidates(in: root, includeHidden: false) else {
+                onSkip?(root, "Couldn’t safely read this applications folder. Check access and retry.")
                 skipped += 1
                 continue
             }
             for url in children {
                 try Task.checkCancellation()
-                guard var app = inspect(url) else { skipped += 1; continue }
+                guard var app = inspect(url) else {
+                    if let onSkip {
+                        if let info = metadata(url), info.st_mode & S_IFMT != S_IFDIR {
+                            onSkip(url, "Linked or non-directory app. Only local app folders are inspected.")
+                        } else if let info = directoryInfo(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                                  (try? readPlist(url)) == nil {
+                            onSkip(url, "Standard app metadata is missing or unreadable. Review Login Items in Settings.")
+                        } else {
+                            onSkip(url, "Couldn’t verify this app’s bundle, identifier or executable. Review Login Items in Settings.")
+                        }
+                    }
+                    skipped += 1
+                    continue
+                }
                 let id = app.bundleID.lowercased()
                 if id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.") { continue }
                 if !roots.contains(root) {

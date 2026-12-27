@@ -551,7 +551,11 @@ final class Workspace {
         } receive: {
             self.updates = $0
             self.maintenance.checkedVersions($0)
-            if resuming && self.page == .updates { self.reviewRemaining($0) }
+            if resuming && self.page == .updates {
+                self.reviewRemaining($0)
+            } else if self.pendingUpdates.manualCount > 0 {
+                self.pendingUpdates.confirmManual(self.maintenance.visible($0).rows)
+            }
         }
     }
 

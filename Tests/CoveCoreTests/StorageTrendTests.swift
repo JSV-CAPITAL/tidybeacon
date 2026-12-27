@@ -57,6 +57,7 @@ final class StorageTrendTests: XCTestCase {
         try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: installer.path)
         let report = try StorageInvestigation(home: home, ignoring: .init(), watching: [], history: .init(), since: .distantPast)
         XCTAssertEqual(report.items.map(\.id), [.runs, .downloads])
+        XCTAssertEqual(report.reviewOrder.map(\.id), [.downloads, .runs])
         XCTAssertTrue(report.items.allSatisfy { $0.previous == nil })
         XCTAssertNil(report.items.first?.reviewBytes)
         let estimate = try XCTUnwrap(report.items.last?.reviewBytes)
@@ -66,6 +67,84 @@ final class StorageTrendTests: XCTestCase {
                                                watching: [], history: .init(), since: .distantPast)
         XCTAssertEqual(ignored.items.map(\.id), [.downloads])
         XCTAssertTrue([managed, installer, keep].allSatisfy { fm.fileExists(atPath: $0.path) })
+    }
+
+    func testStorageRecoveryUsesOnlyScopedCacheAndModelCandidates() throws {
+        let home = try setupHome()
+        @discardableResult
+        func write(_ folder: TrackedFolder, _ path: String) throws -> URL {
+            let file = folder.location(in: home).appending(path: path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (Data("GGUF".utf8) + Data(repeating: 7, count: 8192)).write(to: file)
+            return file
+        }
+        let web = try write(.chrome, "Default/Cache/Cache_Data/web")
+        try write(.chrome, "Default/Cookies")
+        try write(.lmStudio, "bartowski/Example-GGUF/model.gguf")
+        try write(.huggingFace, "models--Incomplete/index")
+        try write(.ollama, "blobs/model")
+        try write(.slack, "Cache_Data/index")
+        try write(.slack, "Cache_Data/index-dir/the-real-index")
+        try write(.codex, "Cache_Data/index")
+        try write(.gemini, "Cache.db")
+        func estimate(_ folder: TrackedFolder, running: Bool = false) throws -> Int64? {
+            try StorageInvestigation.reviewSize(folder, home: home, rules: .init(),
+                                                now: { Date().addingTimeInterval(31 * 86_400) }, isRunning: { _ in running })
+        }
+        for folder in [TrackedFolder.chrome, .lmStudio, .slack, .codex, .gemini] {
+            XCTAssertGreaterThan(try XCTUnwrap(estimate(folder)), 0, folder.rawValue)
+            XCTAssertNil(try estimate(folder, running: true), folder.rawValue)
+        }
+        XCTAssertEqual(try estimate(.chrome), try XCTUnwrap(FileItem.capture(web)).allocated)
+        XCTAssertNil(try StorageInvestigation.reviewSize(.chrome, home: home, rules: IgnoreList(paths: [web.path]), isRunning: { _ in false }))
+        XCTAssertNil(try StorageInvestigation.reviewSize(.codex, home: home, rules: .init(), isRunning: { _ in false }))
+        try write(.slack, "Cache_Data/Documents")
+        XCTAssertNil(try estimate(.slack))
+        for folder in [TrackedFolder.huggingFace, .ollama, .docker, .worktrees, .runs, .lima, .colima] {
+            XCTAssertNil(try estimate(folder))
+        }
+    }
+
+    func testSpikeChecksUseOnlyPreviouslyMeasuredUnchangedTrackedRoots() throws {
+        let home = try setupHome()
+        let folder = TrackedFolder.downloads
+        let original = folder.location(in: home)
+        var history = StorageTrend()
+        let reading = try XCTUnwrap(folder.measure(home: home, ignoring: .init()))
+        XCTAssertTrue(history.record(nil, watching: [folder], measured: [reading], now: .now))
+        try fm.createDirectory(at: TrackedFolder.runs.location(in: home), withIntermediateDirectories: true)
+        try fm.createDirectory(at: TrackedFolder.movies.location(in: home), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 8192).write(to: original.appending(path: "new"))
+        func check() throws -> StorageInvestigation {
+            try StorageInvestigation(home: home, ignoring: .init(), watching: [folder, .movies], history: history,
+                                     since: .distantPast, automatic: true)
+        }
+        let report = try check()
+        XCTAssertEqual(report.items.map(\.id), [folder])
+        XCTAssertGreaterThan(try XCTUnwrap(report.items.first?.growth), 0)
+        XCTAssertEqual(report.unavailable, [.movies])
+        try fm.moveItem(at: original, to: home.appending(path: "Replaced"))
+        try fm.createDirectory(at: original, withIntermediateDirectories: false)
+        XCTAssertTrue(try check().items.isEmpty)
+    }
+
+    func testSpikeInvestigationDeduplicatesAndBoundsRetries() {
+        var policy = StorageSpikeChecks()
+        let start = Date()
+        func begin(_ seconds: TimeInterval, spike: Bool = true, ready: Bool = true) -> Bool {
+            policy.begin(spike: spike, ready: ready, now: start.addingTimeInterval(seconds))
+        }
+        XCTAssertFalse(begin(0, ready: false))
+        XCTAssertTrue(begin(0))
+        XCTAssertFalse(begin(899))
+        XCTAssertTrue(begin(900))
+        XCTAssertFalse(begin(4499))
+        XCTAssertTrue(begin(4500))
+        XCTAssertFalse(begin(9000))
+        XCTAssertFalse(begin(9001, spike: false))
+        XCTAssertTrue(begin(9002))
+        policy.finish(complete: true)
+        XCTAssertFalse(begin(12_000))
     }
 
     func testCustomTrackingPersistsCompatibleKeysAndRejectsUnsafeFolders() throws {

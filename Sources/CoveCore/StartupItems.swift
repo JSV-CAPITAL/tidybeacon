@@ -53,10 +53,19 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Local scan details only. Neither paths nor read errors are part of a saved baseline.
+public struct BackgroundIssue: Sendable {
+    public let url: URL
+    public let reason: String
+}
+
 public struct StartupReport: Sendable {
     public let items: [StartupItem]
     public let skipped: Int
     public let warnings: [String]
+    public let issues: [BackgroundIssue]
+    fileprivate let emptyFiles: [URL: Stamp]
+    public var placeholders: [URL] { emptyFiles.keys.sorted { $0.path < $1.path } }
     fileprivate let readable: Bool
 
     public struct Baseline: Codable, Sendable {
@@ -121,6 +130,8 @@ public struct StartupItems: Sendable {
 
     public func scan() throws -> StartupReport {
         var warnings = [String]()
+        var issues = [BackgroundIssue]()
+        var emptyFiles = [URL: Stamp]()
         var skipped = 0
         var items = [StartupItem]()
         var incomplete = false
@@ -139,6 +150,7 @@ public struct StartupItems: Sendable {
                   let contents = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
             else {
                 warnings.append("Couldn’t read \(root.path).")
+                issues.append(BackgroundIssue(url: root, reason: "Couldn’t safely open this launch folder. Check access and retry."))
                 readable = false
                 if source != .daemon { incomplete = true }
                 continue
@@ -154,12 +166,16 @@ public struct StartupItems: Sendable {
             }
             for url in files {
                 try Task.checkCancellation()
-                guard let item = read(url, source: source, directory: directory, settings: domains[domain]) else {
+                do {
+                    switch try read(url, source: source, directory: directory, settings: domains[domain]) {
+                    case .item(let item): items.append(item)
+                    case .placeholder(let stamp): emptyFiles[url] = stamp
+                    }
+                } catch let failure as ReadFailure {
+                    issues.append(BackgroundIssue(url: url, reason: failure.rawValue))
                     skipped += 1
                     if source != .daemon { incomplete = true }
-                    continue
                 }
-                items.append(item)
             }
         }
         try Task.checkCancellation()
@@ -180,13 +196,17 @@ public struct StartupItems: Sendable {
         }
         try Task.checkCancellation()
         return StartupReport(items: items.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending },
-                             skipped: skipped, warnings: warnings, readable: readable)
+                             skipped: skipped, warnings: warnings, issues: issues, emptyFiles: emptyFiles, readable: readable)
     }
 
     public func setEnabled(_ enabled: Bool, for item: StartupItem) throws {
-        guard item.source == .userAgent, item.blocked == nil, item.enabled == !enabled,
-              try scan().items.contains(item),
+        guard item.source == .userAgent, item.blocked == nil, item.enabled == !enabled else { throw StartupError.changed }
+        let review = try scan()
+        guard review.items.contains(item),
               try Self.overrides(run(["print-disabled", gui]))[item.label] == item.override,
+              review.emptyFiles.allSatisfy({ url, stamp in
+                  directoryInfo(url.deletingLastPathComponent()) != nil && metadata(url).map(Stamp.init) == stamp
+              }),
               let parent = directoryInfo(item.url.deletingLastPathComponent()),
               parent.st_uid == getuid(), parent.st_mode & 0o022 == 0,
               let file = metadata(item.url), Stamp(file) == item.stamp, FileItem.eligible(file),
@@ -214,22 +234,51 @@ public struct StartupItems: Sendable {
         return Stamp(info)
     }
 
-    private func read(_ url: URL, source: StartupItem.Source, directory: stat, settings: [String: Bool]?) -> StartupItem? {
-        guard let file = metadata(url), file.st_mode & S_IFMT == S_IFREG, file.st_size > 0,
-              file.st_size <= 1_048_576, file.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+    private enum ReadFailure: String, Error {
+        case unreadable = "Couldn’t read this file. Check access and retry."
+        case link = "Symbolic link skipped. Check the owning app’s login settings."
+        case unsupported = "Expected a local, regular property list of at most 1 MB."
+        case changed = "File changed during the scan. Retry after updates finish."
+        case format = "Invalid property list. Review the owning app in Login Items."
+        case label = "Missing or invalid launch label. Review the owning app in Login Items."
+        case unsafe = "Couldn’t verify ownership or permissions of an empty property list."
+    }
+
+    private enum Record {
+        case item(StartupItem)
+        case placeholder(Stamp)
+    }
+
+    private func read(_ url: URL, source: StartupItem.Source, directory: stat, settings: [String: Bool]?) throws -> Record {
+        guard let file = metadata(url) else { throw ReadFailure.unreadable }
+        guard file.st_mode & S_IFMT != S_IFLNK else { throw ReadFailure.link }
+        guard file.st_mode & S_IFMT == S_IFREG, file.st_size > 0,
+              file.st_size <= 1_048_576, file.st_flags & UInt32(SF_DATALESS) == 0 else { throw ReadFailure.unsupported }
         let fd = url.withUnsafeFileSystemRepresentation {
             $0.map { Darwin.open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK) } ?? -1
         }
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { throw ReadFailure.unreadable }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var current = stat()
-        guard fstat(fd, &current) == 0, Stamp(file) == Stamp(current),
-              let data = try? handle.read(upToCount: Int(file.st_size)), data.count == file.st_size,
-              fstat(fd, &current) == 0, Stamp(file) == Stamp(current),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let label = plist["Label"] as? String, !label.isEmpty, label.utf8.count <= 255,
-              label.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        guard fstat(fd, &current) == 0, Stamp(file) == Stamp(current) else { throw ReadFailure.changed }
+        guard let data = try? handle.read(upToCount: Int(file.st_size)) else { throw ReadFailure.unreadable }
+        guard data.count == file.st_size, fstat(fd, &current) == 0, Stamp(file) == Stamp(current),
+              let end = metadata(url), Stamp(end) == Stamp(file) else { throw ReadFailure.changed }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { throw ReadFailure.format }
+        // Only an intact empty dictionary has no launch label to conflict with another job.
+        if plist.isEmpty {
+            let owner = source == .userAgent ? getuid() : 0
+            guard file.st_uid == owner, directory.st_uid == owner, file.st_nlink == 1,
+                  (file.st_mode | directory.st_mode) & 0o022 == 0,
+                  file.st_flags & UInt32(UF_HIDDEN) == 0,
+                  let parent = directoryInfo(url.deletingLastPathComponent()), Stamp(parent) == Stamp(directory)
+            else { throw ReadFailure.unsafe }
+            return .placeholder(Stamp(file))
+        }
+        guard let label = plist["Label"] as? String, !label.isEmpty, label.utf8.count <= 255,
+              label.rangeOfCharacter(from: .controlCharacters) == nil else { throw ReadFailure.label }
         let path = (plist["Program"] ?? (plist["ProgramArguments"] as? [Any])?.first) as? String
         let program = path.flatMap { $0.hasPrefix("/") && $0.rangeOfCharacter(from: .controlCharacters) == nil ? $0 : nil }
         let executable = source == .userAgent ? program.flatMap(executableStamp) : nil
@@ -259,8 +308,8 @@ public struct StartupItems: Sendable {
         } else {
             blocked = nil
         }
-        return StartupItem(url: url, label: label, program: program, source: source, enabled: enabled,
-                           blocked: blocked, needsReview: needsReview, stamp: Stamp(file), override: override, executable: executable)
+        return .item(StartupItem(url: url, label: label, program: program, source: source, enabled: enabled,
+                                 blocked: blocked, needsReview: needsReview, stamp: Stamp(file), override: override, executable: executable))
     }
 
     static func unmanagedStatus(_ output: String) -> Bool {

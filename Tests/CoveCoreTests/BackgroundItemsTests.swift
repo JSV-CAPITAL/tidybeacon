@@ -69,6 +69,42 @@ final class BackgroundItemsTests: XCTestCase {
         XCTAssertEqual(try review(root).entries.first?.change(from: snapshot), .changed)
     }
 
+    func testUnsupportedAppsLeaveLaunchReviewAvailableWithoutReplacingFullBaseline() throws {
+        let root = try fixture()
+        let app = root.appending(path: "Tools/Editor.app")
+        let binary = try install(app, name: "Editor")
+        try agent(root, "org.example.Agent", binary)
+        let baseline = try XCTUnwrap(review(root).baseline())
+        let link = root.appending(path: "Tools/Link.app")
+        try fm.createSymbolicLink(at: link, withDestinationURL: app)
+        try fm.createDirectory(at: root.appending(path: "Tools/Unknown.app"), withIntermediateDirectories: true)
+        let report = try review(root)
+        XCTAssertEqual(report.skippedApps, 2)
+        XCTAssertEqual(Set(report.appIssues.map { $0.url.lastPathComponent }), ["Unknown.app", "Link.app"])
+        XCTAssertTrue(report.launch.issues.isEmpty)
+        XCTAssertNotNil(report.launch.baseline())
+        XCTAssertNil(report.baseline())
+        XCTAssertNil(try XCTUnwrap(report.entries.first).change(from: baseline))
+    }
+
+    func testPartialScanOnlyComparesVerifiedTargets() throws {
+        let root = try fixture()
+        let app = root.appending(path: "Tools/Editor.app")
+        let binary = try install(app, name: "Editor")
+        let ext = try install(app.appending(path: "Contents/PlugIns/Share.appex"), name: "Share")
+        try agent(root, "org.example.Agent", binary)
+        let baseline = try XCTUnwrap(review(root).baseline())
+        try fm.removeItem(at: ext)
+        try agent(root, "org.example.New", binary)
+        try Data("broken".utf8).write(to: root.appending(path: "Library/LaunchAgents/Unverified.plist"))
+        let report = try review(root)
+        XCTAssertEqual(report.launch.issues.count, 1)
+        XCTAssertEqual(report.appIssues.count, 1)
+        XCTAssertNil(report.baseline())
+        XCTAssertNil(report.launch.baseline())
+        XCTAssertEqual(report.entries.filter { $0.change(from: baseline) != nil }.map(\.label), ["org.example.New"])
+    }
+
     func testLiveReadingRequiresExactUniqueExecutableAndSameLifetime() throws {
         let root = try fixture()
         let binary = try install(root.appending(path: "Tools/Editor.app"), name: "Editor")

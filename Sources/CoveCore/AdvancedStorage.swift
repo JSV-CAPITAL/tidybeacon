@@ -86,7 +86,7 @@ public struct AdvancedStorage: Sendable {
         desktopCaches.first { $0.url == url }
     }
 
-    private func desktopCache(_ cache: AIStorage.AssistantCache, isRunning: (String) -> Bool) throws -> ToolItem? {
+    func desktopCache(_ cache: AIStorage.AssistantCache, isRunning: (String) -> Bool) throws -> ToolItem? {
         let marker = cache.url.lastPathComponent == "GPUCache" ? "data_0" : "index-dir/the-real-index"
         guard !cache.running(isRunning), safe(cache.url), FileItem.capture(cache.url.appending(path: marker)) != nil,
               let item = try AIStorage(home: home, now: now).inspectCache(cache), !cache.running(isRunning) else { return nil }

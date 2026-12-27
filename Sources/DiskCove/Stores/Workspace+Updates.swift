@@ -29,14 +29,31 @@ extension Workspace {
         verifyingUpdates.removeAll()
     }
 
+    func resumeTracking(_ rows: [UpdateRow]) {
+        let paths = rows.filter { $0.manualChannel != nil && pendingUpdates.tracking($0) }.map(\.id)
+        if !paths.isEmpty { watchVersions(paths) }
+    }
+
+    func trackManual(_ row: UpdateRow) {
+        guard !locked, let current = visibleUpdates?.rows.first(where: { $0.id == row.id }),
+              current.manualChannel != nil, current.app.version == row.app.version,
+              current.offeredVersion == row.offeredVersion else { return }
+        pendingUpdates.track(current)
+        if pendingUpdates.tracking(current) { watchVersions([row.id]) }
+    }
+
     func openUpdate(_ url: URL, for row: UpdateRow? = nil) {
         guard NSWorkspace.shared.open(url) else {
             error = "Couldn’t open the update source. Check the app’s own update menu."
             return
         }
         guard let updates else { return }
-        if let row { verifyingUpdates.insert(row.id) }
-        else { verifyingUpdates.formUnion(updates.rows.filter { $0.catalog?.status == .appStore }.map(\.id)) }
+        if let row { watchVersions([row.id]) }
+        else { watchVersions(updates.rows.filter { $0.catalog?.status == .appStore }.map(\.id)) }
+    }
+
+    private func watchVersions(_ paths: [URL]) {
+        verifyingUpdates.formUnion(paths)
         guard !verifyingUpdates.isEmpty else { return }
         verificationTask?.cancel()
         verificationNote = nil
@@ -65,8 +82,9 @@ extension Workspace {
         guard !result.changed.isEmpty else { return version }
         updates = result.report
         selectedUpgrades.formIntersection(eligibleUpgrades.map(\.id))
+        if pendingUpdates.manualCount > 0 { pendingUpdates.confirmManual(result.changed) }
         for row in result.changed {
-            verifyingUpdates.remove(row.id)
+            if !pendingUpdates.tracking(row) { verifyingUpdates.remove(row.id) }
             if row.checked && !row.available { maintenance.deferredUpdates.removeValue(forKey: row.app.bundleID.lowercased()) }
         }
         let versions = result.changed.prefix(3).map { "\($0.app.name) \($0.app.version)" }.joined(separator: ", ")

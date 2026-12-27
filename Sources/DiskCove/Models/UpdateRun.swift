@@ -59,9 +59,13 @@ extension Workspace {
     }
 
     func reviewRemaining(_ report: UpdateCheck) {
-        let queue = pendingUpdates.recheck(maintenance.visible(report))
+        let visible = maintenance.visible(report)
+        let queue = pendingUpdates.recheck(visible)
+        if pendingUpdates.manualCount > 0 { resumeTracking(visible.rows) }
         if let queue {
             toolRequest = ToolRequest(action: .upgrade(queue))
+        } else if pendingUpdates.manualCount > 0 && pendingUpdates.manualCount == pendingUpdates.count {
+            verificationNote = "Manual updates remain. Review Guided updates or enable their source and check again."
         } else if pendingUpdates.count == 0 {
             verificationNote = "The requested versions or newer are already installed."
         } else {

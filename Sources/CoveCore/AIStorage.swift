@@ -195,13 +195,18 @@ public struct AIStorage: Sendable {
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> AIReport {
+        try scan(under: nil, ignoring: ignored, isRunning: isRunning)
+    }
+
+    func scan(under rootFilter: URL?, ignoring ignored: IgnoreList, isRunning: @Sendable (String) -> Bool) throws -> AIReport {
         try Task.checkCancellation()
         var items = [ToolItem]()
         var comparisons = [AIModel]()
         var skipped = 0
-        let running = Self.studioIDs.contains(where: isRunning)
-        var roots = [hub]
-        if !running {
+        let checkStudio = rootFilter == nil || rootFilter == studio
+        let running = checkStudio && Self.studioIDs.contains(where: isRunning)
+        var roots = rootFilter == nil || rootFilter == hub ? [hub] : []
+        if checkStudio && !running {
             roots += Self.publishers.map { studio.appending(component: $0, directoryHint: .isDirectory) }
         }
         for root in roots {
@@ -219,7 +224,7 @@ public struct AIStorage: Sendable {
         }
         let models = home.appending(path: ".ollama/models", directoryHint: .isDirectory)
         var ollama: ToolItem?
-        if !ignored.overlaps(models), metadata(models) != nil || errno != ENOENT {
+        if rootFilter == nil, !ignored.overlaps(models), metadata(models) != nil || errno != ENOENT {
             if safe(models) { ollama = try ToolItem.capture(models, label: "Ollama · Shared model store") }
             if ollama == nil { skipped += 1 }
             else { comparisons += try ollamaModels(models) }

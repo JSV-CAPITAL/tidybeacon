@@ -6,6 +6,7 @@ public struct UpdateRow: Identifiable, Sendable {
     public let catalog: CatalogMatch?
     public let upgrade: BrewUpdate?
     public let release: AppRelease?
+    var brewBlock: String?
 
     public var incompatible: Bool { release?.requiresNewerSystem == true }
     public var available: Bool {
@@ -88,11 +89,13 @@ public struct UpdateCheck: Sendable {
             }
         }
         var upgrades = [String: [BrewUpdate]]()
+        var blocks = [URL: String]()
         if let brew {
             try Task.checkCancellation()
             progress("Checking Homebrew receipts and versions", -1)
             do {
                 let report = try brew.scan()
+                blocks = report.blocks
                 upgrades = Dictionary(grouping: report.updates, by: { $0.appURL.path })
                 if report.skipped > 0 {
                     warnings.append("Homebrew excluded \(report.skipped) packages from in-app upgrades.")
@@ -117,7 +120,10 @@ public struct UpdateCheck: Sendable {
                match?.token == nil || match?.token == candidate.token {
                 upgrade = candidate
             }
-            return UpdateRow(app: app, catalog: match, upgrade: upgrade, release: release)
+            let reason = candidates.isEmpty ? blocks[app.url] :
+                "The Homebrew package doesn’t uniquely agree with this app and the other version sources."
+            return UpdateRow(app: app, catalog: match, upgrade: upgrade, release: release,
+                             brewBlock: upgrade == nil ? reason : nil)
         }
         return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed)
     }

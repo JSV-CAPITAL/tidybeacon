@@ -116,6 +116,68 @@ final class StartupItemsTests: XCTestCase {
         XCTAssertThrowsError(try service.setEnabled(false, for: current))
     }
 
+    func testEmptyDictionariesAreInertAndRecheckedBeforeChangingAnAgent() throws {
+        let root = try fixture()
+        let original = try write(root)
+        let folder = original.deletingLastPathComponent()
+        let empty = folder.appending(path: "Former.plist")
+        try PropertyListEncoder().encode([String: String]()).write(to: empty)
+        let service = readOnly(root)
+        let clean = try service.scan()
+        XCTAssertEqual(clean.placeholders, [empty])
+        XCTAssertEqual(clean.items.count, 1)
+        XCTAssertTrue(clean.issues.isEmpty)
+        XCTAssertTrue(clean.canSaveBaseline)
+        let item = try XCTUnwrap(clean.items.first)
+        XCTAssertNil(item.blocked)
+
+        try write(root, name: "Former")
+        XCTAssertThrowsError(try service.setEnabled(false, for: item))
+        let conflict = try service.scan()
+        XCTAssertTrue(conflict.placeholders.isEmpty)
+        XCTAssertTrue(conflict.items.allSatisfy { $0.blocked != nil })
+    }
+
+    func testPlaceholderReplacedDuringPolicyCheckPreventsMutation() throws {
+        let root = try fixture()
+        let url = try write(root)
+        let conflict = try Data(contentsOf: url)
+        let placeholder = url.deletingLastPathComponent().appending(path: "Other.plist")
+        try PropertyListEncoder().encode([String: String]()).write(to: placeholder)
+        let queries = OSAllocatedUnfairLock(initialState: 0)
+        let service = StartupItems(home: root, library: root.appending(path: "Shared")) { args in
+            XCTAssertEqual(args.first, "print-disabled")
+            if queries.withLock({ $0 += 1; return $0 }) == 3 {
+                try conflict.write(to: placeholder, options: .atomic)
+            }
+            return Self.output("enabled")
+        }
+        let item = try XCTUnwrap(service.scan().items.first)
+        XCTAssertThrowsError(try service.setEnabled(false, for: item))
+        XCTAssertEqual(queries.withLock { $0 }, 3)
+        XCTAssertEqual(try Data(contentsOf: placeholder), conflict)
+    }
+
+    func testUnreadableOrUntrustedPlaceholdersBlockChangesAndGiveReasons() throws {
+        let root = try fixture()
+        let url = try write(root).deletingLastPathComponent().appending(path: "Unknown.plist")
+        let service = readOnly(root)
+        let empty = try PropertyListEncoder().encode([String: String]())
+        for contents in [Data(), Data("broken".utf8), try PropertyListEncoder().encode(["RunAtLoad": true]), empty] {
+            try contents.write(to: url, options: .atomic)
+            if contents == empty {
+                try fm.setAttributes([.posixPermissions: 0o666], ofItemAtPath: url.path)
+            }
+            let report = try service.scan()
+            XCTAssertTrue(report.placeholders.isEmpty)
+            XCTAssertEqual(report.issues.map(\.url), [url])
+            XCTAssertFalse(try XCTUnwrap(report.issues.first).reason.isEmpty)
+            XCTAssertEqual(report.skipped, 1)
+            XCTAssertNotNil(report.items.first?.blocked)
+            XCTAssertNil(report.baseline())
+        }
+    }
+
     func testReplacedMissingOrLinkedExecutableCannotBeEnabled() throws {
         let root = try fixture()
         let program = root.appending(path: "Helper")
