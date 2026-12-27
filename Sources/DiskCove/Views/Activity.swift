@@ -18,6 +18,9 @@ struct Activity: View {
         } else if let history = workspace.history {
             let restored = Set(history.records.compactMap(\.restoredID))
             VStack(alignment: .leading, spacing: 14) {
+                if let run = workspace.lastRun {
+                    runSummary(run)
+                }
                 if let outcome = workspace.lastOutcome {
                     completion(outcome)
                 }
@@ -59,6 +62,45 @@ struct Activity: View {
         } else { ProgressView("Loading activity…") }
     }
 
+    @State private var showingDetails = false
+
+    private func runSummary(_ run: CareOutcome) -> some View {
+        let remaining = run.failed > 0 || run.skipped > 0 || !run.outstanding.isEmpty
+        let color: Color = remaining ? .orange : .teal
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("\(run.completed.formatted()) completed · \(run.failed) failed · \(run.skipped) skipped",
+                      systemImage: remaining ? "exclamationmark.circle" : "checkmark.circle.fill")
+                    .font(.headline).foregroundStyle(color)
+                Spacer()
+                if remaining {
+                    Button("Follow Up") { showingDetails.toggle() }
+                        .popover(isPresented: $showingDetails) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Still to review").font(.headline)
+                                if run.failed + run.skipped > 0 {
+                                    Text("Unstarted tasks stay unchanged. Check Activity for failures and skipped updates.")
+                                }
+                                ForEach(run.outstanding, id: \.self) { Text($0) }
+                                Text("Run a new scan to verify the current state.").foregroundStyle(.secondary)
+                            }.fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 335)
+                        }
+                }
+                if run.moved > 0 { Button("Review Trash") { workspace.page = .trash } }
+                Button { workspace.lastRun = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).accessibilityLabel("Dismiss results")
+            }
+            let amount = run.allocation.map { " (\(bytes($0)))" } ?? ""
+            let apps = run.updated == 1 ? "1 app updated" : "\(run.updated) apps updated"
+            let tasks = run.maintained == 1 ? "1 maintenance task" : "\(run.maintained) maintenance tasks"
+            Text("\(run.moved) moved to Trash\(amount) · \(apps) · \(tasks) completed")
+                .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            let change = run.freeSpaceChange.map { $0 == 0 ? "unchanged" : ($0 > 0 ? "+" : "−") + bytes(abs($0)) }
+            Text("Mac free space · \(change ?? "unavailable"). Includes other disk activity. Files in Trash still occupy space.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+    }
+
     private func completion(_ outcome: CleanupOutcome) -> some View {
         let issue = outcome.failed > 0 || outcome.skipped > 0
         let color = issue ? Color.orange : .teal
@@ -68,6 +110,7 @@ struct Activity: View {
         case _ where outcome.completed == 0: "No changes confirmed"
         case .trash: "\(count) \(outcome.completed == 1 ? "item" : "items") moved to Trash"
         case .cloud: "\(count) local \(outcome.completed == 1 ? "download" : "downloads") removed"
+        case .permanent: "\(count) \(outcome.completed == 1 ? "file" : "files") permanently deleted"
         case .docker: "Docker prune complete"
         case .upgrade: "\(count) \(outcome.completed == 1 ? "app" : "apps") updated"
         case .restore: "\(count) \(outcome.completed == 1 ? "file" : "files") restored"
@@ -78,6 +121,7 @@ struct Activity: View {
         case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
         case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Restore eligible files below or in Finder."
+        case .permanent: "Deleted files cannot be restored. The free-space reading covers your Mac, excluding external drives."
         case .cloud: "Originals remain in iCloud. Open them in Finder to download again."
         case .docker: "Docker reports space reclaimed inside its VM. Mac free space may differ."
         case .restore: outcome.completed == 1 ? "The file is back in its original folder." : "Files are back in their original folders."
@@ -170,6 +214,8 @@ struct Activity: View {
         case .cloud: "Local download removed. Open in Finder to download again."
         case .docker: "Space reclaimed as reported by Docker"
         case .privacy: "macOS accepted the reset request. The app may ask again."
+        case .permanent: "Permanently deleted from Trash"
+        case .definitions: "ClamAV signatures updated"
         case .startupOn: "Startup enabled"
         case .startupOff: "Startup disabled"
         case .upgrade: "Updated with Homebrew"

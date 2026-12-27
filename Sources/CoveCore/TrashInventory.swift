@@ -6,6 +6,38 @@ public struct TrashReport: Sendable {
         public let id: URL
         public let folder: Bool
         public let bytes: Int64
+        public let modified: Date
+        public let receipt: TrashRecovery?
+        public let canRestore: Bool
+        let previousLocations: [TrashRecovery]
+        let bin: Stamp
+        let file: FileItem?
+
+        public var canDelete: Bool { file != nil }
+        public var type: String {
+            if folder { return "Folder" }
+            let ext = id.pathExtension
+            return ext.isEmpty ? "File" : ext.uppercased()
+        }
+
+        public var canPreview: Bool {
+            let ext = id.pathExtension.lowercased()
+            guard ext != "key", !["credentials", "passwords", "id_rsa", "id_ed25519"].contains(where: id.lastPathComponent.lowercased().hasPrefix)
+            else { return false }
+            let kind = SpaceCategory.file(ext)
+            return file != nil && (kind == .documents || kind == .media)
+        }
+
+        public func previewURL() -> URL? {
+            guard canPreview, file?.isCurrent() == true,
+                  let parent = directoryInfo(id.deletingLastPathComponent()),
+                  TrashRecovery.sameObject(bin, parent) else { return nil }
+            return id
+        }
+    }
+
+    public enum Order: String, CaseIterable, Sendable {
+        case size = "Largest", date = "Last modified", type = "File type", name = "Name"
     }
 
     public struct Bin: Identifiable, Sendable {
@@ -15,10 +47,23 @@ public struct TrashReport: Sendable {
         public fileprivate(set) var skipped = 0
         public fileprivate(set) var unavailable = false
         public var bytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
+
+        public func shown(search: String, order: Order) -> [Item] {
+            let matches = items.filter { search.isEmpty || $0.id.lastPathComponent.localizedCaseInsensitiveContains(search) }
+            guard order != .size else { return matches }
+            return matches.sorted { a, b in
+                if order == .date && a.modified != b.modified { return a.modified > b.modified }
+                if order == .type && a.type != b.type { return a.type.localizedStandardCompare(b.type) == .orderedAscending }
+                return a.id.lastPathComponent.localizedStandardCompare(b.id.lastPathComponent) == .orderedAscending
+            }
+        }
     }
 
     public let bins: [Bin]
     public let incompleteVolumes: Bool
+    public var deletableBytes: Int64 {
+        bins.reduce(0) { total, bin in total + bin.items.lazy.filter(\.canDelete).reduce(0) { $0 + $1.bytes } }
+    }
 }
 
 public struct TrashInventory: Sendable {
@@ -35,10 +80,15 @@ public struct TrashInventory: Sendable {
         self.mounts = mounts
     }
 
-    public func scan(ignoring ignored: IgnoreList = .init()) throws -> TrashReport {
+    public func scan(ignoring ignored: IgnoreList = .init(), history: ActivityHistory? = nil) throws -> TrashReport {
         try Task.checkCancellation()
         let drives = mounts ?? Self.externalVolumes()
-        var bins = [try inspect(home, name: "Home", path: ".Trash", ignoring: ignored)]
+        let records = history?.records ?? []
+        let restored = Set(records.compactMap(\.restoredID))
+        let receipts = records.compactMap(\.recovery).filter { !restored.contains($0.id) }
+        var bins = [try inspect(home, name: "Home", path: ".Trash", ignoring: ignored,
+                                byInode: Dictionary(grouping: receipts, by: \.ticket.file.inode),
+                                byPath: Dictionary(grouping: receipts, by: \.trashed))]
         for drive in drives ?? [] {
             let bin = try inspect(drive, name: drive.lastPathComponent, path: ".Trashes/\(getuid())", ignoring: ignored)
             bins.append(bin)
@@ -65,7 +115,8 @@ public struct TrashInventory: Sendable {
         }
     }
 
-    private func inspect(_ base: URL, name: String, path: String, ignoring ignored: IgnoreList) throws -> TrashReport.Bin {
+    private func inspect(_ base: URL, name: String, path: String, ignoring ignored: IgnoreList,
+                         byInode: [ino_t: [TrashRecovery]] = [:], byPath: [URL: [TrashRecovery]] = [:]) throws -> TrashReport.Bin {
         let root = base.appending(path: path, directoryHint: .isDirectory)
         var bin = TrashReport.Bin(id: root, name: name)
         guard !ignored.contains(root) else { bin.skipped = 1; return bin }
@@ -86,7 +137,11 @@ public struct TrashInventory: Sendable {
         }
         for (url, item) in entries {
             try Task.checkCancellation()
-            if ignored.overlaps(url) { bin.skipped += 1; continue }
+            // A rename or edit can invalidate Put Back without losing the original path's protection.
+            let renamed = byInode[item.st_ino]?.filter { $0.trashed != url && TrashRecovery.sameObject($0.ticket.file, item) } ?? []
+            let prior = (byPath[url] ?? []) + renamed
+            if ignored.overlaps(url) || prior.contains(where: { $0.isIgnored(by: ignored) }) { bin.skipped += 1; continue }
+            let receipt = prior.first { $0.trashed == url && $0.ticket.file == Stamp(item) && $0.ticket.size == item.st_size }
             var stack = [(url, item)]
             var bytes: Int64 = 0
             while let (next, meta) = stack.popLast() {
@@ -99,7 +154,14 @@ public struct TrashInventory: Sendable {
                     bytes += meta.st_blocks * 512
                 }
             }
-            bin.items.append(.init(id: url, folder: item.st_mode & S_IFMT == S_IFDIR, bytes: bytes))
+            let modified = Date(timeIntervalSince1970: Double(item.st_mtimespec.tv_sec) + Double(item.st_mtimespec.tv_nsec) / 1e9)
+            let safe = info.st_mode & 0o022 == 0 && item.st_mode & 0o111 == 0 &&
+                !url.lastPathComponent.hasPrefix(".") && url.path.rangeOfCharacter(from: .controlCharacters) == nil &&
+                !FileManager.default.isUbiquitousItem(at: url)
+            bin.items.append(.init(id: url, folder: item.st_mode & S_IFMT == S_IFDIR, bytes: bytes,
+                                   modified: modified, receipt: receipt, canRestore: receipt?.canRestore == true,
+                                   previousLocations: prior, bin: Stamp(info),
+                                   file: safe ? FileItem(url, info: item) : nil))
         }
         bin.items.sort { $0.bytes > $1.bytes }
         return bin

@@ -34,6 +34,17 @@ extension CareCheck {
                         skipped: report.skipped, "Older attachment copies. Check your edits before removal.")
     }
 
+    static func trash(_ report: TrashReport?, enabled: Bool) -> Self {
+        guard enabled else { return Self(.trash, .off, "Optional for manual scans. Trash stays untouched.") }
+        guard let report else { return Self(.trash, .unavailable, "Check access to Trash and scan again.") }
+        let limited = report.incompleteVolumes || report.bins.contains(where: \.unavailable)
+        return findings(.trash, count: report.bins.reduce(0) { $0 + $1.items.count },
+                        bytes: CleanupOutcome.total(report.bins.map(\.bytes)),
+                        skipped: report.bins.reduce(0) { $0 + $1.skipped },
+                        warning: limited ? "Some bins were unavailable." : nil,
+                        "Space still in Trash. Review separately to restore or permanently delete eligible files.")
+    }
+
     static func integrity(_ report: IntegrityReport?, enabled: Bool) -> Self {
         guard enabled else { return Self(.integrity, .off, "Offline signature checks are turned off.") }
         guard let report else { return Self(.integrity, .unavailable, "Couldn’t check signatures. Try again after updates.") }

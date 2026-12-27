@@ -23,9 +23,20 @@ final class Workspace {
     var reviewTool: CareTool?
     var smart: SmartReport? { care?.smart }
     var care: CareReport? {
-        didSet { picks[.overview] = nil }
+        didSet { clearTaskSelection() }
     }
-    var updates: UpdateCheck?
+    let trashInventory = TrashInventory()
+    private(set) var trashRevision = 0
+    var includeStore = false
+    var includePublishers = false
+    var systemUpdates: SystemUpdateReport?
+    var updates: UpdateCheck? {
+        didSet { if oldValue?.date != updates?.date { selectedUpgrades.removeAll() } }
+    }
+    var selectedUpgrades = Set<String>()
+    var selectedHelpers = Set<URL>()
+    var refreshDefinitions = false
+    var lastRun: CareOutcome?
     var visibleUpdates: UpdateCheck? { updates?.excluding(maintenance.ignoredUpdates) }
 
     func checks(for report: CareReport) -> [CareCheck] {
@@ -43,6 +54,7 @@ final class Workspace {
     var privacySearch = ""
     var includeBrew = false {
         didSet {
+            if !includeBrew { selectedUpgrades.removeAll() }
             if !includeBrew, updates?.rows.contains(where: { $0.upgrade != nil }) == true { updates = nil }
         }
     }
@@ -116,6 +128,8 @@ final class Workspace {
             do {
                 self.history = try await history.cleared()
                 lastOutcome = nil
+                lastRun = nil
+                trashRevision += 1
             }
             catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen DiskCove if the history changed." }
             moving = false
@@ -138,6 +152,8 @@ final class Workspace {
     private(set) var moveTotal: Int?
     private(set) var operationStop: OSAllocatedUnfairLock<Bool>?
     private(set) var updatingApps = false
+    private(set) var runningTasks = false
+    private(set) var permanentlyDeleting = false
     var error: String?
     var phase = ""
     var count = 0
@@ -241,12 +257,17 @@ final class Workspace {
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
     func careOperation(background: Bool) -> CareOperation {
-        let options = maintenance.options(background: background)
+        var settings = maintenance.options(background: background)
+        settings.includeStore = !background && settings.includeUpdates && includeStore
+        settings.includePublishers = !background && settings.includeUpdates && includePublishers
+        settings.ignoredUpdates = maintenance.ignoredUpdates
+        settings.includeTrash = !background && maintenance.trash
+        let options = settings
         let source = options.includeUpdates && includeBrew ? brew : nil
-        return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware] scanner, progress in
+        return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware, trashInventory, history] scanner, progress in
             try await scanner.careScan(options: options, applications: applications, browsers: browsers,
                 mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
-                malware: malware, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
+                malware: malware, trash: trashInventory, history: history, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
     }
 
@@ -256,7 +277,7 @@ final class Workspace {
             error = "A signature update is in progress. Wait for it to finish before including ClamAV in Smart Scan."
             return
         }
-        if !replacingSelection && picks[.overview]?.isEmpty == false {
+        if !replacingSelection && selectedTaskCount > 0 {
             confirmingRescan = true
             return
         }
@@ -382,8 +403,9 @@ final class Workspace {
 
     func checkUpdates() {
         let source = includeBrew ? brew : nil
-        runScan(.updates) { [applications, catalog] _, progress in
-            try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, progress: progress)
+        runScan(.updates) { [applications, catalog, includeStore, includePublishers, excluded = maintenance.ignoredUpdates] _, progress in
+            try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, includeStore: includeStore,
+                                       includePublishers: includePublishers, excluding: excluded, progress: progress)
         } receive: {
             self.updates = $0
             self.maintenance.checkedVersions($0)
@@ -475,7 +497,21 @@ final class Workspace {
         }
         let total: Int?
         switch request.action {
-        case .smart(let plan): total = plan.count
+        case .smart(let plan):
+            guard care != nil, plan.updates?.items.allSatisfy(eligibleUpgrades.contains) != false,
+                  plan.helpers.allSatisfy(eligibleHelpers.contains),
+                  Set(plan.updates?.items.map(\.id) ?? []) == selectedUpgrades,
+                  Set(plan.helpers.map(\.id)) == selectedHelpers,
+                  plan.cleanup?.sections.allSatisfy({ group in
+                      group.items.allSatisfy { picks[.overview]?[$0.url] == $0.bytes }
+                  }) != false,
+                  plan.refresh == refreshDefinitions, !plan.refresh || canRefreshSignatures,
+                  plan.count == selectedTaskCount else {
+                error = "The available tasks changed. Review your selection again."
+                return
+            }
+            total = plan.count
+            runningTasks = true
         case .upgrade(let queue):
             let eligible = visibleUpdates?.rows.compactMap(\.upgrade) ?? []
             guard includeBrew, queue.items.allSatisfy(eligible.contains) else {
@@ -490,7 +526,7 @@ final class Workspace {
         beginOperation(request.progress, total: total)
         Task {
             let results = await Task.detached(priority: .userInitiated) {
-                [self, stop = operationStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored] () -> [ActivityRecord] in
+                [self, stop = operationStop, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] () -> [ActivityRecord] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
                     Task { @MainActor in
                         guard operationStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
@@ -500,7 +536,8 @@ final class Workspace {
                 }
                 switch request.action {
                 case .smart(let plan):
-                    return plan.clean(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
+                    return plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
+                                      startup: startup, malware: malware, brew: brew,
                                       isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
                                       shouldStop: { stop?.withLock { $0 } ?? true }, progress: progress)
                 case .advanced(let items):
@@ -543,11 +580,41 @@ final class Workspace {
             }.value
             operationStop = nil
             updatingApps = false
+            if let refresh = results.first(where: { $0.kind == .definitions }) {
+                maintenance.protection.didRefresh(workspace: self, issue: refresh.failure)
+            }
             if case .manageApps(let plan) = request.action, let removal = plan.apps.first?.removed,
                !results.isEmpty, results.allSatisfy({ !$0.failed }) {
                 removals.dismiss(removal)
             }
-            await finish(results, skipped: total.map { $0 - results.count } ?? 0)
+            var outstanding = [String]()
+            if case .smart(let plan) = request.action, let care { outstanding = followUp(for: care, plan: plan) }
+            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding)
+        }
+    }
+
+    func deletePermanently(_ selection: TrashDeletion) {
+        guard !locked, rulesAreCurrent() else { return }
+        guard !selection.conflicts(with: ignored) else {
+            error = "A selected item is protected. Rescan Trash before continuing."
+            return
+        }
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        operationStop = stop
+        permanentlyDeleting = true
+        beginOperation("Rechecking selected Trash files", total: selection.count)
+        Task {
+            let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
+                selection.execute(ignoring: ignored, shouldStop: { stop.withLock { $0 } }) { number, message in
+                    Task { @MainActor in
+                        guard permanentlyDeleting, !stop.withLock({ $0 }), number >= count else { return }
+                        phase = message
+                        count = number
+                    }
+                }
+            }.value
+            operationStop = nil
+            await finish(results, skipped: selection.count - results.count)
         }
     }
 
@@ -558,13 +625,21 @@ final class Workspace {
         phase = "Stopping after the current item"
     }
 
-    private func finish(_ results: [ActivityRecord], skipped: Int = 0) async {
+    private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = []) async {
         phase = "Saving activity"
         moveTotal = nil
         count = -1
         await loadHistory()
         history = await history?.adding(results)
-        lastOutcome = CleanupOutcome(results, skipped: skipped, before: diskBefore?.reading, after: Disk()?.reading)
+        let before = diskBefore?.reading
+        let after = Disk()?.reading
+        lastRun = runningTasks ? CareOutcome(results, planned: results.count + skipped, before: before,
+                                            after: after, outstanding: outstanding) : nil
+        lastOutcome = runningTasks ? nil : CleanupOutcome(results, skipped: skipped, before: before, after: after,
+                                                         emptyKind: permanentlyDeleting ? .permanent : .trash)
+        runningTasks = false
+        permanentlyDeleting = false
+        trashRevision += 1
         diskBefore = nil
         care = nil
         maintenance.invalidate()
@@ -578,7 +653,7 @@ final class Workspace {
         moving = false
         startedAt = nil
         page = .activity
-        guard lastOutcome == nil else { return }
+        guard lastOutcome == nil, lastRun == nil else { return }
         let failures = results.filter { $0.failure != nil }
         if let first = failures.first?.failure {
             error = results.count == 1 ? first : "\(failures.count) of \(results.count) items couldn’t be processed. See Activity for details."

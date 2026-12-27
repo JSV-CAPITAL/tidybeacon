@@ -6,7 +6,7 @@ struct ToolRequest: Identifiable, Sendable {
     let action: Action
 
     enum Action: Sendable {
-        case smart(SmartCleanup.Plan)
+        case smart(CarePlan)
         case uninstall(InstalledApp, Set<URL>)
         case leftovers([ToolItem])
         case browser([ToolItem])
@@ -39,7 +39,7 @@ struct ToolRequest: Identifiable, Sendable {
 
     var progress: String {
         switch action {
-        case .smart: "Moving selected items to Trash"
+        case .smart: "Preparing selected tasks"
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
         case .leftovers: "Rechecking apps and moving selected leftovers to Trash"
         case .browser: "Rechecking browsers and moving selected caches to Trash"

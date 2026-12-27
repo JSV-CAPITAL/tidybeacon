@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import XCTest
 @testable import CoveCore
 
@@ -26,6 +27,25 @@ final class TrashRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: item.original), contents)
         XCTAssertFalse(fm.fileExists(atPath: item.trashed.path))
         XCTAssertThrowsError(try item.restore())
+    }
+
+    func testPostMoveVerificationRejectsSwappedDestinationWithoutTouchingReplacement() throws {
+        let receipt = try self.receipt()
+        let directory = receipt.original.deletingLastPathComponent()
+        let parent = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(parent, 0)
+        defer { close(parent) }
+        let before = try XCTUnwrap(metadata(receipt.trashed))
+        let handle = try FileHandle(forReadingFrom: receipt.trashed)
+        defer { try? handle.close() }
+        try receipt.restore()
+        XCTAssertTrue(receipt.restoredFileMatches(handle.fileDescriptor, destination: parent, before: before))
+        let originalCopy = directory.appending(path: "Moved.txt")
+        try fm.moveItem(at: receipt.original, to: originalCopy)
+        try contents.write(to: receipt.original)
+        XCTAssertFalse(receipt.restoredFileMatches(handle.fileDescriptor, destination: parent, before: before))
+        XCTAssertEqual(try Data(contentsOf: originalCopy), contents)
+        XCTAssertEqual(try Data(contentsOf: receipt.original), contents)
     }
 
     func testOccupiedDestinationAndChangedTrashFileArePreserved() throws {

@@ -63,7 +63,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         return Self(original: source, trashed: target, ticket: ticket)
     }
 
-    private static func sameObject(_ stamp: Stamp, _ current: stat) -> Bool {
+    static func sameObject(_ stamp: Stamp, _ current: stat) -> Bool {
         let now = Stamp(current)
         return stamp.device == now.device && stamp.inode == now.inode
             && stamp.birth == now.birth && stamp.birthNanos == now.birthNanos
@@ -86,6 +86,10 @@ public struct TrashRecovery: Identifiable, Sendable {
                 guard !file.isIgnored(by: ignored) else { throw RecoveryError.ignored }
                 try file.restore()
                 failure = nil
+            } catch RecoveryError.unverified {
+                let message = RecoveryError.unverified.localizedDescription
+                return ActivityRecord(.restore, title: file.original.lastPathComponent,
+                                      detail: file.original.path + "\n" + message, failure: message)
             } catch { failure = error.localizedDescription }
             return ActivityRecord(.restore, title: file.original.lastPathComponent, failure: failure, receipt: file)
         }
@@ -117,17 +121,39 @@ public struct TrashRecovery: Identifiable, Sendable {
             else { throw RecoveryError.occupied }
             return
         }
+        let held = openat(from, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard held >= 0 else { throw RecoveryError.changed }
+        defer { close(held) }
+        guard fstat(held, &item) == 0, FileItem.eligible(item),
+              Stamp(item) == ticket.file, item.st_size == ticket.size else { throw RecoveryError.changed }
         // Both directories are pinned and the kernel refuses to overwrite any destination.
         guard renameatx_np(from, name, to, original.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? RecoveryError.occupied : RecoveryError.changed
         }
+        // Rename changes ctime. Compare the destination to the pinned file's new stamp.
+        // If the outcome is ambiguous, never rename another item back over the source.
+        guard restoredFileMatches(held, destination: to, before: item) else { throw RecoveryError.unverified }
+    }
+
+    func restoredFileMatches(_ held: Int32, destination: Int32, before: stat) -> Bool {
+        var after = stat(), installed = stat()
+        guard let parent = directoryInfo(original.deletingLastPathComponent()), Self.sameObject(ticket.parent, parent),
+              fstat(held, &after) == 0, Self.sameObject(ticket.file, after), FileItem.eligible(after),
+              after.st_size == ticket.size, after.st_mode == before.st_mode,
+              after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
+              after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
+              fstatat(destination, original.lastPathComponent, &installed, AT_SYMLINK_NOFOLLOW) == 0,
+              FileItem.eligible(installed), installed.st_size == ticket.size, Stamp(installed) == Stamp(after)
+        else { return false }
+        return true
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed, ignored
+        case occupied, changed, ignored, unverified
 
         var errorDescription: String? {
             switch self {
+            case .unverified: "Put Back couldn’t be verified. Check the original location and Trash in Finder before retrying."
             case .ignored: "The file or its location is on the Ignore List."
             case .occupied: "Another item already uses that name. Nothing was replaced. Review both copies in Finder."
             case .changed: "The file or its original folder changed or is unavailable. Check Trash in Finder."

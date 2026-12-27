@@ -27,6 +27,10 @@ struct SmartSummary: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private enum Tab: String, CaseIterable {
+        case cleanup = "Cleanup", updates = "Updates", maintenance = "Maintenance", reports = "File reports"
+    }
+    @State private var tab = Tab.cleanup
     @State private var showSkipped = false
     @State private var expanded = Set<SmartCleanup.Category>()
     @State private var preview: URL?
@@ -35,89 +39,96 @@ struct SmartSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             summary
+            Picker("Review", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if !cleanup.sections.isEmpty {
-                        HStack {
-                            Text("Smart Cleanup").font(.title2.bold())
-                            Spacer()
-                            if cleanup.sections.contains(where: { $0.id.recommended }) {
-                                Button("Select Recommended") {
-                                    var next = picked
-                                    for section in cleanup.sections where section.id.recommended {
-                                        for item in section.items { next[item.url] = item.bytes }
-                                    }
-                                    workspace.picks[.overview] = next
-                                }.disabled(workspace.locked)
+                    switch tab {
+                    case .updates: CareUpdates(workspace: workspace)
+                    case .maintenance: CareMaintenance(workspace: workspace)
+                    case .cleanup:
+                        if cleanup.sections.isEmpty {
+                            Text("No eligible cleanup items. Review updates or maintenance tasks above.").foregroundStyle(.secondary)
+                        } else {
+                            HStack {
+                                Text("Smart Cleanup").font(.title2.bold())
+                                Spacer()
+                                if cleanup.sections.contains(where: { $0.id.recommended }) {
+                                    Button("Select Recommended") {
+                                        var next = picked
+                                        for section in cleanup.sections where section.id.recommended {
+                                            for item in section.items { next[item.url] = item.bytes }
+                                        }
+                                        workspace.picks[.overview] = next
+                                    }.disabled(workspace.locked)
+                                }
+                            }
+                            ForEach(cleanup.sections) { section in
+                                suggestion(section)
                             }
                         }
-                        ForEach(cleanup.sections) { section in
-                            suggestion(section)
+                    case .reports:
+                        Text("Individual file reports").font(.title2.bold()).padding(.top, 6)
+                        Text("These reports have separate selections. Use Cleanup to include files in this run.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        row(.cleanup, "Quick Cleanup", "Caches, logs and installers",
+                            report.cleanup.groups.reduce(0) { $0 + $1.bytes }, report.cleanup.skipped) {
+                            workspace.review(report.cleanup)
                         }
-                    }
-                    Text("Individual file reports").font(.title2.bold()).padding(.top, 6)
-                    Text("These separate reviews keep their own selections. Smart Cleanup only uses the items checked above.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    row(.cleanup, "Quick Cleanup", "Caches, logs and installers",
-                        report.cleanup.groups.reduce(0) { $0 + $1.bytes }, report.cleanup.skipped) {
-                        workspace.review(report.cleanup)
-                    }
-                    FolderCoverage(report: report)
-                    if let files = report.downloads {
-                        row(.downloads, "All downloads",
-                            "\(files.files.count.formatted()) \(files.files.count == 1 ? "file" : "files") · Review by type or app",
-                            files.files.reduce(0) { $0 + $1.allocated },
-                            files.skipped) {
-                            if let review = report.allDownloads { workspace.review(review) }
+                        FolderCoverage(report: report)
+                        if let files = report.downloads {
+                            row(.downloads, "All downloads",
+                                "\(files.files.count.formatted()) \(files.files.count == 1 ? "file" : "files") · Review by type or app",
+                                files.files.reduce(0) { $0 + $1.allocated },
+                                files.skipped) {
+                                if let review = report.allDownloads { workspace.review(review) }
+                            }
                         }
-                    }
-                    if let files = report.files {
-                        row(.files, "Large or old files",
-                            "\(report.largeOrOld.count.formatted()) \(report.largeOrOld.count == 1 ? "file" : "files") · At least 100 MB or 90 days old",
-                            report.largeOrOld.bytes, files.skipped) {
-                            workspace.review(files)
+                        if let files = report.files {
+                            row(.files, "Large or old files",
+                                "\(report.largeOrOld.count.formatted()) \(report.largeOrOld.count == 1 ? "file" : "files") · At least 100 MB or 90 days old",
+                                report.largeOrOld.bytes, files.skipped) {
+                                workspace.review(files)
+                            }
                         }
-                    }
-                    if let copies = report.duplicates {
-                        row(.duplicates, "Exact duplicates",
-                            "\(copies.groups.count.formatted()) \(copies.groups.count == 1 ? "group" : "groups") · one copy kept per group",
-                            copies.groups.reduce(0) { $0 + CopySelection.oldest.savings(in: $1) }, copies.skipped) {
-                            workspace.review(copies)
+                        if let copies = report.duplicates {
+                            row(.duplicates, "Exact duplicates",
+                                "\(copies.groups.count.formatted()) \(copies.groups.count == 1 ? "group" : "groups") · one copy kept per group",
+                                copies.groups.reduce(0) { $0 + CopySelection.oldest.savings(in: $1) }, copies.skipped) {
+                                workspace.review(copies)
+                            }
                         }
-                    }
-                    if let images = report.similar {
-                        row(.similar, "Similar images",
-                            "\(images.groups.count.formatted()) groups · Compare before choosing what to keep",
-                            images.groups.reduce(0) { $0 + $1.bytes }, images.skipped) {
-                            workspace.review(images)
+                        if let images = report.similar {
+                            row(.similar, "Similar images",
+                                "\(images.groups.count.formatted()) groups · Compare before choosing what to keep",
+                                images.groups.reduce(0) { $0 + $1.bytes }, images.skipped) {
+                                workspace.review(images)
+                            }
                         }
-                    }
-                    row(.developer, "Xcode build data", "Generated folders with no changes for seven days",
-                        report.xcode.reduce(0) { $0 + ($1.bytes ?? 0) }, report.xcodeSkipped) {
-                        workspace.page = .developer
+                        row(.developer, "Xcode build data", "Generated folders with no changes for seven days",
+                            report.xcode.reduce(0) { $0 + ($1.bytes ?? 0) }, report.xcodeSkipped) {
+                            workspace.page = .developer
+                        }
                     }
                 }.padding(1)
-            }
-            if !cleanup.sections.isEmpty {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(picked.count.formatted()) selected · \(bytes(picked.values.reduce(0, +))) on disk")
-                            .font(.headline).monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picked.count)
-                        Text("Review before moving to Trash. Space stays occupied until Trash is emptied.")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Button("Clear") { workspace.picks[.overview] = nil }.disabled(picked.isEmpty)
-                    Button("Review Selection…") {
-                        guard let plan = cleanup.plan(selecting: Set(picked.keys)) else {
-                            workspace.error = "This selection is out of date. Please rescan."
-                            return
-                        }
-                        workspace.toolRequest = ToolRequest(action: .smart(plan))
-                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(picked.isEmpty || workspace.locked)
+            }.id(tab)
+            let count = workspace.selectedTaskCount
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(count.formatted()) selected · \(bytes(picked.values.reduce(0, +))) to Trash")
+                        .font(.headline).monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picked.count)
+                    let updates = workspace.selectedUpgrades.count
+                    let maintenance = workspace.selectedHelpers.count + (workspace.refreshDefinitions ? 1 : 0)
+                    Text("\(updates) \(updates == 1 ? "app update" : "app updates") · \(maintenance) \(maintenance == 1 ? "maintenance task" : "maintenance tasks")")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer()
+                Button("Clear") { workspace.clearTaskSelection() }.disabled(count == 0 || workspace.locked)
+                Button("Run Selected…") { workspace.reviewTasks() }
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(count == 0 || workspace.locked)
             }
         }
         .quickLookPreview($preview)

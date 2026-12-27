@@ -55,21 +55,25 @@ final class Protection {
         Task {
             let result = await job.result
             refreshing = false
-            inspect(workspace.malware)
             switch result {
             case .success:
-                refresh.finished(success: true)
-                history.record(.refresh)
-                workspace.maintenance.resetMalwareCheck()
+                didRefresh(workspace: workspace, issue: nil)
                 if metrics == nil { workspace.protectionNotice = "Signature update completed." }
             case .failure(let error):
-                refresh.finished(success: false)
-                history.record(.refresh, failed: true)
-                updateIssue = error.localizedDescription
+                didRefresh(workspace: workspace, issue: error.localizedDescription)
                 metrics?.health.notify("signatures", title: "ClamAV update failed",
                     body: "Open Malware Scan to check your definitions.", since: .now)
             }
         }
+    }
+
+    func didRefresh(workspace: Workspace, issue: String?) {
+        workspace.protectionNotice = nil
+        inspect(workspace.malware)
+        updateIssue = issue
+        refresh.finished(success: issue == nil)
+        history.record(.refresh, failed: issue != nil)
+        if issue == nil { workspace.maintenance.resetMalwareCheck() }
     }
 }
 

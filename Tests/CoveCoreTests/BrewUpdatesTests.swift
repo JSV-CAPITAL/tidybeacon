@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import CoveCore
 
@@ -110,6 +111,74 @@ final class BrewUpdatesTests: XCTestCase {
         XCTAssertEqual(conflict.rows.first?.catalog?.latest, "1.5")
         XCTAssertNil(conflict.rows.first?.releaseNotes)
         XCTAssertFalse(conflict.catalogFailed)
+    }
+
+    @MainActor func testPublisherMetadataCanVetoButNeverAuthorizeABrewUpgrade() async throws {
+        let sample = Sample(root: try fixture(), name: "Rectangle")
+        try sample.install("1.0", bundleID: "com.knollsoft.Rectangle")
+        let executable = sample.app.appending(path: "Contents/MacOS/Example")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let apps = Applications(home: sample.root.appending(path: "Home"), applications: sample.applications)
+        for (version, minOS, pinned, eligible) in [("2.0", "12", false, true), ("2.1", "12", false, false),
+                                                ("2.0", "999", false, false), ("2.0", "12", true, false)] {
+            var catalog = AppCatalog { throw URLError(.notConnectedToInternet) }
+            catalog.fetchRelease = { _ in
+                Data("""
+                <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+                <sparkle:minimumSystemVersion>\(minOS)</sparkle:minimumSystemVersion>
+                <enclosure sparkle:version="\(version)"/></item></channel></rss>
+                """.utf8)
+            }
+            let report = try await UpdateCheck.run(apps: apps, catalog: catalog, brew: sample.backend(pinned: pinned),
+                                                   includePublishers: true) { _, _ in }
+            let row = try XCTUnwrap(report.rows.first)
+            XCTAssertEqual(row.release?.version, version)
+            XCTAssertEqual(row.incompatible, minOS == "999")
+            XCTAssertEqual(row.upgrade != nil, eligible)
+        }
+    }
+
+    func testSmartRunRechecksExpiredSelectionsAndCanStopBeforeUpgrade() throws {
+        let home = try fixture()
+        let sample = Sample(root: home)
+        try sample.install("1.0")
+        let brew = sample.backend(onUpgrade: { try sample.install("2.0") })
+        let upgrade = try XCTUnwrap(brew.scan().updates.first)
+        let agents = home.appending(path: "Library/LaunchAgents")
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        let url = agents.appending(path: "org.example.Helper.plist")
+        let plist = ["Label": "org.example.Helper", "Program": "/usr/bin/true"]
+        try PropertyListEncoder().encode(plist).write(to: url)
+        let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { command in
+            XCTAssertEqual(command.first, "print-disabled")
+            return "disabled services = {\n}"
+        }
+        let item = try XCTUnwrap(startup.scan().items.first)
+        let plan = try XCTUnwrap(CarePlan(cleanup: nil, helpers: [item], refresh: false, upgrades: [upgrade]))
+        XCTAssertNil(CarePlan(cleanup: nil, helpers: [item, item], refresh: false, upgrades: []))
+        XCTAssertNil(CarePlan(cleanup: nil, helpers: [], refresh: false, upgrades: []))
+        XCTAssertNil(CarePlan(cleanup: nil, helpers: [], refresh: false, upgrades: [upgrade, upgrade]))
+        XCTAssertEqual(plan.count, 2)
+        XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [url.path])))
+        try Data("changed".utf8).write(to: url)
+        func run(stop: Bool) -> [ActivityRecord] {
+            let stopping = OSAllocatedUnfairLock(initialState: false)
+            return plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
+                                mail: MailDownloads(home: home), startup: startup, malware: MalwareScanner(home: home),
+                                brew: brew, isRunning: { _ in false }, xcodeIsBusy: { false },
+                                shouldStop: { stopping.withLock { $0 } }) { _, _ in
+                if stop { stopping.withLock { $0 = true } }
+            }
+        }
+        let stopped = run(stop: true)
+        XCTAssertEqual(stopped.map(\.kind), [.startupOff])
+        XCTAssertTrue(stopped.first?.failed == true)
+        XCTAssertEqual(try brew.scan().updates.first, upgrade)
+        let continued = run(stop: false)
+        XCTAssertEqual(continued.map(\.kind), [.startupOff, .upgrade])
+        XCTAssertEqual(continued.map(\.failed), [true, false])
     }
 
     func testOnlyReviewedOfficialCaskIsUpgradedAndVerified() throws {

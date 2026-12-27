@@ -7,6 +7,10 @@ public struct CareOptions: Sendable, Equatable {
     public var includeMalware: Bool
     public var fileFolders: [URL]?
     public var includeSimilar: Bool
+    public var includeTrash = false
+    public var includeStore = false
+    public var includePublishers = false
+    public var ignoredUpdates: Set<String> = []
 
     public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true,
                 includeMalware: Bool = false, fileFolders: [URL]? = nil, includeSimilar: Bool = false) {
@@ -33,6 +37,7 @@ public enum CareTool: String, CaseIterable, Sendable {
     case cleanup = "Quick Cleanup"
     case browser = "Browser caches"
     case mail = "Mail downloads"
+    case trash = "Trash Review"
     case integrity = "App signatures"
     case malware = "Malware Scan"
     case startup = "Startup checks"
@@ -48,7 +53,7 @@ public enum CareTool: String, CaseIterable, Sendable {
 
     public var category: CareCategory {
         switch self {
-        case .cleanup, .browser, .mail: .cleanup
+        case .cleanup, .browser, .mail, .trash: .cleanup
         case .integrity, .malware, .startup: .protection
         case .running, .agents: .performance
         case .updates, .unused, .leftovers: .applications
@@ -129,6 +134,7 @@ public extension Scanner {
                   integrity: AppIntegrity = AppIntegrity(), startup: StartupItems = StartupItems(),
                   leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(), brew: BrewUpdates? = nil,
                   malware: MalwareScanner? = nil,
+                  trash: TrashInventory? = nil, history: ActivityHistory? = nil,
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
@@ -146,6 +152,11 @@ public extension Scanner {
         if options.includeMail {
             try begin(.mail)
             mailReport = try? mail.scan(ignoring: ignored, isRunning: isRunning)
+        }
+        var trashReport: TrashReport?
+        if options.includeTrash {
+            try begin(.trash)
+            trashReport = try? (trash ?? TrashInventory(home: home, mounts: [])).scan(ignoring: ignored, history: history)
         }
         var signatures: IntegrityReport?
         if options.includeIntegrity {
@@ -174,7 +185,9 @@ public extension Scanner {
         var updates: UpdateCheck?
         if options.includeUpdates {
             try begin(.updates)
-            updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew) { _, count in
+            updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew,
+                includeStore: options.includeStore, includePublishers: options.includePublishers,
+                excluding: options.ignoredUpdates) { _, count in
                 progress(CareTool.updates.rawValue, count)
             }
         }
@@ -187,6 +200,7 @@ public extension Scanner {
         try Task.checkCancellation()
         let checks: [CareCheck] = [
             .cleanup(smart.cleanup), .browser(browserReport), .mail(mailReport, enabled: options.includeMail),
+            .trash(trashReport, enabled: options.includeTrash),
             .integrity(signatures, enabled: options.includeIntegrity), malwareCheck, .startup(helpers, flagged: flags.count),
             .running(samples.apps, skipped: samples.skipped, incomplete: samples.incomplete), .agents(helpers),
             .updates(updates, enabled: options.includeUpdates), .unused(triage, count: unused.count),

@@ -13,7 +13,7 @@ public struct SmartCleanup: Sendable {
         case xcode = "Xcode build data"
         case mail = "Mail downloads"
 
-        public var recommended: Bool { self == .caches || self == .logs || self == .copies }
+        public var recommended: Bool { self == .caches || self == .logs }
     }
 
     public struct Entry: Identifiable, Sendable {
@@ -110,7 +110,7 @@ public struct SmartCleanup: Sendable {
         for section in sections {
             let items = section.items.filter { selection.contains($0.url) }
             guard !items.isEmpty else { continue }
-            if section.id.recommended || section.id == .personalCopies { files.formUnion(items.map(\.url)) }
+            if [.caches, .logs, .copies, .personalCopies].contains(section.id) { files.formUnion(items.map(\.url)) }
             if section.id == .largeFiles {
                 guard let report = smart.files, let plan = TrashPlan(report: report, selection: Set(items.map(\.url)))
                 else { return nil }

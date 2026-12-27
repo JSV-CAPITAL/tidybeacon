@@ -1,0 +1,180 @@
+import SwiftUI
+import CoveCore
+
+struct ManualUpdateSources: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Optional sources · This session only").font(.headline)
+            Text("Applies to manual checks here and in Smart Scan when online updates are enabled.")
+            Toggle("Check Mac App Store listings", isOn: $workspace.includeStore)
+            Text("Sends bundle identifiers of App Store purchases to Apple. Results use this Mac’s region and can differ from your account.")
+            Toggle("Check supported publishers and Sparkle feeds", isOn: $workspace.includePublishers)
+            Text("Requests can reveal which apps are installed. Supported apps include \(AppRelease.publisherNames.formatted(.list(type: .and))).")
+            if workspace.brew.available {
+                Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
+                Text("Runs brew, which can request package metadata online. You choose which updates to install.")
+            }
+        }
+        .toggleStyle(.checkbox).disabled(workspace.locked)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct SystemUpdateCheck: View {
+    let workspace: Workspace
+    @State private var showingUpdates = false
+
+    var body: some View {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(Color.ocean)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)").font(.headline)
+                if let report = workspace.systemUpdates {
+                    HStack(spacing: 5) {
+                        if report.items.isEmpty {
+                            Text("No updates listed")
+                        } else {
+                            Button(report.items.count == 1 ? "1 update listed" : "\(report.items.count) updates listed") {
+                                showingUpdates = true
+                            }.buttonStyle(.link).popover(isPresented: $showingUpdates) {
+                                updates(report)
+                            }
+                        }
+                        Text("· \(report.date.formatted(date: .abbreviated, time: .shortened))")
+                    }.font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("Check with Apple on request. Install in Settings.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("Check macOS") {
+                workspace.systemUpdates = nil
+                workspace.runScan(.updates) { _, progress in
+                    progress("Checking Apple software updates", -1)
+                    return try SystemUpdateReport.check()
+                } receive: { workspace.systemUpdates = $0 }
+            }.disabled(workspace.locked).help("Ask Software Update for available updates. DiskCove won’t install anything.")
+            Button("Settings ↗") {
+                let settings = URL(string: "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")!
+                if !NSWorkspace.shared.open(settings) {
+                    workspace.error = "Open System Settings → General → Software Update."
+                }
+            }.help("Open Software Update in System Settings")
+        }.padding(13).panel(12)
+    }
+
+    private func updates(_ report: SystemUpdateReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Apple software updates").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(report.items) { item in
+                        Divider()
+                        Text(verbatim: item.title).fontWeight(.medium)
+                        Text(item.restart ? "Version \(item.version) · Restart required" : "Version \(item.version)")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }.frame(height: min(280, CGFloat(report.items.count) * 75))
+            Text("Review and install in System Settings.").foregroundStyle(.secondary)
+        }.padding(16).frame(width: 355)
+    }
+}
+
+struct UpdateWarnings: View {
+    let warnings: [String]
+    @State private var expanded = false
+
+    var body: some View {
+        Button { expanded.toggle() } label: {
+            Label(warnings.joined(separator: " "), systemImage: "exclamationmark.triangle")
+                .lineLimit(2).multilineTextAlignment(.leading)
+            Image(systemName: "chevron.down")
+        }.buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
+            .popover(isPresented: $expanded) {
+                Text(warnings.joined(separator: "\n\n")).fixedSize(horizontal: false, vertical: true)
+                    .padding(16).frame(width: 350)
+            }
+    }
+}
+
+struct UpdateDetails: View {
+    let row: UpdateRow
+    let applications: Applications
+    @Environment(\.dismiss) private var dismiss
+    @State private var rechecking = false
+    @State private var result: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(row.app.name).font(.title2.bold()).lineLimit(1)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    Text(shortPath(row.id)).foregroundStyle(.secondary).textSelection(.enabled)
+                    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
+                        field("Installed at scan", row.app.version.isEmpty ? "Unknown" : row.app.version)
+                        if let upgrade = row.upgrade { field("Homebrew", upgrade.latest) }
+                        if let release = row.release {
+                            field(release.source, release.version)
+                        } else if row.upgrade == nil, let latest = row.catalog?.latest {
+                            field("Public catalog", latest)
+                        } else if row.upgrade == nil {
+                            field("Latest release", "Not compared")
+                        }
+                        if let minimum = row.release?.minimumSystem {
+                            field("Requires", "macOS \(minimum) or later")
+                        }
+                    }
+                    if row.incompatible {
+                        Label("This release requires a newer macOS version.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Availability can vary by release channel, Mac model and region. Confirm compatibility before updating.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let notes = row.release?.notes, !notes.isEmpty {
+                        Divider()
+                        Text("Release notes").font(.headline)
+                        Text(verbatim: notes).textSelection(.enabled)
+                    }
+                    HStack {
+                        if let url = row.release?.destination ?? row.catalog?.publisherURL {
+                            Link(row.release?.source == "App Store" ? "App Store ↗" : "Publisher ↗", destination: url)
+                        }
+                        if let url = row.releaseNotes, url != row.release?.destination {
+                            Link("Release Notes ↗", destination: url)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            Button("Recheck Installed Version") {
+                rechecking = true
+                Task {
+                    let version = await Task.detached { [applications, app = row.app] in
+                        applications.currentVersion(of: app)
+                    }.value
+                    result = version.map { "Installed now · \($0)" } ?? "Couldn’t verify this app at the original location."
+                    rechecking = false
+                }
+            }.disabled(rechecking)
+            Text(result ?? "Checks the same app locally after you update it. Check Again refreshes the full report.")
+                .font(.callout).foregroundStyle(.secondary)
+        }.padding(22).frame(width: 510, height: 430)
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(.secondary)
+            Text(verbatim: value).monospacedDigit().textSelection(.enabled)
+        }
+    }
+}

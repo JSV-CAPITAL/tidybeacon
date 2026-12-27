@@ -95,6 +95,7 @@ final class Maintenance {
     var compareImages: Bool { didSet { defaults.set(compareImages, forKey: "smartImages") } }
     let home: URL
     var mail: Bool { didSet { defaults.set(mail, forKey: "careMail") } }
+    var trash: Bool { didSet { defaults.set(trash, forKey: "careTrash") } }
     var updates: Bool { didSet { defaults.set(updates, forKey: "careUpdates") } }
     var signatures: Bool { didSet { defaults.set(!signatures, forKey: "skipSignatures") } }
     var nextScan: Date? { schedule.next(after: scanAnchor).map { max($0, retryAfter ?? .distantPast) } }
@@ -103,6 +104,7 @@ final class Maintenance {
     init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.defaults = defaults
         protection = Protection(defaults: defaults)
+        trash = defaults.bool(forKey: "careTrash")
         watchApps = defaults.bool(forKey: "malwareApps")
         appsAnchor = defaults.object(forKey: "appsAnchor") as? Date ?? .now
         self.home = home
@@ -320,7 +322,7 @@ final class Maintenance {
     }
 
     func review(in workspace: Workspace) {
-        guard let pending, !workspace.locked, workspace.picks[.overview]?.isEmpty != false else { return }
+        guard let pending, !workspace.locked, workspace.selectedTaskCount == 0 else { return }
         self.pending = nil
         workspace.accept(pending)
         workspace.showResults(.overview)

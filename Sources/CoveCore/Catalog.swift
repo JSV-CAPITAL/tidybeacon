@@ -58,6 +58,7 @@ public struct CatalogMatch: Identifiable, Sendable {
 
 public struct AppCatalog: Sendable {
     private let fetch: @Sendable () async throws -> Data
+    var fetchRelease: @Sendable (URL) async throws -> Data = Self.downloadRelease
     public init() { fetch = Self.download }
     init(fetch: @escaping @Sendable () async throws -> Data) { self.fetch = fetch }
 
@@ -74,14 +75,32 @@ public struct AppCatalog: Sendable {
         }
     }
 
-    private static func download() async throws -> Data {
+    private static func session(timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout * 2
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    private static func downloadRelease(_ url: URL) async throws -> Data {
+        let session = session(timeout: 10)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == url,
+              response.expectedContentLength <= AppRelease.sizeLimit else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < AppRelease.sizeLimit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return data
+    }
+
+    private static func download() async throws -> Data {
+        let session = session(timeout: 30)
         defer { session.invalidateAndCancel() }
         let url = URL(string: "https://formulae.brew.sh/api/cask.json")!
         let (data, response) = try await session.data(from: url)

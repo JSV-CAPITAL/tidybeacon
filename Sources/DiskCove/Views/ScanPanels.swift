@@ -125,10 +125,14 @@ struct ProgressPanel: View {
                     ProgressView(value: Double(workspace.count), total: Double(total)).frame(maxWidth: 360)
                 }
                 if workspace.operationStop != nil {
-                    Text(workspace.updatingApps ? "An update in progress will finish. DiskCove won’t start another app."
+                    Text(workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
+                         : workspace.runningTasks ? "Stopping lets the current task finish. Completed changes stay in effect."
+                         : workspace.updatingApps ? "An update in progress will finish. DiskCove won’t start another app."
                          : "Stopping leaves completed moves in Trash. Remaining items stay in place.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button(workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }.keyboardShortcut(.cancelAction).controlSize(.large)
+                    Button(workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
+                            workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }
+                        .keyboardShortcut(.cancelAction).controlSize(.large)
                 } else {
                     Text("Keep DiskCove open until this finishes.").foregroundStyle(.secondary)
                 }

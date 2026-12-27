@@ -39,6 +39,8 @@ struct ScanOptions: View {
                 .foregroundStyle(.secondary)
             Divider()
             Text("Manual scans only").font(.headline)
+            Toggle("Measure Trash on this Mac and connected drives", isOn: $maintenance.trash)
+            Text("macOS may request access. Deletion always requires separate review.").foregroundStyle(.secondary)
             Toggle("Include ClamAV Quick Scan", isOn: $maintenance.malware)
             Text("Quick Scan checks Downloads and LaunchAgents independently of File locations. Set up ClamAV in Malware Scan first.").foregroundStyle(.secondary)
             Toggle("Include Mail downloads", isOn: $maintenance.mail)
@@ -47,12 +49,7 @@ struct ScanOptions: View {
             Toggle("Check for app updates online", isOn: $maintenance.updates)
             Text("Matches the public Homebrew catalog locally.")
                 .foregroundStyle(.secondary)
-            if maintenance.updates && workspace.brew.available {
-                Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
-                    .disabled(workspace.locked)
-                Text("Also runs brew during manual update checks this session. Homebrew can request package metadata online.")
-                    .foregroundStyle(.secondary)
-            }
+            if maintenance.updates { ManualUpdateSources(workspace: workspace) }
         }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(2)
     }
 }
@@ -145,7 +142,7 @@ struct AssistantView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if workspace.picks[.overview]?.isEmpty == false {
+                    if workspace.selectedTaskCount > 0 {
                         Button("Finish Current Selection") { workspace.showResults(.overview) }
                     } else {
                         Button("Review Results") { maintenance.review(in: workspace) }

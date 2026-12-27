@@ -5,11 +5,24 @@ public struct UpdateRow: Identifiable, Sendable {
     public let app: InstalledApp
     public let catalog: CatalogMatch?
     public let upgrade: BrewUpdate?
+    public let release: AppRelease?
 
-    public var available: Bool { upgrade != nil || catalog?.status == .newer }
-    public var checked: Bool { available || catalog?.status == .noNewer }
+    public var incompatible: Bool { release?.requiresNewerSystem == true }
+    public var available: Bool {
+        if let release {
+            guard !incompatible, let current = AppVersion(app.version), let latest = AppVersion(release.version)
+            else { return false }
+            return current < latest
+        }
+        return upgrade != nil || catalog?.status == .newer
+    }
+    public var checked: Bool {
+        if release != nil { return AppVersion(app.version) != nil }
+        return available || catalog?.status == .noNewer
+    }
 
     public var releaseNotes: URL? {
+        if let release { return release.notesURL }
         guard let key = upgrade?.token ?? catalog?.token, let path = Self.notes[key] else { return nil }
         return URL(string: "https://" + path)
     }
@@ -45,6 +58,7 @@ public struct UpdateCheck: Sendable {
     }
 
     public static func run(apps: Applications, catalog: AppCatalog, brew: BrewUpdates?,
+                           includeStore: Bool = false, includePublishers: Bool = false, excluding: Set<String> = [],
                            progress: @Sendable (String, Int) -> Void) async throws -> Self {
         progress("Reading installed apps", -1)
         let inventory = try apps.scan()
@@ -61,6 +75,18 @@ public struct UpdateCheck: Sendable {
                 try Task.checkCancellation()
                 catalogFailed = true
                 warnings.append("Couldn’t check the public catalog. Check your connection and try again.")
+            }
+        }
+        var releases = [URL: AppRelease]()
+        if includeStore || includePublishers {
+            progress("Checking optional update sources", -1)
+            let targets = inventory.apps.filter { !excluding.contains($0.bundleID.lowercased()) }
+            let result = try await AppRelease.check(targets, store: includeStore, publishers: includePublishers,
+                                                    fetch: catalog.fetchRelease)
+            releases = result.releases
+            if result.missed > 0 {
+                let count = result.missed == 1 ? "1 optional listing" : "\(result.missed) optional listings"
+                warnings.append("Couldn’t verify \(count). Other comparisons may still be available.")
             }
         }
         var upgrades = [String: [BrewUpdate]]()
@@ -85,13 +111,15 @@ public struct UpdateCheck: Sendable {
                 ? CatalogMatch(app: app, status: .appStore, latest: nil, token: nil)
                 : matches[app.url]
             let candidates = upgrades[app.url.path] ?? []
+            let release = releases[app.url]
             var upgrade: BrewUpdate?
             if candidates.count == 1, let candidate = candidates.first,
                candidate.bundleID == app.bundleID, match?.status != .appStore,
+               release?.allows(candidate, for: app) != false,
                match?.token == nil || match?.token == candidate.token {
                 upgrade = candidate
             }
-            return UpdateRow(app: app, catalog: match, upgrade: upgrade)
+            return UpdateRow(app: app, catalog: match, upgrade: upgrade, release: release)
         }
         return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed)
     }

@@ -99,15 +99,17 @@ struct Overview: View {
         if metrics.health.alertCount > 0 {
             add(.monitor, metrics.health.summary, "Check current readings and review your alert settings.")
         }
-        for page in Page.allCases {
+        if workspace.selectedTaskCount > 0 {
+            add(.overview, "Continue Smart Scan", "\(workspace.selectedTaskCount.formatted()) selected for review")
+        }
+        for page in Page.allCases where page != .overview {
             guard let files = workspace.picks[page], !files.isEmpty else { continue }
-            let name = page == .overview ? "Smart Scan" : page.rawValue
-            add(page, "Continue \(name)", "\(files.count.formatted()) selected for review · Still in place",
+            add(page, "Continue \(page.rawValue)", "\(files.count.formatted()) selected for review · Still in place",
                 amount: files.values.reduce(0, +))
         }
         if let scan = workspace.smart, let cleanup = workspace.care?.cleanup {
             if cleanup.count > 0 {
-                add(.overview, "Review Smart Cleanup", "Review eligible files and folders together · Counted once",
+                add(.overview, "Review Smart Scan tasks", "Review cleanup, app updates and maintenance together",
                     amount: cleanup.bytes)
             } else if scan.isPartial {
                 add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")

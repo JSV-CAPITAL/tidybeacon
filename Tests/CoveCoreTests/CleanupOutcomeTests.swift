@@ -2,6 +2,25 @@ import XCTest
 import CoveCore
 
 final class CleanupOutcomeTests: XCTestCase {
+    func testMixedRunCountsOnlyConfirmedWorkAndSeparatesTrashFromDiskSpace() {
+        let results = [ActivityRecord(.trash, title: "Log", bytes: 90),
+                       ActivityRecord(.trash, title: "Busy", bytes: 40, failure: "Still open"),
+                       ActivityRecord(.upgrade, title: "One"),
+                       ActivityRecord(.upgrade, title: "Two", updateSkip: "Quit first"),
+                       ActivityRecord(.startupOff, title: "Agent"),
+                       ActivityRecord(.definitions, title: "ClamAV", failure: "Offline")]
+        let outcome = CareOutcome(results, planned: 7, before: .init(available: 100, total: 500),
+                                  after: .init(available: 88, total: 500), outstanding: ["Unverified apps"])
+        XCTAssertEqual(outcome.completed, 3)
+        XCTAssertEqual(outcome.failed, 2)
+        XCTAssertEqual(outcome.skipped, 2)
+        XCTAssertEqual(outcome.allocation, 90)
+        XCTAssertEqual(outcome.freeSpaceChange, -12)
+        XCTAssertEqual(outcome.outstanding, ["Unverified apps"])
+        XCTAssertEqual(CleanupOutcome([], skipped: 1, emptyKind: .permanent)?.kind, .permanent)
+        XCTAssertEqual(CleanupOutcome([.init(.permanent, title: "Discard", bytes: 7)])?.amount, 7)
+    }
+
     func testObservedCapacityIsSeparateFromTrashBytesAndMayDecrease() throws {
         let records = [ActivityRecord(.trash, title: "Cache", bytes: 800)]
         let before = StorageTrend.Point(available: 200, total: 1000)

@@ -62,6 +62,7 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(checks[.similar]?.status, .off)
         XCTAssertEqual(checks[.updates]?.status, .off)
         XCTAssertEqual(checks[.mail]?.status, .off)
+        XCTAssertEqual(checks[.trash]?.status, .off)
         XCTAssertEqual(checks[.browser]?.count, 1)
         XCTAssertEqual(checks[.integrity]?.count, 1)
         XCTAssertEqual(care.startupFlags.map(\.label), ["org.example.missing"])
@@ -137,6 +138,22 @@ final class CareScanTests: XCTestCase {
         }
         do { _ = try await job.value; XCTFail("Cancelled scan returned a report") }
         catch is CancellationError {}
+    }
+
+    func testTrashIsMeasuredSeparatelyAndCannotEnterSmartCleanup() async throws {
+        let home = try prepare()
+        let bin = home.appending(path: ".Trash")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: false)
+        let item = bin.appending(path: "discard.txt")
+        try Data(repeating: 45, count: 16_384).write(to: item)
+        var options = CareOptions()
+        options.includeTrash = true
+        let report = try await Self.scan(home, options: options)
+        let check = try XCTUnwrap(report.checks.first { $0.id == .trash })
+        XCTAssertEqual(check.count, 1)
+        XCTAssertEqual(check.bytes, FileItem.capture(item)?.allocated)
+        XCTAssertNil(report.cleanup.plan(selecting: [item]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.path))
     }
 
     func testUnknownAndDisabledLaunchSettingsAreNeverCountedAsEnabled() async throws {

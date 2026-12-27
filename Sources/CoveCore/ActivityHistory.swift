@@ -2,7 +2,7 @@ import Foundation
 
 public struct ActivityRecord: Codable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case trash, restore, cloud, docker, startupOn, startupOff, privacy, upgrade
+        case trash, restore, cloud, docker, startupOn, startupOff, privacy, upgrade, permanent, definitions
     }
 
     public let id: UUID

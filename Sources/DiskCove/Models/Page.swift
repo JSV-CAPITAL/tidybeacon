@@ -85,7 +85,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .activity: "history undo restore put back recovery"
         case .uninstaller: "remove delete apps uninstaller reset footprint related files batch"
         case .leftovers: "orphaned files app remnants"
-        case .updates: "versions homebrew upgrade batch update all ignore updates schedule sparkle"
+        case .updates: "versions homebrew upgrade batch update all ignore updates schedule sparkle publisher macOS App Store"
         case .startup: "login items launch agents background"
         case .malware: "quarantine clamav antivirus protection threats security downloads history login signatures"
         case .integrity: "signature signing security"
@@ -96,7 +96,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .developer: "xcode deriveddata docker build cache vm colima lima test runs worktrees environments"
         case .ai: "models ollama hugging face lm studio codex claude cursor gemini assistants"
         case .ignored: "exclude exceptions protect"
-        case .trash: "bin external drives"
+        case .trash: "bin external drives permanently delete put back recover"
         }
     }
 }

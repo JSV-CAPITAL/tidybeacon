@@ -39,7 +39,7 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertEqual(review.bytes, entries.reduce(0) { $0 + $1.bytes })
         let recommended = review.sections.filter(\.id.recommended).flatMap(\.items)
         let keys = Set(recommended.map(\.url))
-        XCTAssertEqual(Set(keys.map(\.lastPathComponent)), ["example.log", "thumbnail", "copy.png"])
+        XCTAssertEqual(Set(keys.map(\.lastPathComponent)), ["example.log", "thumbnail"])
         XCTAssertEqual(review.plan(selecting: keys)?.bytes, recommended.reduce(0) { $0 + $1.bytes })
         XCTAssertNil(review.plan(selecting: []))
         XCTAssertNil(review.plan(selecting: keys.union([home.appending(path: "Downloads/image.png")])))

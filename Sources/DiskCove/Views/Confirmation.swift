@@ -70,6 +70,8 @@ private struct TrashImpact: View {
 
 struct ToolConfirmation: View {
     let request: ToolRequest
+    @State private var filesReviewed = false
+    @State private var appsReviewed = false
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -77,13 +79,16 @@ struct ToolConfirmation: View {
         VStack(alignment: .leading, spacing: 16) {
             switch request.action {
             case .smart(let plan):
-                Text("Move selected items to Trash?").font(.title.bold())
-                TrashImpact(amount: plan.bytes, count: plan.count)
-                Text("Quit affected apps. Check the paths below, including any copies you’re keeping. Moving synced files can affect other devices.")
+                Text("Review selected tasks").font(.title.bold())
+                if let cleanup = plan.cleanup {
+                    TrashImpact(amount: cleanup.bytes, count: cleanup.count)
+                }
+                Text("Check every task below. Save work and quit affected apps. Stop between items to leave remaining tasks untouched.")
+                    .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(plan.sections) { section in
-                            Text(section.id.rawValue).font(.headline).foregroundStyle(Color.ocean)
+                        ForEach(plan.cleanup?.sections ?? []) { section in
+                            Text("Move to Trash · \(section.id.rawValue)").font(.headline).foregroundStyle(Color.ocean)
                             Text(section.id.reason).font(.callout).foregroundStyle(.secondary)
                             ForEach(section.items) { item in
                                 HStack {
@@ -100,9 +105,42 @@ struct ToolConfirmation: View {
                                 Divider()
                             }
                         }
-                    }.padding(12)
-                }.frame(height: 225).panel(12)
-                actions("Clean Selected")
+                        if !plan.helpers.isEmpty {
+                            Text("Disable at login").font(.headline).foregroundStyle(Color.ocean)
+                            Text("This can interrupt background features. Re-enable in Startup Items.")
+                            ForEach(plan.helpers) { helper in
+                                Text(helper.label).fontWeight(.medium)
+                                Text(helper.program ?? helper.url.path).foregroundStyle(.secondary)
+                                Divider()
+                            }
+                        }
+                        if plan.refresh {
+                            Text("Update ClamAV signatures").font(.headline).foregroundStyle(Color.ocean)
+                            Text("FreshClam will contact the signature service. Files stay on this Mac.")
+                            Divider()
+                        }
+                        if let queue = plan.updates {
+                            Text("Update with Homebrew").font(.headline).foregroundStyle(Color.ocean)
+                            ForEach(queue.items) { update in
+                                Text("\(update.name)  ·  \(update.installed) → \(update.latest)").fontWeight(.medium)
+                                Text("\(shortPath(update.appURL))  ·  homebrew/cask/\(update.token)").foregroundStyle(.secondary)
+                                Divider()
+                            }
+                        }
+                    }.textSelection(.enabled).padding(12)
+                }.frame(height: 196).panel(12)
+                let personal = plan.cleanup?.sections.contains {
+                    [.copies, .personalCopies, .largeFiles, .mail, .installers].contains($0.id)
+                } == true
+                if personal {
+                    Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)
+                }
+                if plan.updates != nil {
+                    Toggle("Allow Homebrew to replace these apps. Updates can’t be undone.", isOn: $appsReviewed)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                actions("Run Selected", destructive: plan.cleanup != nil || !plan.helpers.isEmpty,
+                        disabled: (personal && !filesReviewed) || (plan.updates != nil && !appsReviewed))
             case .restore(let files):
                 Text(files.count == 1 ? "Put this file back?" : "Put \(files.count.formatted()) files back?").font(.title.bold())
                 Text("DiskCove checks each file and its original folder again. Existing items won’t be replaced. Restoring synced files can affect other devices.")
@@ -230,12 +268,12 @@ struct ToolConfirmation: View {
         }.frame(height: min(210, CGFloat(urls.count) * 54 + 30)).panel(12)
     }
 
-    private func actions(_ title: String, destructive: Bool = true) -> some View {
+    private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(title, role: destructive ? .destructive : nil, action: confirm)
-                .buttonStyle(.borderedProminent).tint(destructive ? .red : .ocean)
+                .buttonStyle(.borderedProminent).tint(destructive ? .red : .ocean).disabled(disabled)
         }.controlSize(.large)
     }
 }

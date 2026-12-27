@@ -29,6 +29,7 @@ extension CareTool {
         case .cleanup: .cleanup
         case .browser: .browser
         case .mail: .mail
+        case .trash: .trash
         case .integrity: .integrity
         case .malware: .malware
         case .startup, .agents: .startup
@@ -106,7 +107,7 @@ struct CareSummary: View {
     }
 
     private var summary: some View {
-        let selected = workspace.picks[.overview]?.count ?? 0
+        let selected = workspace.selectedTaskCount
         let skipped = report.checks.filter { $0.status == .off }.count
         let files = report.cleanup.count
         return HStack(spacing: 15) {
@@ -120,7 +121,7 @@ struct CareSummary: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(selected > 0 ? "Continue (\(selected))" : files > 0 ? "Smart Cleanup" : "File Reports") {
+            Button(selected > 0 ? "Continue (\(selected))" : "Review Tasks") {
                 workspace.showingSuggestions = true
             }.buttonStyle(.borderedProminent).controlSize(.large)
         }.padding(18).panel()

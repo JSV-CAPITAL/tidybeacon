@@ -96,7 +96,7 @@ func directoryIsIdle(_ dir: URL, regularFile: Bool = false) -> Bool {
     task.standardOutput = output
     task.standardError = output
     do { try task.run() } catch { return false }
-    let deadline = ContinuousClock.now + .seconds(10)
+    let deadline = ContinuousClock.now + .seconds(25)
     var byte: UInt8 = 0
     while task.isRunning {
         guard !Task.isCancelled, ContinuousClock.now < deadline, Darwin.read(fd, &byte, 1) <= 0 else {
