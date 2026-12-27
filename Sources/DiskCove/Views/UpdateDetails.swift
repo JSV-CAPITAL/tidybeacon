@@ -6,12 +6,13 @@ struct ManualUpdateSources: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Optional sources · This session only").font(.headline)
-            Text("Applies to manual checks here and in Smart Scan when online updates are enabled.")
+            Text("Optional sources").font(.headline)
+            Toggle("Remember my choices on this Mac", isOn: $workspace.rememberSources)
+            Text("Applies only to manual checks here and in Smart Scan. Leave off to forget these choices when you quit.")
             Toggle("Check Mac App Store listings", isOn: $workspace.includeStore)
             Text("Sends bundle identifiers of App Store purchases to Apple. Results use this Mac’s region and can differ from your account.")
             Toggle("Check supported publishers and Sparkle feeds", isOn: $workspace.includePublishers)
-            Text("Requests can reveal which apps are installed. Supported apps include \(AppRelease.publisherNames.formatted(.list(type: .and))).")
+            Text("Requests to publishers or GitHub can reveal which apps are installed. Supported apps include \(AppRelease.publisherNames.formatted(.list(type: .and))).")
             if workspace.brew.available {
                 Toggle("Check Homebrew for in-app updates", isOn: $workspace.includeBrew)
                 Text("Runs brew, which can request package metadata online. You choose which updates to install.")
@@ -103,8 +104,9 @@ struct UpdateWarnings: View {
 }
 
 struct UpdateDetails: View {
-    let row: UpdateRow
-    let applications: Applications
+    let original: UpdateRow
+    let workspace: Workspace
+    private var row: UpdateRow { workspace.updates?.rows.first { $0.id == original.id } ?? original }
     @Environment(\.dismiss) private var dismiss
     @State private var rechecking = false
     @State private var result: String?
@@ -120,7 +122,7 @@ struct UpdateDetails: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text(shortPath(row.id)).foregroundStyle(.secondary).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
-                        field("Installed at scan", row.app.version.isEmpty ? "Unknown" : row.app.version)
+                        field("Installed", row.app.version.isEmpty ? "Unknown" : row.app.version)
                         if let upgrade = row.upgrade { field("Homebrew", upgrade.latest) }
                         if let release = row.release {
                             field(release.source, release.version)
@@ -147,7 +149,7 @@ struct UpdateDetails: View {
                     }
                     HStack {
                         if let url = row.release?.destination ?? row.catalog?.publisherURL {
-                            Link(row.release?.source == "App Store" ? "App Store ↗" : "Publisher ↗", destination: url)
+                            Button(row.release?.source == "App Store" ? "App Store ↗" : "Publisher ↗") { workspace.openUpdate(url, for: row) }
                         }
                         if let url = row.releaseNotes, url != row.release?.destination {
                             Link("Release Notes ↗", destination: url)
@@ -159,16 +161,15 @@ struct UpdateDetails: View {
             Button("Recheck Installed Version") {
                 rechecking = true
                 Task {
-                    let version = await Task.detached { [applications, app = row.app] in
-                        applications.currentVersion(of: app)
-                    }.value
+                    let version = await workspace.verifyHandoffs(including: row.id)
                     result = version.map { "Installed now · \($0)" } ?? "Couldn’t verify this app at the original location."
                     rechecking = false
                 }
-            }.disabled(rechecking)
-            Text(result ?? "Checks the same app locally after you update it. Check Again refreshes the full report.")
+            }.disabled(rechecking || workspace.locked)
+            Text(result ?? "After opening an update source here, TidyBeacon rechecks this app locally for up to ten minutes.")
                 .font(.callout).foregroundStyle(.secondary)
         }.padding(22).frame(width: 510, height: 430)
+        .onChange(of: row.app.version) { _, new in result = "Installed now · \(new)" }
     }
 
     private func field(_ title: String, _ value: String) -> some View {

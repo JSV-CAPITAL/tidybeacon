@@ -1,9 +1,75 @@
 import Darwin
 import Foundation
 
-public enum TrackedFolder: String, CaseIterable, Codable, Sendable {
+public enum TrackedFolder: RawRepresentable, Hashable, Codable, Sendable {
     case downloads, xcode, docker, movies, colima, lima, runs, worktrees, ollama, lmStudio, huggingFace
     case codex, cursor, claude, gemini, chrome, slack, vscode
+    case custom(String)
+
+    public static let presets: [Self] = [.downloads, .xcode, .docker, .movies, .colima, .lima, .runs, .worktrees,
+        .ollama, .lmStudio, .huggingFace, .codex, .cursor, .claude, .gemini, .chrome, .slack, .vscode]
+    public static let customLimit = 8
+
+    // Preserve the original string identifiers in preferences and version 1 history.
+    public var rawValue: String {
+        if case .custom(let path) = self { return "folder:" + path }
+        return String(describing: self)
+    }
+
+    public init?(rawValue: String) {
+        if let preset = Self.presets.first(where: { $0.rawValue == rawValue }) {
+            self = preset
+        } else {
+            guard rawValue.hasPrefix("folder:") else { return nil }
+            let path = String(rawValue.dropFirst("folder:".count))
+            guard Self.valid(path) else { return nil }
+            self = .custom(path)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        guard let folder = try Self(rawValue: value.decode(String.self)) else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Invalid storage folder")
+        }
+        self = folder
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(rawValue)
+    }
+
+    private static func valid(_ path: String) -> Bool {
+        guard path.utf8.count <= 240, path.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+        return path.components(separatedBy: "/").allSatisfy { part in
+            let lower = part.lowercased()
+            return !part.isEmpty && !part.hasPrefix(".") && lower != "icloud drive" &&
+                !["dropbox", "onedrive", "googledrive", "google drive"].contains(where: lower.hasPrefix)
+        }
+    }
+
+    public init?(folder: URL, home: URL, ignoring rules: IgnoreList) {
+        let path = folder.pathComponents.dropFirst(home.pathComponents.count).joined(separator: "/")
+        guard Self.valid(path), !rules.overlaps(folder), Scanner(home: home).allowed(folder),
+              directoryInfo(folder)?.st_uid == getuid() else { return nil }
+        self = Self.presets.first(where: { $0.location(in: home).path == folder.path }) ?? .custom(path)
+    }
+
+    public func overlaps(_ others: Set<Self>, home: URL) -> Bool {
+        let paths = others.map { $0.location(in: home).path }
+        return IgnoreList(paths: paths).overlaps(location(in: home))
+    }
+
+    public static func restore(_ keys: [String], home: URL) -> Set<Self> {
+        var result = Set<Self>()
+        for key in keys {
+            guard let folder = Self(rawValue: key), !folder.overlaps(result, home: home) else { continue }
+            if case .custom = folder, result.subtracting(presets).count >= customLimit { continue }
+            result.insert(folder)
+        }
+        return result
+    }
 
     public func location(in home: URL) -> URL {
         let path = switch self {
@@ -25,15 +91,20 @@ public enum TrackedFolder: String, CaseIterable, Codable, Sendable {
         case .chrome: "Library/Caches/Google/Chrome"
         case .slack: "Library/Application Support/Slack/Cache"
         case .vscode: "Library/Application Support/Code/Cache"
+        case .custom(let path): path
         }
         return home.appending(path: path, directoryHint: .isDirectory)
     }
 
     public func measure(home: URL, ignoring rules: IgnoreList) throws -> StorageTrend.Measurement? {
         let folder = location(in: home)
+        if case .custom = self, Self(folder: folder, home: home, ignoring: rules) != self { return nil }
         // Active VMs can contain sockets or FIFOs. Worktrees contain Git markers.
         // Measure regular files only, with no cleanup eligibility for any of these roots.
-        let environment = [Self.docker, .colima, .lima, .runs, .worktrees].contains(self)
+        let environment: Bool = switch self {
+        case .docker, .colima, .lima, .runs, .worktrees, .custom: true
+        default: false
+        }
         guard !rules.overlaps(folder), let root = directoryInfo(folder), root.st_uid == getuid(),
               root.st_dev == directoryInfo(home)?.st_dev,
               root.st_flags & UInt32(SF_DATALESS) == 0,
@@ -94,7 +165,7 @@ public struct StorageTrend: Codable, Sendable {
 
     fileprivate func valid(at now: Date) -> Bool {
         guard version == 1, points.count <= 2161, Set(points.map(\.date)).count == points.count,
-              measurements.count <= 2162 * TrackedFolder.allCases.count,
+              measurements.count <= 2162 * (TrackedFolder.presets.count + TrackedFolder.customLimit),
               points.allSatisfy({ $0.total > 0 && $0.free >= 0 && $0.free <= $0.total && $0.total == points.last?.total }),
               measurements.allSatisfy({ $0.bytes >= 0 }) else { return false }
         return [points.map(\.date), measurements.map(\.date)].allSatisfy { dates in
@@ -151,7 +222,7 @@ public struct StorageTrend: Codable, Sendable {
             if (base[item.folder]?.date ?? .distantFuture) > since { base[item.folder] = item }
         }
         var increases = [Growth.Increase]()
-        for folder in TrackedFolder.allCases {
+        for folder in tracking {
             guard let start = base[folder], let end = latest[folder], end.date > since, start.date < end.date,
                   end.date >= point.date.addingTimeInterval(-6 * 3600),
                   start.sameFolder(as: end), end.bytes > start.bytes else { continue }

@@ -16,6 +16,9 @@ final class HealthMonitor {
     private(set) var checked: Date?
     private(set) var processes: ProcessReport?
     private(set) var processAdvice: String?
+    private(set) var quitResult: String?
+    @ObservationIgnored private var quit: (app: NSRunningApplication, name: String, before: MacSample, watch: QuitObservation)?
+    @ObservationIgnored private var latest: MacSample?
     @ObservationIgnored private var processSince: Date?
     @ObservationIgnored private var sampling = false
     private(set) var asking = false
@@ -69,6 +72,8 @@ final class HealthMonitor {
     }
 
     func check(_ sample: MacSample, freeBytes: Int64?, now: Date = .now) {
+        latest = sample
+        if quit != nil { compareQuit(sample) }
         watch.sample(at: now, freeBytes: freeBytes, limitGB: limitGB, cpu: sample.cpu, thermal: sample.thermal,
                      memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
         checked = now
@@ -83,6 +88,39 @@ final class HealthMonitor {
         guard !pending.isEmpty else { return }
         posting = true
         Task { await post(pending) }
+    }
+
+    func trackQuit(_ app: NSRunningApplication, name: String) {
+        guard let latest, let watch = QuitObservation(requested: .now, baseline: latest.date) else {
+            quit = nil
+            quitResult = "Asked \(name) to quit. No recent reading for comparison."
+            return
+        }
+        quit = (app, name, latest, watch)
+        quitResult = "Waiting for \(name) to quit…"
+    }
+
+    func dismissQuitResult() {
+        quit = nil
+        quitResult = nil
+    }
+
+    private func compareQuit(_ sample: MacSample) {
+        guard var attempt = quit else { return }
+        switch attempt.watch.observe(at: sample.date, terminated: attempt.app.isTerminated) {
+        case .waiting, .sampling:
+            quit = attempt
+            if attempt.app.isTerminated { quitResult = "\(attempt.name) closed. Measuring system load…" }
+            return
+        case .ready:
+            func memory(_ sample: MacSample) -> String {
+                sample.memoryUsed?.formatted(.byteCount(style: .memory)) ?? "—"
+            }
+            quitResult = "Mac before and after quitting \(attempt.name) · CPU \(attempt.before.cpuText) → \(sample.cpuText) · Memory \(memory(attempt.before)) → \(memory(sample)). Other activity affects these readings."
+        case .unavailable:
+            quitResult = "Couldn’t compare \(attempt.name). The app stayed open or readings were interrupted."
+        }
+        quit = nil
     }
 
     func refreshProcesses() {

@@ -18,17 +18,6 @@ public struct BrewUpdate: Identifiable, Equatable, Sendable {
     fileprivate let source: BrewInstall
 }
 
-public struct UpdateQueue: Sendable {
-    public let items: [BrewUpdate]
-
-    public init?(_ items: [BrewUpdate]) {
-        guard !items.isEmpty, Set(items.map(\.token)).count == items.count,
-              Set(items.map(\.appURL)).count == items.count,
-              Set(items.map { $0.bundleID.lowercased() }).count == items.count else { return nil }
-        self.items = items
-    }
-}
-
 private struct BrewInstall: Equatable, Sendable {
     let token: String
     let version: String
@@ -40,7 +29,7 @@ private struct BrewInstall: Equatable, Sendable {
     let plist: Stamp
 }
 
-private enum BrewError: LocalizedError {
+enum BrewError: LocalizedError {
     case unavailable, configuration, failed, changed, running, unconfirmed
 
     var errorDescription: String? {
@@ -96,39 +85,6 @@ public struct BrewUpdates: Sendable {
         }
         try Task.checkCancellation()
         return try check(installed, skipped: tokens.count - installed.count)
-    }
-
-    public func install(_ queue: UpdateQueue, isRunning: @Sendable (String) -> Bool,
-                        shouldStop: () -> Bool, onResult: (ActivityRecord) -> Void = { _ in },
-                        progress: (Int, String) -> Void) -> [ActivityRecord] {
-        var stopped: String?
-        return queue.items.enumerated().map { index, app in
-            func record(_ problem: String? = nil, skipped: String? = nil) -> ActivityRecord {
-                let result = ActivityRecord(.upgrade, title: "\(app.name)  ·  \(app.installed) → \(app.latest)",
-                               detail: "homebrew/cask/\(app.token)", failure: problem, updateSkip: skipped)
-                onResult(result)
-                return result
-            }
-            if stopped == nil && (shouldStop() || Task.isCancelled) { stopped = "Queue stopped" }
-            if let stopped { return record(skipped: stopped) }
-            progress(index, app.name)
-            do {
-                guard !isRunning(app.bundleID) else { throw BrewError.running }
-                try upgrade(app) { _ in isRunning(app.bundleID) }
-                return record()
-            } catch BrewError.running {
-                return record(skipped: "App is running")
-            } catch is CancellationError {
-                stopped = "Queue stopped"
-                return record(skipped: stopped)
-            } catch BrewError.unconfirmed {
-                // The installer may still be active. Never retry or start another install.
-                stopped = "Previous install unconfirmed"
-                return record(BrewError.unconfirmed.localizedDescription)
-            } catch {
-                return record(error.localizedDescription)
-            }
-        }
     }
 
     public func upgrade(_ update: BrewUpdate, isRunning: @Sendable (URL) -> Bool) throws {

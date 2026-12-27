@@ -169,7 +169,7 @@ struct CheckRow: View {
             }.joined(separator: "\n")
         case .startup: return report.startupFlags.prefix(3).map(\.label).joined(separator: ", ")
         case .updates:
-            return report.updates?.excluding(workspace.maintenance.ignoredUpdates).rows
+            return report.updates.map(workspace.displayedVersions)?.rows
                 .filter(\.available).prefix(3).map(\.app.name).joined(separator: ", ")
         case .unused: return report.unusedApps.prefix(3).map(\.name).joined(separator: ", ")
         default: return nil

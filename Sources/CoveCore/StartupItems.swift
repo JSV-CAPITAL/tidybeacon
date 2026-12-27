@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import CryptoKit
 
 public struct StartupItem: Identifiable, Equatable, Sendable {
     public enum Source: String, Sendable {
@@ -20,12 +21,63 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
     fileprivate let stamp: Stamp
     fileprivate let override: Bool?
     fileprivate let executable: Stamp?
+
+    // Labels are supplied by the plist. They can explain intent but never authorize changes.
+    public var explanation: String? {
+        switch label {
+        case "com.google.keystone.agent", "com.google.keystone.xpcservice", "com.google.GoogleUpdater.wake":
+            "Google update checks. Disabling can delay browser fixes."
+        case "com.microsoft.update.agent", "com.microsoft.autoupdate.helper":
+            "Microsoft AutoUpdate checks for new versions of Microsoft apps."
+        case "com.microsoft.OneDriveStandaloneUpdater", "com.dropbox.DropboxMacUpdate.agent":
+            "Updates the sync client. Check its own settings before changing startup."
+        case "com.docker.vmnetd", "com.docker.socket":
+            "Supports Docker Desktop networking or socket access. Containers may rely on it."
+        case "us.zoom.ZoomDaemon", "us.zoom.updater", "us.zoom.updater.login.check":
+            "Supports Zoom installation or update checks."
+        default:
+            label.hasPrefix("homebrew.mxcl.") ? "Homebrew service. Check which projects rely on it before disabling startup." : nil
+        }
+    }
+
+    public var appContainer: String? {
+        guard let program, let range = program.range(of: ".app/Contents/"),
+              !program.contains("/../"), !program.contains("/./"), !program.contains("//") else { return nil }
+        let path = String(program[..<range.lowerBound])
+        return path.split(separator: "/").last.map(String.init)
+    }
+
+    fileprivate var pathKey: String { Data(SHA256.hash(data: Data(url.path.utf8))).base64EncodedString() }
+    fileprivate var targetKey: String {
+        Data(SHA256.hash(data: Data("\(label)\u{0}\(program ?? "")".utf8))).base64EncodedString()
+    }
 }
 
 public struct StartupReport: Sendable {
     public let items: [StartupItem]
     public let skipped: Int
     public let warnings: [String]
+    fileprivate let readable: Bool
+
+    public struct Baseline: Codable, Sendable {
+        public let date: Date
+        fileprivate let targets: [String: String]
+
+        public enum Change: String, Sendable { case new = "New", changed = "Target changed" }
+        public func change(for item: StartupItem) -> Change? {
+            guard let target = targets[item.pathKey] else { return .new }
+            return target == item.targetKey ? nil : .changed
+        }
+    }
+
+    public var canSaveBaseline: Bool { readable && skipped == 0 && items.count <= 2_000 }
+
+    public func baseline() -> Baseline? {
+        guard canSaveBaseline else { return nil }
+        var targets: [String: String] = [:]
+        for item in items { targets[item.pathKey] = item.targetKey }
+        return Baseline(date: .now, targets: targets)
+    }
 }
 
 private enum StartupError: LocalizedError {
@@ -70,6 +122,7 @@ public struct StartupItems: Sendable {
         var skipped = 0
         var items = [StartupItem]()
         var incomplete = false
+        var readable = true
         let roots: [(StartupItem.Source, URL)] = [
             (.userAgent, home.appending(path: "Library/LaunchAgents")),
             (.sharedAgent, library.appending(path: "LaunchAgents")),
@@ -84,6 +137,7 @@ public struct StartupItems: Sendable {
                   let contents = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
             else {
                 warnings.append("Couldn’t read \(root.path).")
+                readable = false
                 if source != .daemon { incomplete = true }
                 continue
             }
@@ -124,7 +178,7 @@ public struct StartupItems: Sendable {
         }
         try Task.checkCancellation()
         return StartupReport(items: items.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending },
-                             skipped: skipped, warnings: warnings)
+                             skipped: skipped, warnings: warnings, readable: readable)
     }
 
     public func setEnabled(_ enabled: Bool, for item: StartupItem) throws {

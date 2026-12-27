@@ -65,6 +65,36 @@ final class StartupItemsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
+    func testSavedHelperReviewFindsNewAndRetargetedAgentsWithoutSavingPaths() throws {
+        let root = try fixture()
+        try write(root)
+        let service = readOnly(root)
+        let snapshot = try XCTUnwrap(service.scan().baseline())
+        let data = try JSONEncoder().encode(snapshot)
+        let raw = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(raw.contains(Self.label))
+        XCTAssertFalse(raw.contains("private-argument"))
+        XCTAssertFalse(raw.contains("/usr/bin/true"))
+        let comparison = try JSONDecoder().decode(StartupReport.Baseline.self, from: data)
+        try write(root, fields: ["Disabled": true])
+        XCTAssertNil(comparison.change(for: try XCTUnwrap(service.scan().items.first)))
+        try write(root, fields: ["Program": "/usr/bin/false"])
+        try write(root, label: "com.docker.vmnetd", source: "Shared/LaunchDaemons",
+                  fields: ["Program": "/Applications/Docker.app/Contents/MacOS/com.docker.vmnetd"])
+        let report = try service.scan()
+        let old = try XCTUnwrap(report.items.first { $0.label == Self.label })
+        let new = try XCTUnwrap(report.items.first { $0.source == .daemon })
+        XCTAssertEqual(comparison.change(for: old), .changed)
+        XCTAssertEqual(comparison.change(for: new), .new)
+        XCTAssertEqual(new.appContainer, "Docker")
+        XCTAssertNotNil(new.explanation)
+        XCTAssertNotNil(new.blocked)
+        XCTAssertNil(old.explanation)
+        let rejected = root.appending(path: "Library/LaunchAgents/Unreadable.plist")
+        try Data("Not a property list".utf8).write(to: rejected)
+        XCTAssertNil(try service.scan().baseline())
+    }
+
     func testRejectsChangedSettingsIdentityDuplicateLabelAndUnverifiableInventory() throws {
         let root = try fixture()
         let url = try write(root)

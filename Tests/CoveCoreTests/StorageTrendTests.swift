@@ -44,6 +44,85 @@ final class StorageTrendTests: XCTestCase {
         return home
     }
 
+    func testInvestigationWithoutTrackingRanksStorageAndSeparatesReviewCandidates() throws {
+        let home = try setupHome()
+        let runs = TrackedFolder.runs.location(in: home)
+        try fm.createDirectory(at: runs, withIntermediateDirectories: true)
+        let managed = runs.appending(path: "work")
+        let installer = home.appending(path: "Downloads/Setup.pkg")
+        let keep = home.appending(path: "Downloads/Notes.txt")
+        try Data(repeating: 1, count: 4096).write(to: installer)
+        try Data(repeating: 2, count: 4096).write(to: keep)
+        try Data(repeating: 3, count: 131072).write(to: managed)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: installer.path)
+        let report = try StorageInvestigation(home: home, ignoring: .init(), watching: [], history: .init(), since: .distantPast)
+        XCTAssertEqual(report.items.map(\.id), [.runs, .downloads])
+        XCTAssertTrue(report.items.allSatisfy { $0.previous == nil })
+        XCTAssertNil(report.items.first?.reviewBytes)
+        let estimate = try XCTUnwrap(report.items.last?.reviewBytes)
+        XCTAssertEqual(estimate, try XCTUnwrap(FileItem.capture(installer)).allocated)
+        XCTAssertGreaterThan(try XCTUnwrap(report.items.last).reading.bytes, estimate)
+        let ignored = try StorageInvestigation(home: home, ignoring: IgnoreList(paths: [managed.path]),
+                                               watching: [], history: .init(), since: .distantPast)
+        XCTAssertEqual(ignored.items.map(\.id), [.downloads])
+        XCTAssertTrue([managed, installer, keep].allSatisfy { fm.fileExists(atPath: $0.path) })
+    }
+
+    func testCustomTrackingPersistsCompatibleKeysAndRejectsUnsafeFolders() throws {
+        let home = try setupHome()
+        func selection(_ path: String) throws -> TrackedFolder? {
+            let root = home.appending(path: path, directoryHint: .isDirectory)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            return TrackedFolder(folder: root, home: home, ignoring: .init())
+        }
+        let parent = try XCTUnwrap(selection("Work"))
+        let child = try XCTUnwrap(selection("Work/Projects"))
+        XCTAssertEqual(parent.rawValue, "folder:Work")
+        XCTAssertTrue(child.overlaps([parent], home: home))
+        XCTAssertEqual(TrackedFolder.restore(["folder:Work", "folder:Work/Projects", "downloads"], home: home), [parent, .downloads])
+        XCTAssertEqual(TrackedFolder.restore((0..<20).map { "folder:Data\($0)" }, home: home).count, TrackedFolder.customLimit)
+        for path in ["Library/Secrets", ".ssh", "Dropbox-Personal/Files", "OneDrive", "Google Drive"] {
+            XCTAssertNil(try selection(path))
+        }
+        for key in ["folder:", "folder:../Files", "folder:/test", "folder:Work//Data", "folder:Work/\u{0}"] {
+            XCTAssertNil(TrackedFolder(rawValue: key))
+        }
+        let link = home.appending(path: "Link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: parent.location(in: home))
+        XCTAssertNil(TrackedFolder(folder: link, home: home, ignoring: .init()))
+        XCTAssertNil(try TrackedFolder.custom("Link").measure(home: home, ignoring: .init()))
+        XCTAssertNil(try parent.measure(home: home, ignoring: IgnoreList(paths: [child.location(in: home).path])))
+        let old = try JSONDecoder().decode(TrackedFolder.self, from: Data("\"lmStudio\"".utf8))
+        XCTAssertEqual(old, .lmStudio)
+        let encoded = try JSONEncoder().encode(TrackedFolder.presets + [child])
+        XCTAssertEqual(try JSONDecoder().decode([TrackedFolder].self, from: encoded), TrackedFolder.presets + [child])
+    }
+
+    func testInvestigationComparesOnlySameTrackedFoldersInRange() throws {
+        let home = try setupHome()
+        let paths = [TrackedFolder.custom("Work"), .custom("Personal")]
+        var history = StorageTrend()
+        for folder in paths {
+            let url = folder.location(in: home)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            let initial = try XCTUnwrap(folder.measure(home: home, ignoring: .init()))
+            let prior = StorageTrend.Measurement(folder: folder, date: Date().addingTimeInterval(-3600),
+                                                 bytes: initial.bytes, root: initial.root)
+            XCTAssertTrue(history.record(nil, watching: Set(paths), measured: [prior], now: .now))
+            try Data(repeating: 1, count: 8192).write(to: url.appending(path: "report.txt"))
+        }
+        func matching(_ since: Date) throws -> Set<TrackedFolder> {
+            let result = try StorageInvestigation(home: home, ignoring: .init(), watching: Set(paths),
+                                                  history: history, since: since)
+            return Set(result.items.compactMap(\.previous).map(\.folder))
+        }
+        XCTAssertEqual(try matching(.distantPast), Set(paths))
+        XCTAssertTrue(try matching(.now).isEmpty)
+        try fm.moveItem(at: home.appending(path: "Work"), to: home.appending(path: "Moved"))
+        try fm.createDirectory(at: home.appending(path: "Work"), withIntermediateDirectories: false)
+        XCTAssertEqual(try matching(.distantPast), [.custom("Personal")])
+    }
+
     func testGrowthAroundLivePeakExcludesOldAndUntrackedSamples() throws {
         let home = try setupHome()
         let root = try XCTUnwrap(TrackedFolder.downloads.measure(home: home, ignoring: .init())).root

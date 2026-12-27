@@ -10,7 +10,7 @@ public struct CarePlan: Sendable {
         (cleanup?.count ?? 0) + helpers.count + (refresh ? 1 : 0) + (updates?.items.count ?? 0)
     }
 
-    public init?(cleanup: SmartCleanup.Plan?, helpers: [StartupItem], refresh: Bool, upgrades: [BrewUpdate]) {
+    public init?(cleanup: SmartCleanup.Plan?, helpers: [StartupItem], refresh: Bool, upgrades: [AppUpgrade]) {
         self.cleanup = cleanup
         self.helpers = helpers
         self.refresh = refresh
@@ -29,7 +29,7 @@ public struct CarePlan: Sendable {
                         startup: StartupItems, malware: MalwareScanner, brew: BrewUpdates,
                         isRunning: @Sendable (String) -> Bool, xcodeIsBusy: @Sendable () -> Bool,
                         shouldStop: @Sendable () -> Bool, record: @Sendable (ActivityRecord) -> Void = { _ in },
-                        progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
+                        progress: @Sendable (Int, String) -> Void) async -> [ActivityRecord] {
         guard !conflicts(with: ignored), !shouldStop() else { return [] }
         var results = [ActivityRecord]()
         if let cleanup {
@@ -57,7 +57,7 @@ public struct CarePlan: Sendable {
         // An unconfirmed install must end the run. Homebrew already enforces that within its queue.
         if let updates, !shouldStop() {
             let offset = results.count
-            results += brew.install(updates, isRunning: isRunning, shouldStop: shouldStop, onResult: record) { index, name in
+            results += await updates.install(using: brew, isRunning: isRunning, shouldStop: shouldStop, onResult: record) { index, name in
                 progress(offset + index, "Checking and updating \(name)")
             }
         }

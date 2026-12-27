@@ -7,15 +7,15 @@ struct CareUpdates: View {
     var body: some View {
         let updates = workspace.eligibleUpgrades
         HStack {
-            Text("Homebrew updates").font(.title2.bold())
+            Text("In-app updates").font(.title2.bold())
             Spacer()
             Button("App Updates") { workspace.openCheck(.updates) }
         }
-        Text("Only verified Homebrew updates can run here. Save work and quit selected apps. Use App Updates for publisher and App Store releases.")
+        Text("Save your work and quit selected apps. Review each installation source before continuing.")
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if updates.isEmpty {
-            if workspace.care?.options.includeUpdates != true || !workspace.includeBrew {
-                Text("Enable online checks and Homebrew under Other checks, then run a new Smart Scan.")
+            if workspace.care?.options.includeUpdates != true || !(workspace.includeBrew || workspace.includePublishers) {
+                Text("Enable online checks and at least one installation source under Other checks, then run a new Smart Scan.")
                 ScanOptions(workspace: workspace)
             } else {
                 Text("No eligible updates in this scan. Check App Updates for details.")
@@ -24,7 +24,10 @@ struct CareUpdates: View {
         ForEach(updates) { app in
             Toggle(isOn: membership(app.id, in: \.selectedUpgrades, workspace: workspace)) {
                 HStack {
-                    Text(app.name).font(.headline)
+                    VStack(alignment: .leading) {
+                        Text(app.name).font(.headline)
+                        Text(app.source).font(.callout).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Text("\(app.installed) → \(app.latest)").monospacedDigit()
                 }

@@ -2,15 +2,56 @@ import AppKit
 import Darwin
 import Foundation
 
+/// Compare whole-Mac readings only after the requested app instance actually terminates.
+public struct QuitObservation: Sendable {
+    public enum State: Equatable, Sendable { case waiting, sampling, ready, unavailable }
+    private let request: Date
+    private var last: Date
+    private var exit: Date?
+
+    public init?(requested: Date, baseline: Date) {
+        guard (0...6).contains(requested.timeIntervalSince(baseline)) else { return nil }
+        request = requested
+        last = baseline
+    }
+
+    public mutating func observe(at date: Date, terminated: Bool) -> State {
+        guard date >= last, date.timeIntervalSince(last) <= 6,
+              date.timeIntervalSince(request) <= 60 else { return .unavailable }
+        last = date
+        guard terminated else { return .waiting }
+        if exit == nil { exit = date }
+        // Skip the CPU interval that includes the quit itself.
+        return date.timeIntervalSince(exit ?? date) >= 6 ? .ready : .sampling
+    }
+}
+
 public struct ProcessLoad: Identifiable, Sendable {
+    public struct Reading: Sendable {
+        public let date: Date
+        public let cpu: Double?
+        public let residentBytes: Int64?
+    }
+
+    public struct Helper: Identifiable, Sendable {
+        public let id: pid_t
+        public let name: String
+        public let cpu: Double?
+        public let residentBytes: Int64
+    }
+
     public var id: pid_t { main.pid }
     public let main: AppUsage
     public let name: String
-    public let helperCount: Int
+    public let helpers: [Helper]
+    public var helperCount: Int { helpers.count }
+    public let history: [Reading]
     public let residentBytes: Int64?
     public let cpu: Double?
     let busySince: Date?
+    let largeSince: Date?
     public let sustained: Bool
+    public let sustainedMemory: Bool
 
     public func reading(_ metric: AppUsage.Metric) -> Double? {
         metric == .memory ? residentBytes.map(Double.init) : cpu
@@ -57,8 +98,8 @@ public struct ProcessReport: Sendable {
         self.samples = samples
         self.date = date
         self.incomplete = incomplete
-        let old = previous.flatMap { (0...10).contains(date.timeIntervalSince($0.date)) ? $0 : nil }
-        let busy = Dictionary(uniqueKeysWithValues: (old?.apps ?? []).map { ($0.id, $0) })
+        let old = previous.flatMap { date > $0.date && date.timeIntervalSince($0.date) <= 10 ? $0 : nil }
+        let loads = Dictionary(uniqueKeysWithValues: ((old?.apps ?? []) + (old?.background ?? [])).map { ($0.id, $0) })
         // A parent relationship alone can include a shell, build or unrelated child.
         func owner(_ sample: AppUsage) -> pid_t {
             var current = sample
@@ -75,14 +116,27 @@ public struct ProcessReport: Sendable {
         for (pid, members) in Dictionary(grouping: samples.values, by: owner) {
             guard let main = samples[pid] else { continue }
             let name = apps[pid]?.name ?? (main.name.isEmpty ? "Process \(pid)" : main.name)
+            let last = loads[pid].flatMap { main.sameProcess(as: $0.main) && name == $0.name ? $0 : nil }
             // Newly launched helpers have no interval yet. Never attribute previous PID owners' CPU.
-            let cpu = main.cpu(since: old?.samples[pid]).map { base in
-                members.reduce(base) { $1.pid == pid ? $0 : $0 + ($1.cpu(since: old?.samples[$1.pid]) ?? 0) }
+            let helpers = members.compactMap { member -> ProcessLoad.Helper? in
+                guard member.pid != pid else { return nil }
+                return .init(id: member.pid, name: member.name, cpu: member.cpu(since: old?.samples[member.pid]),
+                             residentBytes: member.residentBytes)
             }
-            let start: Date? = apps[pid] != nil && (cpu ?? 0) >= 0.8 ? busy[pid]?.busySince ?? date : nil
-            let load = ProcessLoad(main: main, name: name, helperCount: members.count - 1,
-                                   residentBytes: CleanupOutcome.total(members.lazy.map { Optional($0.residentBytes) }),
-                                   cpu: cpu, busySince: start, sustained: start.map { date.timeIntervalSince($0) >= 60 } ?? false)
+            let cpu = main.cpu(since: last?.main).map { base in helpers.reduce(base) { $0 + ($1.cpu ?? 0) } }
+            let memory = CleanupOutcome.total(members.lazy.map { Optional($0.residentBytes) })
+            let busy = (cpu ?? 0) >= 0.8 ? last?.busySince ?? date : nil
+            let large = (memory ?? 0) >= 1_073_741_824 ? last?.largeSince ?? date : nil
+            var history = [ProcessLoad.Reading]()
+            if apps[pid] != nil {
+                // Only live app instances retain a timeline. Bound both its duration and refresh count.
+                history = Array((last?.history ?? []).suffix(199).drop { date.timeIntervalSince($0.date) > 600 })
+                history.append(.init(date: date, cpu: cpu, residentBytes: memory))
+            }
+            let load = ProcessLoad(main: main, name: name, helpers: helpers, history: history,
+                                   residentBytes: memory, cpu: cpu, busySince: busy, largeSince: large,
+                                   sustained: busy.map { date.timeIntervalSince($0) >= 60 } ?? false,
+                                   sustainedMemory: large.map { date.timeIntervalSince($0) >= 60 } ?? false)
             if apps[pid] != nil { foreground.append(load) }
             else { others.append(load) }
         }

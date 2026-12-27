@@ -70,9 +70,62 @@ final class AppUsageTests: XCTestCase {
         let current = report(2, after: baseline)
         let editor = try XCTUnwrap(current.apps.first)
         XCTAssertEqual(editor.helperCount, 2)
+        XCTAssertEqual(editor.helpers.map(\.id).sorted(), [43, 44])
+        XCTAssertEqual(editor.helpers.map(\.residentBytes), [100, 100])
+        XCTAssertEqual(editor.helpers.compactMap(\.cpu), [0.1, 0.1])
+        XCTAssertEqual(editor.history.map(\.residentBytes), [300, 300])
+        XCTAssertNil(editor.history.first?.cpu)
         XCTAssertEqual(editor.reading(.memory), 300)
         XCTAssertEqual(try XCTUnwrap(editor.reading(.cpu)), 0.3, accuracy: 0.0001)
         XCTAssertEqual(current.background.map(\.id).sorted(), [45, 46, 47, 48])
+    }
+
+    func testLiveHistoryAndPersistentUsageRespectProcessAndTimeBoundaries() throws {
+        func sample(_ second: Int, after previous: ProcessReport?, start: UInt64 = 1,
+                    memory: Int64 = 1_073_741_824) -> ProcessReport {
+            let time = UInt64(second)
+            let app = AppUsage(pid: 10, startSeconds: start, startMicros: 0, sampled: time, busy: time, residentBytes: memory)
+            let other = AppUsage(pid: 20, startSeconds: 2, startMicros: 0, sampled: time, busy: time, residentBytes: memory)
+            return ProcessReport(apps: [10: ("Editor", nil)], samples: [10: app, 20: other], previous: previous,
+                                 date: Date(timeIntervalSince1970: Double(second))) { _ in nil }
+        }
+        var previous = sample(0, after: nil)
+        for second in stride(from: 4, through: 800, by: 4) { previous = sample(second, after: previous) }
+        let app = try XCTUnwrap(previous.apps.first)
+        XCTAssertTrue(app.sustainedMemory)
+        XCTAssertTrue(app.sustained)
+        XCTAssertEqual(app.history.count, 151)
+        XCTAssertEqual(app.history.first?.date, Date(timeIntervalSince1970: 200))
+        let background = try XCTUnwrap(previous.background.first)
+        XCTAssertTrue(background.history.isEmpty)
+        XCTAssertTrue(background.sustained)
+        XCTAssertTrue(background.sustainedMemory)
+        XCTAssertFalse(try XCTUnwrap(sample(804, after: previous, memory: 128).apps.first).sustainedMemory)
+        for reset in [sample(804, after: previous, start: 3), sample(812, after: previous), sample(799, after: previous)] {
+            let fresh = try XCTUnwrap(reset.apps.first)
+            XCTAssertEqual(fresh.history.count, 1)
+            XCTAssertFalse(fresh.sustainedMemory)
+            XCTAssertFalse(fresh.sustained)
+            XCTAssertNil(fresh.cpu)
+        }
+    }
+
+    func testQuitComparisonRequiresConfirmedExitAndFreshMeasurements() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        XCTAssertNil(QuitObservation(requested: now, baseline: now - 7))
+        XCTAssertNil(QuitObservation(requested: now, baseline: now + 1))
+        var watch = try XCTUnwrap(QuitObservation(requested: now, baseline: now - 1))
+        var stalled = watch
+        XCTAssertEqual(watch.observe(at: now + 2, terminated: false), .waiting)
+        XCTAssertEqual(watch.observe(at: now + 4, terminated: true), .sampling)
+        XCTAssertEqual(watch.observe(at: now + 8, terminated: true), .sampling)
+        XCTAssertEqual(watch.observe(at: now + 10, terminated: true), .ready)
+        for second in stride(from: 2, through: 60, by: 2) {
+            XCTAssertEqual(stalled.observe(at: now + Double(second), terminated: false), .waiting)
+        }
+        XCTAssertEqual(stalled.observe(at: now + 62, terminated: true), .unavailable)
+        var gap = try XCTUnwrap(QuitObservation(requested: now, baseline: now))
+        XCTAssertEqual(gap.observe(at: now + 8, terminated: true), .unavailable)
     }
 
     func testSustainedLoadRequiresContinuousSamplesAndSameAppInstance() {

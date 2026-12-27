@@ -23,6 +23,7 @@ extension TrackedFolder {
         case .chrome: "Chrome cache"
         case .slack: "Slack cache"
         case .vscode: "VS Code cache"
+        case .custom(let path): path
         }
     }
 
@@ -37,10 +38,11 @@ extension TrackedFolder {
         case .codex, .cursor, .claude, .gemini: "AI Assistants"
         case .chrome: "Browser Privacy"
         case .slack, .vscode: "Advanced Cleanup"
+        case .custom: "Space Explorer"
         }
     }
 
-    @MainActor func review(in workspace: Workspace) {
+    @MainActor func review(in workspace: Workspace, home: URL) {
         guard !workspace.locked else { return }
         switch self {
         case .downloads:
@@ -48,7 +50,7 @@ extension TrackedFolder {
             else { workspace.start(.downloads) }
         case .movies:
             if workspace.picks[.files]?.isEmpty == false { workspace.page = .files }
-            else { workspace.start(.files(location(in: FileManager.default.homeDirectoryForCurrentUser))) }
+            else { workspace.start(.files(location(in: home))) }
         case .xcode, .docker, .lima, .colima, .runs, .worktrees:
             workspace.showingEnvironments = self != .docker && self != .xcode
             workspace.showingDocker = self == .docker
@@ -58,6 +60,11 @@ extension TrackedFolder {
             workspace.page = .ai
         case .chrome: workspace.page = .browser
         case .slack, .vscode: workspace.page = .advanced
+        case .custom:
+            if workspace.explorerSelection.count > 0 { workspace.page = .space }
+            else if Self(folder: location(in: home), home: home, ignoring: workspace.ignored) == self {
+                workspace.explore(location(in: home))
+            } else { workspace.error = "This folder is unavailable or protected. Check access and investigate again." }
         }
     }
 }
@@ -66,7 +73,7 @@ struct StorageTrendView: View {
     let metrics: Metrics
     @Environment(Workspace.self) private var workspace
     private var trends: StorageTrends { metrics.trends }
-    @State private var days = 7
+    private var days: Int { trends.historyDays }
     @State private var confirming = false
 
     private var end: Date { trends.current?.date ?? .now }
@@ -78,17 +85,18 @@ struct StorageTrendView: View {
                 HStack {
                     Text("Storage history").font(.title2.bold())
                     Spacer()
-                    Picker("History range", selection: $days) {
+                    Picker("History range", selection: Binding(get: { days }, set: { trends.historyDays = $0 })) {
                         ForEach([7, 30, 90], id: \.self) { days in Text("\(days) days").tag(days) }
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
                 }
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                target
+                StorageInvestigationPanel(trends: trends, start: start, days: days)
                 if let growth = trends.growth, let alert = trends.alert {
                     breakdown(growth, title: alert)
                 }
+                target
                 graph
                 HStack {
                     Picker("Flag growth of", selection: Binding(get: { trends.limitGB }, set: { trends.limitGB = $0 })) {
@@ -105,13 +113,15 @@ struct StorageTrendView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 folders
                 HStack(spacing: 18) {
-                    Text("Hourly free space and optional folder sizes stay on this Mac for up to 90 days. TidyBeacon saves no filenames here. Pausing keeps existing history.")
+                    Text("Hourly free space, selected folder paths and size readings stay on this Mac. Readings expire after 90 days. Pausing keeps existing history.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Clear History…") { confirming = true }
                 }
             }.disabled(trends.clearing).padding(1)
         }
+        .onChange(of: days) { trends.resetInvestigation() }
+        .onChange(of: workspace.ignored, initial: true) { trends.checkExclusions(workspace.ignored) }
         .confirmationDialog("Clear storage history and pause recording?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Clear and Pause", role: .destructive) { trends.clear() }
             Button("Cancel", role: .cancel) {}
@@ -171,8 +181,7 @@ struct StorageTrendView: View {
                     .foregroundStyle(.secondary).font(.callout)
             }
             if growth.increases.isEmpty {
-                Text(trends.watching.isEmpty ? "Choose folders below to see future changes." :
-                        "No comparable increases yet. Use Measure Now below to check tracked folders.")
+                Text("There’s no matching growth history yet. Investigate current sizes and choose folders below to compare future changes.")
             } else {
                 ForEach(growth.increases, id: \.folder) { item in
                     Divider()
@@ -197,7 +206,7 @@ struct StorageTrendView: View {
     }
 
     private func reviewButton(_ folder: TrackedFolder) -> some View {
-        Button(folder.reviewTitle) { folder.review(in: workspace) }
+        Button(folder.reviewTitle) { folder.review(in: workspace, home: trends.home) }
             .help("Review \(folder.name) in \(folder.reviewTitle)")
             .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
             .disabled(workspace.locked)
@@ -246,8 +255,9 @@ struct StorageTrendView: View {
 
     private var folders: some View {
         let changes = trends.history.changes(since: start, until: .now)
-        let ranked = TrackedFolder.allCases.filter(trends.watching.contains).sorted {
-            (changes[$0] ?? .min) > (changes[$1] ?? .min)
+        let ranked = trends.watching.sorted {
+            let left = changes[$0] ?? .min, right = changes[$1] ?? .min
+            return left == right ? $0.name < $1.name : left > right
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -255,14 +265,26 @@ struct StorageTrendView: View {
                 Spacer()
                 if trends.measuring { ProgressView().controlSize(.small) }
                 Button("Measure Now") { trends.measureFolders() }
-                    .disabled(trends.watching.isEmpty || trends.measuring)
+                    .disabled(trends.watching.isEmpty || trends.measuring || trends.investigating != nil)
+                Button("Add Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.resolvesAliases = false
+                    panel.message = "Choose a local home folder to track. Its relative path and allocated sizes will be saved on this Mac."
+                    panel.prompt = "Track Folder"
+                    if panel.runModal() == .OK, let folder = panel.url { trends.addFolder(folder) }
+                }
                 Menu("Choose Folders") {
-                    ForEach(TrackedFolder.allCases, id: \.self) { folder in
+                    ForEach(TrackedFolder.presets, id: \.self) { folder in
                         Toggle(folder.name, isOn: Binding(get: { trends.watching.contains(folder) },
                             set: { trends.setWatching(folder, enabled: $0) }))
                     }
                 }.fixedSize()
             }.disabled(!trends.recording)
+            if let warning = trends.folderWarning {
+                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
             Text("Selected folders are measured locally every six hours while TidyBeacon runs. macOS may ask for access. Deselect a folder to forget its readings.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let largest = ranked.first(where: { !trends.unavailable.contains($0) }),
@@ -285,7 +307,7 @@ struct StorageTrendView: View {
         let readings = trends.history.measurements.filter { $0.folder == folder && $0.date >= start }
         let url = folder.location(in: trends.home)
         return HStack(spacing: 12) {
-            Label(folder.name, systemImage: "folder").help(shortPath(url))
+            Label(folder.name, systemImage: "folder").lineLimit(1).truncationMode(.middle).help(shortPath(url))
             Spacer()
             if trends.unavailable.contains(folder) {
                 Text("Unavailable").foregroundStyle(.secondary)
@@ -306,6 +328,12 @@ struct StorageTrendView: View {
                 RevealButton(url: url)
             } else {
                 Text(trends.measuring ? "Measuring…" : "No readings in this period").foregroundStyle(.secondary)
+            }
+            if case .custom = folder {
+                Button { trends.setWatching(folder, enabled: false) } label: {
+                    Image(systemName: "minus.circle")
+                }.buttonStyle(.borderless).accessibilityLabel("Stop tracking \(folder.name)")
+                    .help("Stop tracking and forget this folder’s readings")
             }
         }.monospacedDigit().padding(.vertical, 3)
     }

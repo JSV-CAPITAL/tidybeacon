@@ -64,6 +64,29 @@ final class Maintenance {
     var ignoredUpdates: Set<String> {
         didSet { defaults.set(ignoredUpdates.sorted(), forKey: "ignoredUpdates") }
     }
+    var deferredUpdates: [String: UpdateDeferral] {
+        didSet {
+            dueUpdates = Set(deferredUpdates.compactMap { key, value in
+                value.remindAt.map { $0 <= Date.now } == true ? key : nil
+            })
+            if let data = try? JSONEncoder().encode(deferredUpdates) { defaults.set(data, forKey: "deferredUpdates") }
+        }
+    }
+    private(set) var dueUpdates = Set<String>()
+    func visible(_ report: UpdateCheck) -> UpdateCheck {
+        report.visible(ignoring: ignoredUpdates, deferred: deferredUpdates)
+    }
+
+    func remindAboutUpdates(using health: HealthMonitor) {
+        let due = deferredUpdates.filter { $0.value.remindAt.map { $0 <= Date.now } == true && !ignoredUpdates.contains($0.key) }
+        let ids = Set(due.keys)
+        if ids != dueUpdates { dueUpdates = ids }
+        if let since = due.values.compactMap(\.remindAt).max() {
+            health.notify("updateReminder", title: "Review deferred app updates",
+                          body: "Check installed versions again in App Updates.", since: since)
+        }
+    }
+
     var updateSchedule: Cadence {
         didSet {
             if checkingVersions { interrupt() }
@@ -121,6 +144,9 @@ final class Maintenance {
         watchDownloads = defaults.bool(forKey: "malwareDownloads")
         mail = defaults.bool(forKey: "careMail")
         updates = defaults.bool(forKey: "careUpdates")
+        deferredUpdates = defaults.data(forKey: "deferredUpdates").flatMap {
+            try? JSONDecoder().decode([String: UpdateDeferral].self, from: $0)
+        } ?? [:]
         ignoredUpdates = Set(defaults.stringArray(forKey: "ignoredUpdates") ?? [])
         updateSchedule = Cadence(rawValue: defaults.string(forKey: "versionCadence") ?? "") ?? .off
         versionAnchor = defaults.object(forKey: "versionAnchor") as? Date ?? .now
@@ -163,6 +189,7 @@ final class Maintenance {
                         }
                         if !scopes.isEmpty { checkMalware(scopes, workspace: workspace, metrics: metrics) }
                     }
+                    remindAboutUpdates(using: metrics.health)
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {
                         metrics.health.notify("maintenance", title: "Time for a Mac checkup",
@@ -240,7 +267,7 @@ final class Maintenance {
             // Never replace a reviewed Homebrew selection with a catalog-only result.
             if workspace.updates == nil { workspace.updates = report }
             else { pendingVersions = report }
-            if report.excluding(ignoredUpdates).rows.contains(where: \.available) {
+            if visible(report).rows.contains(where: \.available) {
                 metrics.health.notify("versions", title: "App updates available to review",
                     body: "Open App Updates in TidyBeacon. Nothing was installed.", since: report.date)
             }

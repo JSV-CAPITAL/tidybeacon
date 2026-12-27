@@ -1,6 +1,6 @@
 import Foundation
 
-/// Optional, advisory release metadata. No installer, script or URL from a response is opened.
+/// Advisory metadata. Only a separately verified publisher package can enter the install queue.
 public struct AppRelease: Sendable {
     public let source: String
     public let version: String
@@ -8,6 +8,8 @@ public struct AppRelease: Sendable {
     public let destination: URL
     public let notes: String?
     let notesURL: URL?
+    private(set) var package: PublisherPackage?
+    private(set) var publisherUpgrade: PublisherUpdate?
     static let sizeLimit = 1_048_576
     public static var publisherNames: [String] { sources.values.map(\.name).sorted() }
 
@@ -27,7 +29,7 @@ public struct AppRelease: Sendable {
     }
 
     private struct Publisher: Sendable {
-        enum Format { case sparkle, chrome, firefox, code }
+        enum Format { case sparkle, chrome, firefox, code, github }
         let name: String
         let format: Format
         let endpoint: String
@@ -37,18 +39,39 @@ public struct AppRelease: Sendable {
 
     #if arch(arm64)
     private static let platform = "mac_arm64"
+    private static let vlc = "arm64"
     #else
     private static let platform = "mac"
+    private static let vlc = "intel64"
     #endif
 
     // Match both the stable product name and bundle ID. Never read a feed address from the app.
     private static let sources: [String: Publisher] = [
+        "org.m0k.transmission": .init(name: "Transmission", format: .sparkle, endpoint: "transmissionbt.com/appcast.xml",
+            website: "transmissionbt.com", notes: "github.com/transmission/transmission/releases"),
+        "ch.sudo.cyberduck": .init(name: "Cyberduck", format: .sparkle, endpoint: "version.cyberduck.io/changelog.rss",
+            website: "cyberduck.io", notes: "cyberduck.io/changelog"),
+        "org.videolan.vlc": .init(name: "VLC", format: .sparkle,
+            endpoint: "update.videolan.org/vlc/sparkle/vlc-\(vlc).xml",
+            website: "www.videolan.org/vlc/", notes: "www.videolan.org/developers/vlc-branch/NEWS"),
+        "eu.exelban.Stats": .init(name: "Stats", format: .github,
+            endpoint: "api.github.com/repos/exelban/stats/releases/latest", website: "github.com/exelban/stats",
+            notes: "github.com/exelban/stats/releases"),
+        "app.monitorcontrol.MonitorControl": .init(name: "MonitorControl", format: .github,
+            endpoint: "api.github.com/repos/MonitorControl/MonitorControl/releases/latest", website: "monitorcontrol.app",
+            notes: "github.com/MonitorControl/MonitorControl/releases"),
+        "fr.handbrake.HandBrake": .init(name: "HandBrake", format: .github,
+            endpoint: "api.github.com/repos/HandBrake/HandBrake/releases/latest", website: "handbrake.fr",
+            notes: "github.com/HandBrake/HandBrake/releases"),
+        "com.obsproject.obs-studio": .init(name: "OBS", format: .github,
+            endpoint: "api.github.com/repos/obsproject/obs-studio/releases/latest", website: "obsproject.com",
+            notes: "github.com/obsproject/obs-studio/releases"),
         "com.knollsoft.Rectangle": .init(name: "Rectangle", format: .sparkle,
             endpoint: "rectangleapp.com/downloads/updates.xml", website: "rectangleapp.com",
             notes: "github.com/rxhanson/Rectangle/releases"),
         "com.colliderli.iina": .init(name: "IINA", format: .sparkle, endpoint: "iina.io/appcast.xml",
             website: "iina.io", notes: "github.com/iina/iina/releases"),
-        "com.googlecode.iterm2": .init(name: "iTerm", format: .sparkle, endpoint: "iterm2.com/appcasts/final_modern.xml",
+        PublisherPackage.bundleID: .init(name: "iTerm", format: .sparkle, endpoint: PublisherPackage.feed,
             website: "iterm2.com", notes: "iterm2.com/downloads.html"),
         "com.microsoft.VSCode": .init(name: "Visual Studio Code", format: .code,
             endpoint: "update.code.visualstudio.com/api/releases/stable", website: "code.visualstudio.com",
@@ -108,7 +131,12 @@ public struct AppRelease: Sendable {
                 try Task.checkCancellation()
                 for (id, release) in entries {
                     let paths = release.source == "App Store" ? storeIDs[id] : direct[id]
-                    for path in paths ?? [] { result[path] = release }
+                    var checked = release
+                    if let package = release.package, !release.requiresNewerSystem, paths?.count == 1,
+                       let app = apps.first(where: { $0.url == paths?.first }) {
+                        checked.publisherUpgrade = PublisherUpdate(app: app, package: package)
+                    }
+                    for path in paths ?? [] { result[path] = checked }
                     matched += 1
                 }
             }
@@ -148,10 +176,22 @@ public struct AppRelease: Sendable {
               let page = URL(string: "https://" + publisher.website) else { return nil }
         var version: String?
         var minimum: String?
+        var package: PublisherPackage?
         switch publisher.format {
         case .sparkle:
-            guard let latest = appcast(data) else { return nil }
-            (version, minimum) = latest
+            guard let latest = appcast(data, id: id) else { return nil }
+            (version, minimum, package) = latest
+        case .github:
+            struct Release: Decodable {
+                struct Asset: Decodable { let name: String }
+                let draft, prerelease: Bool
+                let tag_name, html_url: String
+                let assets: [Asset]
+            }
+            guard let release = try? JSONDecoder().decode(Release.self, from: data),
+                  !release.draft, !release.prerelease, release.assets.contains(where: { $0.name.hasSuffix(".dmg") }),
+                  release.html_url == "https://\(publisher.notes)/tag/\(release.tag_name)" else { return nil }
+            version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
         case .code:
             version = (try? JSONDecoder().decode([String].self, from: data))?.first
         case .firefox:
@@ -163,16 +203,17 @@ public struct AppRelease: Sendable {
         }
         guard let version, AppVersion(version) != nil else { return nil }
         return Self(source: publisher.format == .sparkle ? "Sparkle" : "Publisher", version: version,
-                    minimumSystem: minimum, destination: page, notes: nil, notesURL: URL(string: "https://" + publisher.notes))
+                    minimumSystem: minimum, destination: page, notes: nil, notesURL: URL(string: "https://" + publisher.notes),
+                    package: package)
     }
 
-    private static func appcast(_ data: Data) -> (String, String?)? {
+    private static func appcast(_ data: Data, id: String) -> (String, String?, PublisherPackage?)? {
         guard let xml = String(data: data, encoding: .utf8), !xml.contains("\0"),
               !xml.contains("<!DOCTYPE"), !xml.contains("<!ENTITY"),
               let doc = try? XMLDocument(xmlString: xml, options: .nodeLoadExternalEntitiesNever),
               let root = doc.rootElement(), root.name == "rss",
               let channel = root.elements(forName: "channel").first else { return nil }
-        var newest: (version: AppVersion, display: String, minimum: String?)?
+        var newest: (version: AppVersion, display: String, minimum: String?, package: PublisherPackage?)?
         for item in channel.elements(forName: "item") {
             guard let enclosure = item.elements(forName: "enclosure").first else { continue }
             func field(_ key: String) -> String? {
@@ -183,11 +224,17 @@ public struct AppRelease: Sendable {
             guard field("channel") == nil, field("maximumSystemVersion") == nil, field("deltaFrom") == nil,
                   field("os").map({ $0 == "macos" }) != false,
                   let text = field("shortVersionString") ?? field("version"), text.contains("."),
-                  let version = AppVersion(text), newest.map({ version > $0.version }) ?? true else { continue }
+                  let version = AppVersion(text), newest.map({ version >= $0.version }) ?? true else { continue }
+            if newest?.version == version {
+                newest?.package = nil
+                continue
+            }
             let minimum = field("minimumSystemVersion")
             guard minimum.map({ AppVersion($0) != nil }) != false else { continue }
-            newest = (version, text, minimum)
+            let package = id == PublisherPackage.bundleID && minimum != nil && item.elements(forName: "enclosure").count == 1
+                ? PublisherPackage(enclosure: enclosure, version: text) : nil
+            newest = (version, text, minimum, package)
         }
-        return newest.map { ($0.display, $0.minimum) }
+        return newest.map { ($0.display, $0.minimum, $0.package) }
     }
 }

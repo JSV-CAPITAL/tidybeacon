@@ -97,6 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     weak var workspace: Workspace?
     var showDashboard: (() -> Void)?
     private var requestedMonitor: MonitorTab?
+    private var requestedUpdates = false
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await workspace?.verifyHandoffs() }
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -108,8 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let request = response.notification.request
         let storage = request.identifier == "diskcove.growth" || request.identifier == "diskcove.storage"
-        guard storage || request.identifier == "diskcove.health" else { return }
+        let updates = request.identifier == "diskcove.versions" || request.identifier == "diskcove.updateReminder"
+        guard storage || updates || request.identifier == "diskcove.health" else { return }
         await MainActor.run {
+            self.requestedUpdates = updates
             self.requestedMonitor = storage ? .storage : .health
             self.showDashboard?()
             self.openPendingMonitor()
@@ -122,8 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let workspace, let requestedMonitor else { return }
         self.requestedMonitor = nil
         guard !workspace.locked else { return }
-        workspace.monitorTab = requestedMonitor
-        workspace.page = .monitor
+        if requestedUpdates {
+            workspace.page = .updates
+        } else {
+            workspace.monitorTab = requestedMonitor
+            workspace.page = .monitor
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

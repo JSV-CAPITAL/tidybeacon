@@ -67,6 +67,59 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertTrue(store.release?.destination.path.hasSuffix("/app/id1234") == true)
     }
 
+    func testDeferringOneReleaseDoesNotHideTheNextOrAnotherApp() throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Example", id: "org.Example.Editor", store: false)
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let now = Date()
+        func report(_ version: String) -> UpdateCheck {
+            let match = CatalogMatch(app: app, status: .newer, latest: version, token: "example")
+            return UpdateCheck(rows: [UpdateRow(app: app, catalog: match, upgrade: nil, release: nil)],
+                               warnings: [], date: now, catalogFailed: false)
+        }
+        let row = try XCTUnwrap(report("2.0").rows.first)
+        let skipped = try XCTUnwrap(UpdateDeferral(row: row))
+        let snoozed = try XCTUnwrap(UpdateDeferral(row: row, remindAt: now + 60))
+        let saved = try JSONEncoder().encode(["org.example.editor": snoozed])
+        let deferred = try JSONDecoder().decode([String: UpdateDeferral].self, from: saved)
+        XCTAssertTrue(report("2.0.0").visible(ignoring: [], deferred: deferred, now: now).rows.isEmpty)
+        XCTAssertEqual(report("2").visible(ignoring: [], deferred: deferred, now: now + 60).rows.count, 1)
+        XCTAssertTrue(skipped.hides(row, now: now + 3600))
+        XCTAssertFalse(report("2.1").visible(ignoring: [], deferred: deferred, now: now).rows.isEmpty)
+        XCTAssertFalse(report("2").visible(ignoring: [], deferred: ["org.other": skipped]).rows.isEmpty)
+        XCTAssertNil(UpdateDeferral(row: try XCTUnwrap(report("unknown").rows.first)))
+    }
+
+    @MainActor func testHandoffDetectsOnlyAnUpdatedCopyAtTheOriginalPath() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Example", id: "org.example.app", store: false)
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let match = CatalogMatch(app: app, status: .newer, latest: "3.0", token: "editor")
+        let row = UpdateRow(app: app, catalog: match, upgrade: nil, release: nil)
+        let report = UpdateCheck(rows: [row], warnings: [], date: Date(), catalogFailed: false)
+        let url = app.url.appending(path: "Contents/Info.plist")
+        var plist = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: url))
+        for (version, id, changed, available) in [("2.0", "org.other", false, true),
+                                                  ("1.0", app.bundleID, false, true),
+                                                  ("2.0", app.bundleID, true, true),
+                                                  ("3.0", app.bundleID, true, false)] {
+            plist["CFBundleShortVersionString"] = version
+            plist["CFBundleIdentifier"] = id
+            try PropertyListEncoder().encode(plist).write(to: url, options: .atomic)
+            let next = await report.rechecking([row.id], using: apps)
+            XCTAssertEqual(next.verified[row.id], id == app.bundleID ? version : nil)
+            XCTAssertEqual(!next.changed.isEmpty, changed)
+            XCTAssertEqual(next.report.rows.first?.available, available)
+            XCTAssertEqual(next.report.date, report.date)
+            XCTAssertNil(next.report.rows.first?.installable)
+            let unwatched = await report.rechecking([], using: apps)
+            XCTAssertTrue(unwatched.verified.isEmpty)
+            XCTAssertTrue(unwatched.changed.isEmpty)
+        }
+    }
+
     func testStoreIgnoresIOSMismatchesAmbiguityAndBadVersions() {
         let row = #"{"kind":"mac-software","bundleId":"org.example.App","trackId":123,"version":"2.0"}"#
         func release(_ list: String) -> AppRelease? {
@@ -118,5 +171,86 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertNil(parse(#"{"LATEST_FIREFOX_VERSION":"116b4"}"#, "org.mozilla.firefox"))
         XCTAssertNil(parse(#"["5.0"]"#, "untrusted.source"))
         XCTAssertNil(parse(#"["5.0"]"# + String(repeating: " ", count: AppRelease.sizeLimit), "com.microsoft.VSCode"))
+    }
+
+    func testGitHubRequiresExpectedRepositoryStableReleaseAndMacAsset() {
+        let json = #"{"tag_name":"v3.1.6","draft":false,"prerelease":false,"html_url":"https://github.com/exelban/stats/releases/tag/v3.1.6","assets":[{"name":"Stats.dmg"}]}"#
+        func parse(_ text: String) -> AppRelease? {
+            AppRelease.publisherRelease(Data(text.utf8), id: "eu.exelban.Stats")
+        }
+        XCTAssertEqual(parse(json)?.version, "3.1.6")
+        XCTAssertEqual(parse(json)?.destination.absoluteString, "https://github.com/exelban/stats")
+        XCTAssertNil(parse(json)?.package)
+        for (from, to) in [("exelban", "someone"), ("false", "true"), (".dmg", ".exe"), ("v3.1.6", "3.1.6-rc1")] {
+            XCTAssertNil(parse(json.replacingOccurrences(of: from, with: to)))
+        }
+    }
+
+    func testOnlyExactStableITermPackageCanBeConsidered() throws {
+        let encoded = Data(repeating: 1, count: 64).base64EncodedString()
+        let item = """
+        <item><sparkle:minimumSystemVersion>13</sparkle:minimumSystemVersion>
+        <enclosure url="https://iterm2.com/downloads/stable/iTerm2-3_7_11.zip" length="12"
+        sparkle:version="3.7.11" sparkle:edSignature="\(encoded)"/></item>
+        """
+        func parse(_ content: String, id: String = PublisherPackage.bundleID) -> AppRelease? {
+            let xml = """
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>\(content)</channel></rss>
+            """
+            return AppRelease.publisherRelease(Data(xml.utf8), id: id)
+        }
+        let entry = try XCTUnwrap(parse(item))
+        XCTAssertEqual(entry.version, "3.7.11")
+        let archive = try XCTUnwrap(entry.package)
+        XCTAssertEqual(archive.bytes, 12)
+        XCTAssertFalse(archive.authentic(Data(repeating: 1, count: 12)))
+        XCTAssertFalse(archive.authentic(Data(repeating: 1, count: 13)))
+        XCTAssertNil(entry.publisherUpgrade)
+        XCTAssertNil(parse(item + item)?.package)
+        for id in ["ch.sudo.cyberduck", "org.videolan.vlc", "org.m0k.transmission"] {
+            XCTAssertEqual(parse(item, id: id)?.version, "3.7.11")
+            XCTAssertNil(parse(item, id: id)?.package)
+        }
+        for (from, to) in [("iterm2.com", "iterm2.com.example"), ("https:", "http:"), ("3_7_11", "3_7_12"),
+                           ("stable", "beta"), (encoded, "invalid"), ("12", "200000000"), (".zip", ".zip?q=1")] {
+            XCTAssertNil(parse(item.replacingOccurrences(of: from, with: to))?.package)
+        }
+        let home = try fixture()
+        try install(home, "iTerm", id: PublisherPackage.bundleID, store: false)
+        let app = try XCTUnwrap(Applications().inspect(home.appending(path: "iTerm.app")))
+        XCTAssertNil(PublisherUpdate(app: app, package: archive))
+    }
+
+    func testPublisherHelperTimeoutStopsBeforeInstallation() throws {
+        try PublisherUpdate.run("/usr/bin/true", [])
+        XCTAssertThrowsError(try PublisherUpdate.run("/bin/sleep", ["5"], timeout: .milliseconds(25))) {
+            XCTAssertTrue($0.localizedDescription.contains("timed out"))
+        }
+    }
+
+    func testPublisherSwapPreservesOldBundleAndRollsBackFailedVerification() throws {
+        let home = try fixture()
+        let stage = home.appending(path: "stage", directoryHint: .isDirectory)
+        for root in [home, stage] {
+            try install(root, "Example", id: "org.example.Fixture", store: false)
+        }
+        func inspect(_ root: URL) throws -> InstalledApp {
+            try XCTUnwrap(Applications().inspect(root.appending(path: "Example.app")))
+        }
+        let old = try inspect(home), new = try inspect(stage)
+        var verified = false
+        XCTAssertThrowsError(try PublisherUpdate.swap(old, new) { installed in
+            verified = true
+            XCTAssertEqual(installed.plistStamp, new.plistStamp)
+            return false
+        })
+        XCTAssertTrue(verified)
+        XCTAssertEqual(try inspect(home).plistStamp, old.plistStamp)
+        XCTAssertEqual(try inspect(stage).plistStamp, new.plistStamp)
+        try PublisherUpdate.swap(inspect(home), inspect(stage)) { $0.plistStamp == new.plistStamp }
+        XCTAssertEqual(try inspect(home).plistStamp, new.plistStamp)
+        XCTAssertEqual(try inspect(stage).plistStamp, old.plistStamp)
+        XCTAssertThrowsError(try PublisherUpdate.swap(old, new) { _ in XCTFail("Stale selection"); return true })
     }
 }

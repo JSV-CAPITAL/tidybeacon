@@ -120,10 +120,11 @@ struct ToolConfirmation: View {
                             Divider()
                         }
                         if let queue = plan.updates {
-                            Text("Update with Homebrew").font(.headline).foregroundStyle(Color.ocean)
+                            Text("App updates").font(.headline).foregroundStyle(Color.ocean)
+                            publisherNotice(queue)
                             ForEach(queue.items) { update in
                                 Text("\(update.name)  ·  \(update.installed) → \(update.latest)").fontWeight(.medium)
-                                Text("\(shortPath(update.appURL))  ·  homebrew/cask/\(update.token)").foregroundStyle(.secondary)
+                                Text("\(shortPath(update.appURL))  ·  \(update.source)").foregroundStyle(.secondary)
                                 Divider()
                             }
                         }
@@ -136,7 +137,7 @@ struct ToolConfirmation: View {
                     Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)
                 }
                 if plan.updates != nil {
-                    Toggle("Allow Homebrew to replace these apps. Updates can’t be undone.", isOn: $appsReviewed)
+                    Toggle("Allow the listed sources to replace these apps. TidyBeacon can’t undo an update.", isOn: $appsReviewed)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 actions("Run Selected", destructive: plan.cleanup != nil || !plan.helpers.isEmpty,
@@ -205,18 +206,19 @@ struct ToolConfirmation: View {
                 actions("Remove Downloads", destructive: false)
             case .upgrade(let queue):
                 Text(queue.items.count == 1 ? "Update this app?" : "Update \(queue.items.count) apps?").font(.title.bold())
-                Text("Save your work and quit these apps first. Homebrew replaces one app at a time. Running apps are skipped. TidyBeacon can stop between apps and can’t undo an update.")
+                Text("Save your work and quit these apps first. Each source replaces one app at a time. Running apps are skipped. TidyBeacon can stop between apps and can’t undo an update.")
+                publisherNotice(queue)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(queue.items) { update in
                             Text("\(update.name)  ·  \(update.installed) → \(update.latest)").font(.headline)
-                            Text("\(shortPath(update.appURL))  ·  homebrew/cask/\(update.token)")
+                            Text("\(shortPath(update.appURL))  ·  \(update.source)")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Divider()
                         }
                     }.textSelection(.enabled).padding(12)
                 }.frame(height: queue.items.count == 1 ? 95 : 215).panel(12)
-                actions("Update with Homebrew", destructive: false)
+                actions("Install Updates", destructive: false)
             case .leftovers(let items):
                 Text("Move possible leftovers to Trash?").font(.title.bold())
                 Text("An app in another location may still use these files. Removing preferences can reset settings. Check each path before continuing.")
@@ -244,6 +246,15 @@ struct ToolConfirmation: View {
                 actions("Prune Build Cache")
             }
         }.fixedSize(horizontal: false, vertical: true).frame(width: 500, alignment: .leading).padding(24)
+    }
+
+    @ViewBuilder private func publisherNotice(_ queue: UpdateQueue) -> some View {
+        ForEach(queue.items) { update in
+            if case .publisher(let app) = update {
+                Text("Download \(bytes(app.bytes)) from iterm2.com. TidyBeacon verifies the archive and signed app, then moves the old copy to Trash after replacement.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil) -> some View {

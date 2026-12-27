@@ -140,7 +140,7 @@ final class BrewUpdatesTests: XCTestCase {
         }
     }
 
-    func testSmartRunRechecksExpiredSelectionsAndCanStopBeforeUpgrade() throws {
+    func testSmartRunRechecksExpiredSelectionsAndCanStopBeforeUpgrade() async throws {
         let home = try fixture()
         let sample = Sample(root: home)
         try sample.install("1.0")
@@ -156,27 +156,27 @@ final class BrewUpdatesTests: XCTestCase {
             return "disabled services = {\n}"
         }
         let item = try XCTUnwrap(startup.scan().items.first)
-        let plan = try XCTUnwrap(CarePlan(cleanup: nil, helpers: [item], refresh: false, upgrades: [upgrade]))
+        let plan = try XCTUnwrap(CarePlan(cleanup: nil, helpers: [item], refresh: false, upgrades: [.brew(upgrade)]))
         XCTAssertNil(CarePlan(cleanup: nil, helpers: [item, item], refresh: false, upgrades: []))
         XCTAssertNil(CarePlan(cleanup: nil, helpers: [], refresh: false, upgrades: []))
-        XCTAssertNil(CarePlan(cleanup: nil, helpers: [], refresh: false, upgrades: [upgrade, upgrade]))
+        XCTAssertNil(CarePlan(cleanup: nil, helpers: [], refresh: false, upgrades: [.brew(upgrade), .brew(upgrade)]))
         XCTAssertEqual(plan.count, 2)
         XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [url.path])))
         try Data("changed".utf8).write(to: url)
-        func run(stop: Bool) -> [ActivityRecord] {
+        func run(stop: Bool) async -> [ActivityRecord] {
             let stopping = OSAllocatedUnfairLock(initialState: false)
-            return plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
+            return await plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
                                 mail: MailDownloads(home: home), startup: startup, malware: MalwareScanner(home: home),
                                 brew: brew, isRunning: { _ in false }, xcodeIsBusy: { false },
                                 shouldStop: { stopping.withLock { $0 } }) { _, _ in
                 if stop { stopping.withLock { $0 = true } }
             }
         }
-        let stopped = run(stop: true)
+        let stopped = await run(stop: true)
         XCTAssertEqual(stopped.map(\.kind), [.startupOff])
         XCTAssertTrue(stopped.first?.failed == true)
         XCTAssertEqual(try brew.scan().updates.first, upgrade)
-        let continued = run(stop: false)
+        let continued = await run(stop: false)
         XCTAssertEqual(continued.map(\.kind), [.startupOff, .upgrade])
         XCTAssertEqual(continued.map(\.failed), [true, false])
     }
@@ -254,7 +254,7 @@ final class BrewUpdatesTests: XCTestCase {
         XCTAssertTrue(try brew.scan().updates.isEmpty)
     }
 
-    func testQueueRechecksEveryAppAndStopsSafely() throws {
+    func testQueueRechecksEveryAppAndStopsSafely() async throws {
         let first = Sample(root: try fixture())
         let second = Sample(root: try fixture(), name: "Second")
         try first.install("1.0")
@@ -262,31 +262,30 @@ final class BrewUpdatesTests: XCTestCase {
         let a = try XCTUnwrap(first.backend().scan().updates.first)
         let b = try XCTUnwrap(second.backend().scan().updates.first)
         XCTAssertNil(UpdateQueue([]))
-        XCTAssertNil(UpdateQueue([a, a]))
-        let queue = try XCTUnwrap(UpdateQueue([a, b]))
+        XCTAssertNil(UpdateQueue([.brew(a), .brew(a)]))
+        let queue = try XCTUnwrap(UpdateQueue([.brew(a), .brew(b)]))
         var progress = [String]()
-        let uncertain = first.backend(onUpgrade: {}).install(queue, isRunning: { _ in false },
+        let uncertain = await queue.install(using: first.backend(onUpgrade: {}), isRunning: { _ in false },
             shouldStop: { false }) { _, name in progress.append(name) }
         XCTAssertEqual(progress, ["Example"])
         XCTAssertTrue(uncertain[0].failed)
         XCTAssertEqual(uncertain[1].updateSkip, "Previous install unconfirmed")
 
         progress.removeAll()
-        let stopped = first.backend(onUpgrade: { try first.install("2.0") }).install(queue,
+        let stopped = await queue.install(using: first.backend(onUpgrade: { try first.install("2.0") }),
             isRunning: { _ in false }, shouldStop: { !progress.isEmpty }) { _, name in progress.append(name) }
         XCTAssertEqual(progress, ["Example"])
         XCTAssertEqual(CleanupOutcome(stopped)?.completed, 1)
         XCTAssertEqual(stopped[1].updateSkip, "Queue stopped")
 
-        let running = second.backend().install(queue, isRunning: { _ in true },
+        let running = await queue.install(using: second.backend(), isRunning: { _ in true },
             shouldStop: { false }) { _, _ in }
         XCTAssertEqual(CleanupOutcome(running)?.skipped, 2)
         let saved = try JSONDecoder().decode([ActivityRecord].self, from: JSONEncoder().encode(running))
         XCTAssertEqual(saved.last?.updateSkip, "App is running")
 
         // The first receipt is no longer present at this prefix. A preflight failure can safely continue.
-        let verified = second.backend(onUpgrade: { try second.install("2.0", bundleID: b.bundleID) })
-            .install(queue, isRunning: { _ in false }, shouldStop: { false }) { _, _ in }
+        let verified = await queue.install(using: second.backend(onUpgrade: { try second.install("2.0", bundleID: b.bundleID) }), isRunning: { _ in false }, shouldStop: { false }) { _, _ in }
         XCTAssertEqual(verified.map(\.failed), [true, false])
         XCTAssertEqual(CleanupOutcome(verified)?.completed, 1)
     }

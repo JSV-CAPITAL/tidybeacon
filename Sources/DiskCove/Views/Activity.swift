@@ -143,7 +143,7 @@ struct Activity: View {
         default: "Completed"
         }
         let detail: String = switch outcome.kind {
-        case .upgrade: "Review each result below. Check any unconfirmed install in Homebrew before retrying."
+        case .upgrade: "Review each result below. Check the installation source before retrying an unconfirmed update."
         case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
         case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Restore eligible files below or in Finder."
@@ -162,7 +162,10 @@ struct Activity: View {
                     if let amount { Text("· \(amount)").font(.headline).monospacedDigit() }
                 }
                 Text(detail).font(.callout).foregroundStyle(.secondary)
-                if outcome.kind != .upgrade {
+                if outcome.kind == .upgrade && issue {
+                    Button("Review Remaining Updates…") { workspace.page = .updates }
+                        .help("Run a fresh check before selecting updates again.")
+                } else if outcome.kind != .upgrade {
                     space(before: outcome.freeBefore, after: outcome.freeAfter, change: outcome.freeSpaceChange)
                 }
             }.fixedSize(horizontal: false, vertical: true)
@@ -242,7 +245,7 @@ struct Activity: View {
         case .definitions: "ClamAV signatures updated"
         case .startupOn: "Startup enabled"
         case .startupOff: "Startup disabled"
-        case .upgrade: "Updated with Homebrew"
+        case .upgrade: "Update verified"
         }
     }
 }

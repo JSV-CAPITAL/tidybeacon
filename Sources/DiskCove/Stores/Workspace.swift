@@ -33,21 +33,40 @@ final class Workspace {
     }
     let trashInventory = TrashInventory()
     private(set) var trashRevision = 0
-    var includeStore = false
-    var includePublishers = false
+    var rememberSources = UserDefaults.standard.stringArray(forKey: "manualUpdateSources") != nil {
+        didSet { saveSources(resetReport: false) }
+    }
+    var includeStore = UserDefaults.standard.stringArray(forKey: "manualUpdateSources")?.contains("store") == true {
+        didSet { saveSources() }
+    }
+    var includePublishers = UserDefaults.standard.stringArray(forKey: "manualUpdateSources")?.contains("publisher") == true {
+        didSet { saveSources() }
+    }
+    var includeBrew = UserDefaults.standard.stringArray(forKey: "manualUpdateSources")?.contains("brew") == true {
+        didSet { saveSources() }
+    }
+    var verifyingUpdates = Set<URL>()
+    var verificationNote: String?
+    @ObservationIgnored var verificationTask: Task<Void, Never>?
     var systemUpdates: SystemUpdateReport?
     var updates: UpdateCheck? {
-        didSet { if oldValue?.date != updates?.date { selectedUpgrades.removeAll() } }
+        didSet {
+            if oldValue?.date != updates?.date {
+                selectedUpgrades.removeAll()
+                endVerification()
+                verificationNote = nil
+            }
+        }
     }
     var selectedUpgrades = Set<String>()
     var selectedHelpers = Set<URL>()
     var refreshDefinitions = false
     var lastRun: CareOutcome?
-    var visibleUpdates: UpdateCheck? { updates?.excluding(maintenance.ignoredUpdates) }
+    var visibleUpdates: UpdateCheck? { updates.map(maintenance.visible) }
 
     func checks(for report: CareReport) -> [CareCheck] {
         guard let versions = report.updates else { return report.checks }
-        let current = CareCheck.updates(versions.excluding(maintenance.ignoredUpdates), enabled: true)
+        let current = CareCheck.updates(displayedVersions(versions), enabled: true)
         return report.checks.map { $0.id == .updates ? current : $0 }
     }
     var cloudReport: CloudReport?
@@ -58,12 +77,6 @@ final class Workspace {
     private(set) var detections: [MalwareFinding] = []
     var protectionNotice: String?
     var privacySearch = ""
-    var includeBrew = false {
-        didSet {
-            if !includeBrew { selectedUpgrades.removeAll() }
-            if !includeBrew, updates?.rows.contains(where: { $0.upgrade != nil }) == true { updates = nil }
-        }
-    }
     var careCategory = CareCategory.cleanup
     var showingSuggestions = false
     var confirmingRescan = false
@@ -553,8 +566,8 @@ final class Workspace {
             total = plan.count
             runningTasks = true
         case .upgrade(let queue):
-            let eligible = visibleUpdates?.rows.compactMap(\.upgrade) ?? []
-            guard includeBrew, queue.items.allSatisfy(eligible.contains) else {
+            let eligible = visibleUpdates?.rows.compactMap(\.installable) ?? []
+            guard queue.items.allSatisfy({ $0.enabled(brew: includeBrew, publishers: includePublishers) && eligible.contains($0) }) else {
                 error = "The update selection changed. Check for updates again."
                 return
             }
@@ -608,7 +621,7 @@ final class Workspace {
                 }
                 switch request.action {
                 case .smart(let plan):
-                    return plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
+                    return await plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                                       startup: startup, malware: malware, brew: brew,
                                       isRunning: appIsRunning, xcodeIsBusy: xcodeIsBusy,
                                       shouldStop: stopping, record: record, progress: progress)
@@ -637,7 +650,7 @@ final class Workspace {
                         return [.startup(item, enabled: enabled, error: nil)]
                     } catch { return [.startup(item, enabled: enabled, error: error.localizedDescription)] }
                 case .upgrade(let queue):
-                    return brew.install(queue, isRunning: appIsRunning,
+                    return await queue.install(using: brew, isRunning: appIsRunning,
                                         shouldStop: stopping, onResult: record, progress: progress)
                 case .leftovers(let items):
                     return leftovers.clean(items, isKnown: appIsKnown, batch: batch).map(ActivityRecord.tool)

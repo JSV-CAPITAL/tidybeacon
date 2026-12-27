@@ -75,7 +75,7 @@ public struct AppCatalog: Sendable {
         }
     }
 
-    private static func session(timeout: TimeInterval) -> URLSession {
+    static func session(timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout * 2

@@ -52,9 +52,7 @@ public struct UpdateCheck: Sendable {
     public let catalogFailed: Bool
 
     public func excluding(_ bundleIDs: Set<String>) -> Self {
-        guard !bundleIDs.isEmpty else { return self }
-        return Self(rows: rows.filter { !bundleIDs.contains($0.app.bundleID.lowercased()) },
-                    warnings: warnings, date: date, catalogFailed: catalogFailed)
+        visible(ignoring: bundleIDs, deferred: [:])
     }
 
     public static func run(apps: Applications, catalog: AppCatalog, brew: BrewUpdates?,

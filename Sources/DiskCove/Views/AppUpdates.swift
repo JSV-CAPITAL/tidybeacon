@@ -13,8 +13,8 @@ private enum UpdateFilter: String, CaseIterable {
         switch self {
         case .all: true
         case .available: row.available
-        case .eligible: row.upgrade != nil
-        case .manual: row.available && row.upgrade == nil
+        case .eligible: row.installable != nil
+        case .manual: row.available && row.installable == nil
         case .unchecked: !row.checked && !row.incompatible
         case .incompatible: row.incompatible
         }
@@ -71,6 +71,21 @@ struct AppUpdates: View {
 
             SystemUpdateCheck(workspace: workspace)
             VersionSchedule(workspace: workspace)
+            if !workspace.verifyingUpdates.isEmpty || workspace.verificationNote != nil {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let note = workspace.verificationNote { Text(note).lineLimit(2).help(note) }
+                        if !workspace.verifyingUpdates.isEmpty {
+                            Text("Checking installed versions locally for up to 10 minutes…").foregroundStyle(.secondary)
+                        }
+                    }.font(.callout)
+                    Spacer()
+                    Button(workspace.verifyingUpdates.isEmpty ? "Dismiss" : "Stop Checking") {
+                        workspace.endVerification()
+                        workspace.verificationNote = nil
+                    }
+                }
+            }
             if let report = workspace.visibleUpdates {
                 if !report.warnings.isEmpty {
                     UpdateWarnings(warnings: report.warnings)
@@ -83,9 +98,9 @@ struct AppUpdates: View {
                                "TidyBeacon downloads the public Homebrew catalog and matches versions on this Mac. It sends no app identifiers for this comparison.")
                         detail("macwindow", "Expand your coverage",
                                "Open Sources to check purchases with Apple and supported releases with publishers, including selected Sparkle feeds. Review available updates and release notes before opening the official update channel.")
-                        if workspace.brew.available {
+                        if workspace.brew.available || workspace.includePublishers {
                             detail("shippingbox", "Review one or more updates",
-                                   "Enable Homebrew in Sources to update eligible apps here. Other apps update through the App Store or their own updater.")
+                                   "Choose supported publishers or Homebrew in Sources. Review eligible updates together and check each result in Activity.")
                         }
                     }.padding(20).frame(maxWidth: .infinity, alignment: .leading).panel()
                 }
@@ -94,18 +109,29 @@ struct AppUpdates: View {
             details = nil
             selection.removeAll()
         }.sheet(item: $details) { row in
-            UpdateDetails(row: row, applications: workspace.applications)
+            UpdateDetails(original: row, workspace: workspace)
         }
     }
 
     @ViewBuilder private var ignoredMenu: some View {
-        if !maintenance.ignoredUpdates.isEmpty {
-            Menu("Ignored (\(maintenance.ignoredUpdates.count))") {
+        let count = maintenance.ignoredUpdates.count + maintenance.deferredUpdates.count
+        if count > 0 {
+            Menu("Hidden (\(count))") {
+                ForEach(maintenance.deferredUpdates.keys.sorted(), id: \.self) { key in
+                    if let choice = maintenance.deferredUpdates[key] {
+                        let name = workspace.updates?.rows.first { $0.app.bundleID.lowercased() == key }?.app.name ?? key
+                        let reminder = choice.remindAt.map { " · \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
+                        Button("Show \(name) \(choice.version)\(reminder)") { maintenance.deferredUpdates[key] = nil }
+                    }
+                }
                 ForEach(maintenance.ignoredUpdates.sorted(), id: \.self) { id in
                     Button("Show \(id)") { maintenance.ignoredUpdates.remove(id) }
                 }
                 Divider()
-                Button("Show All") { maintenance.ignoredUpdates.removeAll() }
+                Button("Show All") {
+                    maintenance.ignoredUpdates.removeAll()
+                    maintenance.deferredUpdates.removeAll()
+                }
             }.fixedSize().disabled(workspace.locked)
         }
     }
@@ -124,7 +150,7 @@ struct AppUpdates: View {
         let matches = report.rows.filter {
             (query.isEmpty || $0.app.name.localizedCaseInsensitiveContains(query)) && filter.includes($0)
         }
-        let eligible = matches.compactMap(\.upgrade)
+        let eligible = matches.compactMap(\.installable)
         let selected = eligible.filter { selection.contains($0.appURL) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -136,7 +162,7 @@ struct AppUpdates: View {
             }
             if !eligible.isEmpty {
                 HStack {
-                    Text("\(eligible.count) eligible · Homebrew").font(.headline)
+                    Text("\(eligible.count) eligible to install").font(.headline)
                     Spacer()
                     if !selected.isEmpty {
                         Button("Clear") { selection.removeAll() }
@@ -147,12 +173,12 @@ struct AppUpdates: View {
                             .buttonStyle(.borderedProminent)
                     }
                 }.disabled(workspace.locked)
-            } else if workspace.includeBrew {
-                Text("No eligible upgrades shown. Use Check Again to verify Homebrew packages.")
+            } else if workspace.includeBrew || workspace.includePublishers {
+                Text("No eligible in-app updates shown. Check the source or use the app’s updater.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if matches.isEmpty {
-                let empty = workspace.updates?.rows.isEmpty == true ? "No supported apps found" : "All apps ignored"
+                let empty = workspace.updates?.rows.isEmpty == true ? "No supported apps found" : "All results hidden"
                 ContentUnavailableView(report.rows.isEmpty ? empty : "No results for this filter",
                     systemImage: "magnifyingglass", description: Text("Only readable apps in Applications and ~/Applications are listed."))
             } else {
@@ -160,7 +186,7 @@ struct AppUpdates: View {
                     LazyVStack(spacing: 0) {
                         ForEach(matches.sorted { $0.available && !$1.available }) { row in
                             HStack(spacing: 12) {
-                                if row.upgrade != nil {
+                                if row.installable != nil {
                                     Toggle("Select \(row.app.name)", isOn: Binding(get: { selection.contains(row.id) },
                                         set: { if $0 { selection.insert(row.id) } else { selection.remove(row.id) } }))
                                         .labelsHidden().disabled(workspace.locked)
@@ -183,7 +209,14 @@ struct AppUpdates: View {
                                     if let notes = row.releaseNotes { Link("Release Notes ↗", destination: notes) }
                                     Button("Show in Finder") { reveal(row.id) }
                                     Divider()
+                                    if let version = row.offeredVersion, row.available {
+                                        Button("Skip Version \(version)") { deferRow(row) }
+                                        Button("Remind Me Tomorrow") { deferRow(row, days: 1) }
+                                        Button("Remind Me in a Week") { deferRow(row, days: 7) }
+                                        Divider()
+                                    }
                                     Button("Ignore Updates for \(row.app.name)") {
+                                        maintenance.deferredUpdates.removeValue(forKey: row.app.bundleID.lowercased())
                                         maintenance.ignoredUpdates.insert(row.app.bundleID.lowercased())
                                         selection.formIntersection(workspace.visibleUpdates?.rows.map(\.id) ?? [])
                                         workspace.selectedUpgrades.formIntersection(workspace.eligibleUpgrades.map(\.id))
@@ -196,13 +229,19 @@ struct AppUpdates: View {
                     }.padding(.horizontal, 16)
                 }.panel()
             }
-            Text("Open ⓘ for release notes and to verify a version after updating. Only eligible Homebrew apps can update here.")
+            Text("Use ⓘ for details or ••• to skip a release or set a reminder. Manual updates are rechecked locally.")
                 .font(.callout).foregroundStyle(.secondary)
         }.onChange(of: query) { selection.removeAll() }
         .onChange(of: filter) { selection.removeAll() }
     }
 
-    private func review(_ items: [BrewUpdate]) {
+    private func deferRow(_ row: UpdateRow, days: Int? = nil) {
+        guard !workspace.locked else { return }
+        workspace.deferUpdate(row, until: days.flatMap { Calendar.current.date(byAdding: .day, value: $0, to: .now) })
+        selection.formIntersection(workspace.visibleUpdates?.rows.map(\.id) ?? [])
+    }
+
+    private func review(_ items: [AppUpgrade]) {
         guard let queue = UpdateQueue(items) else {
             workspace.error = "Multiple copies match the same app. Review each copy separately."
             return
@@ -211,7 +250,7 @@ struct AppUpdates: View {
     }
 
     private func version(_ row: UpdateRow) -> String {
-        if let update = row.upgrade { return "\(update.installed) → \(update.latest) · Homebrew" }
+        if let update = row.installable { return "\(update.installed) → \(update.latest) · \(update.source)" }
         let current = row.app.version.isEmpty ? "Version unknown" : row.app.version
         if let release = row.release {
             if row.incompatible, let minimum = release.minimumSystem {
@@ -229,26 +268,24 @@ struct AppUpdates: View {
     }
 
     @ViewBuilder private func action(_ row: UpdateRow) -> some View {
-        if let update = row.upgrade {
+        if let update = row.installable {
             Button("Review Update…") { review([update]) }
                 .disabled(workspace.locked)
         } else if row.incompatible {
             Button("Requirements…") { details = row }
         } else if let release = row.release {
-            Link(release.source == "App Store" ? "App Store ↗" : "Publisher ↗", destination: release.destination)
+            Button(release.source == "App Store" ? "App Store ↗" : "Publisher ↗") { workspace.openUpdate(release.destination, for: row) }
         } else if row.catalog?.status == .appStore {
             Button("App Store ↗") { openStore() }
         } else if row.available, let match = row.catalog, let url = match.publisherURL ?? match.releaseURL {
-            Link(match.publisherURL == nil ? "Release Info ↗" : "Publisher ↗", destination: url)
+            Button(match.publisherURL == nil ? "Release Info ↗" : "Publisher ↗") { workspace.openUpdate(url, for: row) }
         } else if row.app.declaresSparkle {
             Button("Show App") { reveal(row.id) }.help("Open the app in Finder and choose Check for Updates in its app menu.")
         }
     }
 
     private func openStore() {
-        if !NSWorkspace.shared.open(URL(string: "macappstore://showUpdatesPage")!) {
-            workspace.error = "Open the App Store and choose Updates in the sidebar."
-        }
+        workspace.openUpdate(URL(string: "macappstore://showUpdatesPage")!)
     }
 }
 
@@ -274,11 +311,18 @@ struct VersionSchedule: View {
             }
             Text("Scheduled checks use only the public catalog while TidyBeacon is open. They never install updates.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !settings.dueUpdates.isEmpty {
+                HStack {
+                    Label("Update reminders due · \(settings.dueUpdates.count)", systemImage: "bell")
+                    Button("Check Again") { workspace.page = .updates; workspace.checkUpdates() }.disabled(workspace.locked)
+                    Button("Dismiss") { for id in settings.dueUpdates { settings.deferredUpdates[id] = nil } }
+                }
+            }
             if let problem = settings.versionProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if let check, workspace.page == .assistant || settings.pendingVersions != nil {
-                let count = check.excluding(settings.ignoredUpdates).rows.filter(\.available).count
+                let count = settings.visible(check).rows.filter(\.available).count
                 HStack {
                     Text("\(check.catalogFailed && count == 0 ? "Catalog unavailable" : versionCount(count)) · \(check.date.formatted(date: .abbreviated, time: .shortened))")
                     Spacer()

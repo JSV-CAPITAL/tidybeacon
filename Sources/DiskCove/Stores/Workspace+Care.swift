@@ -6,9 +6,9 @@ extension Workspace {
         (picks[.overview]?.count ?? 0) + selectedHelpers.count + selectedUpgrades.count + (refreshDefinitions ? 1 : 0)
     }
 
-    var eligibleUpgrades: [BrewUpdate] {
-        guard includeBrew, let versions = care?.updates, versions.date == updates?.date else { return [] }
-        return versions.excluding(maintenance.ignoredUpdates).rows.compactMap(\.upgrade)
+    var eligibleUpgrades: [AppUpgrade] {
+        guard let versions = care?.updates, versions.date == updates?.date else { return [] }
+        return displayedVersions(versions).rows.compactMap(\.installable).filter { $0.enabled(brew: includeBrew, publishers: includePublishers) }
     }
 
     var eligibleHelpers: [StartupItem] {
