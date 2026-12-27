@@ -72,6 +72,22 @@ final class BrewUpdatesTests: XCTestCase {
         }
     }
 
+    func testManagerReadsHomebrewReceiptWithoutRunningBrew() throws {
+        let sample = Sample(root: try fixture())
+        try sample.install("1.0")
+        let executable = sample.app.appending(path: "Contents/MacOS/Example")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let apps = Applications(home: sample.root.appending(path: "Home"), applications: sample.applications)
+        let brew = BrewUpdates(prefix: sample.root, applications: sample.applications) { _ in
+            XCTFail("A local inventory must not contact Homebrew")
+            return Data()
+        }
+        let report = try apps.manager(measuring: .name, ignoring: .init(), brew: brew)
+        XCTAssertEqual(report.sources[sample.app], "Homebrew receipt")
+    }
+
     func testAmbiguousInstalledDefinitionsDoNotInvokeHomebrew() throws {
         let sample = Sample(root: try fixture())
         try sample.install("1.0")

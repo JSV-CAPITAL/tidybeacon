@@ -153,15 +153,13 @@ public struct SmartCleanup: Sendable {
                           progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
             execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                     isRunning: isRunning, xcodeIsBusy: xcodeIsBusy, shouldStop: shouldStop,
-                    record: record, progress: progress, moveFile: TrashRecovery.trash) { url in
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            }
+                    record: record, progress: progress, moveFile: TrashRecovery.trash, moveFolder: TrashRecovery.moveToTrash)
         }
 
         func execute(ignoring ignored: IgnoreList, browsers: BrowserStorage, xcode: XcodeStorage,
                      mail: MailDownloads, isRunning: (String) -> Bool, xcodeIsBusy: () -> Bool,
                      shouldStop: () -> Bool, record: (ActivityRecord) -> Void = { _ in }, progress: (Int, String) -> Void,
-                     moveFile: (URL) throws -> TrashRecovery?, moveFolder: (URL) throws -> Void) -> [ActivityRecord] {
+                     moveFile: (URL) throws -> TrashRecovery?, moveFolder: (URL) throws -> URL?) -> [ActivityRecord] {
             var records = [ActivityRecord]()
             for plan in filePlans {
                 let offset = records.count
@@ -186,11 +184,8 @@ public struct SmartCleanup: Sendable {
                     } else {
                         switch section.id {
                         case .advanced:
-                            results = AdvancedStorage(home: home).clean([item], ignoring: ignored, isRunning: isRunning) { url, file in
-                                if file { return try moveFile(url) }
-                                try moveFolder(url)
-                                return nil
-                            }
+                            results = AdvancedStorage(home: home).clean([item], ignoring: ignored, isRunning: isRunning,
+                                                                        moveFile: moveFile, moveFolder: moveFolder)
                         case .browser: results = browsers.clean([item], isRunning: isRunning, move: moveFolder)
                         case .xcode: results = xcode.clean([item], isBusy: xcodeIsBusy, move: moveFolder)
                         case .mail: results = mail.clean([item], isRunning: isRunning, move: moveFile)
@@ -217,7 +212,7 @@ public extension ActivityRecord {
     }
 
     static func tool(_ result: ToolReceipt) -> Self {
-        Self(.trash, title: result.item.label, detail: result.item.url.path,
+        Self(.trash, title: result.recovery?.original.lastPathComponent ?? result.item.label, detail: result.item.url.path,
              bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
     }
 }

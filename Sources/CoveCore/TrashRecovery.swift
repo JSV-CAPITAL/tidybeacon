@@ -1,7 +1,8 @@
+import AppKit
 import Darwin
 import Foundation
 
-/// A receipt for a single regular file moved into this account's home Trash.
+/// A receipt for a regular file or a verified cache or build folder in this account's home Trash.
 public struct TrashRecovery: Identifiable, Sendable {
     struct Ticket: Codable, Sendable {
         let id: UUID
@@ -9,9 +10,11 @@ public struct TrashRecovery: Identifiable, Sendable {
         let parent: Stamp
         let file: Stamp
         let size: Int64
+        var tree: Data?
     }
 
     public var id: UUID { ticket.id }
+    public var isFolder: Bool { ticket.tree != nil }
     public let original: URL
     public let trashed: URL
     let ticket: Ticket
@@ -23,8 +26,17 @@ public struct TrashRecovery: Identifiable, Sendable {
         }
         guard safe(ticket.name), ticket.size > 0, path.hasPrefix(home.path + "/") else { return nil }
         let parts = path.dropFirst(home.path.count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, parts.allSatisfy(safe),
-              !parts.dropLast().contains(where: { ["applications", "node_modules", "deriveddata", "vendor"].contains($0.lowercased()) })
+        guard parts.count >= 2, parts.allSatisfy(safe) else { return nil }
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        if let tree = ticket.tree {
+            let original = URL(filePath: path, directoryHint: .isDirectory)
+            guard tree.count == 32, original.path == path, path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  BrowserStorage(home: home).browser(for: original) != nil || XcodeStorage(home: home).isOutputPath(original)
+                    || AdvancedStorage(home: home).desktopCache(at: original) != nil
+            else { return nil }
+            return Self(original: original, trashed: bin.appending(component: ticket.name, directoryHint: .isDirectory), ticket: ticket)
+        }
+        guard !parts.dropLast().contains(where: { ["applications", "node_modules", "deriveddata", "vendor"].contains($0.lowercased()) })
         else { return nil }
         if parts[0].lowercased() == "library" {
             let mail = ["Library", "Containers", "com.apple.mail", "Data", "Library", "Mail Downloads"]
@@ -32,18 +44,35 @@ public struct TrashRecovery: Identifiable, Sendable {
                 && UUID(uuidString: parts[mail.count]) != nil
             guard attachment || (parts.count >= 3 && ["Caches", "Logs"].contains(parts[1])) else { return nil }
         }
-        let target = home.appending(path: ".Trash", directoryHint: .isDirectory)
-            .appending(component: ticket.name, directoryHint: .notDirectory)
+        let target = bin.appending(component: ticket.name, directoryHint: .notDirectory)
         return Self(original: URL(filePath: path, directoryHint: .notDirectory), trashed: target, ticket: ticket)
     }
 
     static func trash(_ url: URL) throws -> Self? {
         let bin = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".Trash", directoryHint: .isDirectory)
-        return try record(url, bin: bin) { source in
-            var destination: NSURL?
-            try FileManager.default.trashItem(at: source, resultingItemURL: &destination)
-            return destination as URL?
-        }
+        return try record(url, bin: bin, move: moveToTrash)
+    }
+
+    static func moveToTrash(_ source: URL) throws -> URL? {
+        var destination: NSURL?
+        try FileManager.default.trashItem(at: source, resultingItemURL: &destination)
+        return destination as URL?
+    }
+
+    static func recordFolder(_ item: ToolItem, home: URL, move: (URL) throws -> URL?) throws -> Self? {
+        let parent = item.url.deletingLastPathComponent()
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        guard let directory = directoryInfo(parent), directory.st_uid == getuid(),
+              let before = directoryInfo(item.url), before.st_uid == getuid() else { throw RecoveryError.changed }
+        // A successful move can still lack a receipt, e.g. linked frameworks or an inaccessible Trash.
+        guard let target = try move(item.url), let tree = item.recoveryTree, target.isFileURL,
+              target.deletingLastPathComponent().pathComponents == bin.pathComponents,
+              let trash = directoryInfo(bin), trash.st_uid == getuid(),
+              let after = directoryInfo(target), sameObject(Stamp(before), after),
+              let current = directoryInfo(parent), sameObject(Stamp(directory), current) else { return nil }
+        let ticket = Ticket(id: UUID(), name: target.lastPathComponent, parent: Stamp(directory),
+                            file: Stamp(after), size: after.st_size, tree: tree)
+        return reopen(ticket, path: item.url.path, home: home)
     }
 
     static func record(_ source: URL, bin: URL, move: (URL) throws -> URL?) throws -> Self? {
@@ -72,6 +101,12 @@ public struct TrashRecovery: Identifiable, Sendable {
     var canRestore: Bool { (try? checkAndRestore(move: false)) != nil }
     public func isAvailable() async -> Bool { canRestore }
 
+    public func unavailableReason(ignoring ignored: IgnoreList) -> String? {
+        guard !isIgnored(by: ignored) else { return RecoveryError.ignored.localizedDescription }
+        do { try checkAndRestore(move: false); return nil }
+        catch { return error.localizedDescription }
+    }
+
     public func restore() throws { try checkAndRestore(move: true) }
 
     public func isIgnored(by ignored: IgnoreList) -> Bool {
@@ -95,7 +130,15 @@ public struct TrashRecovery: Identifiable, Sendable {
         }
     }
 
-    private func checkAndRestore(move: Bool) throws {
+    private func eligible(_ info: stat) -> Bool {
+        if !isFolder { return FileItem.eligible(info) }
+        return info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid()
+            && info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0
+    }
+
+    func checkAndRestore(move: Bool,
+                         isRunning: (String) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty },
+                         xcodeBusy: () -> Bool = XcodeStorage.isBusy) throws {
         func openFolder(_ url: URL) throws -> Int32 {
             let fd = url.deletingLastPathComponent().withUnsafeFileSystemRepresentation {
                 $0.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY) } ?? -1
@@ -112,20 +155,37 @@ public struct TrashRecovery: Identifiable, Sendable {
         let name = trashed.lastPathComponent
         guard fstat(from, &dir) == 0, dir.st_uid == getuid(),
               fstat(to, &dir) == 0, dir.st_uid == getuid(), Self.sameObject(ticket.parent, dir),
-              fstatat(from, name, &item, AT_SYMLINK_NOFOLLOW) == 0, FileItem.eligible(item),
+              fstatat(from, name, &item, AT_SYMLINK_NOFOLLOW) == 0, eligible(item),
               Stamp(item) == ticket.file, item.st_size == ticket.size else {
             throw RecoveryError.changed
         }
-        guard move else {
-            guard fstatat(to, original.lastPathComponent, &item, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
-            else { throw RecoveryError.occupied }
-            return
+        guard fstatat(to, original.lastPathComponent, &item, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
+        else { throw RecoveryError.occupied }
+        if let tree = ticket.tree {
+            let home = trashed.deletingLastPathComponent().deletingLastPathComponent()
+            let browsers = BrowserStorage(home: home)
+            let advanced = AdvancedStorage(home: home)
+            if move && !directoryIsIdle(trashed) { throw RecoveryError.inUse }
+            guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
+            if let browser = browsers.browser(for: original) {
+                guard browsers.safe(original.deletingLastPathComponent()) else { throw RecoveryError.changed }
+                guard !browser.bundleIDs.contains(where: isRunning) else { throw RecoveryError.busy(browser.name) }
+            } else if let cache = advanced.desktopCache(at: original) {
+                guard advanced.safe(original.deletingLastPathComponent()) else { throw RecoveryError.changed }
+                guard !cache.running(isRunning) else { throw RecoveryError.busy("the app and its helpers") }
+            } else {
+                guard XcodeStorage(home: home).validParent(of: original) else { throw RecoveryError.changed }
+                guard !xcodeBusy() else { throw RecoveryError.build }
+            }
         }
+        guard move else { return }
         let held = openat(from, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard held >= 0 else { throw RecoveryError.changed }
         defer { close(held) }
-        guard fstat(held, &item) == 0, FileItem.eligible(item),
+        guard let parent = directoryInfo(original.deletingLastPathComponent()), Self.sameObject(ticket.parent, parent),
+              fstat(held, &item) == 0, eligible(item),
               Stamp(item) == ticket.file, item.st_size == ticket.size else { throw RecoveryError.changed }
+        try Task.checkCancellation()
         // Both directories are pinned and the kernel refuses to overwrite any destination.
         guard renameatx_np(from, name, to, original.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? RecoveryError.occupied : RecoveryError.changed
@@ -133,30 +193,36 @@ public struct TrashRecovery: Identifiable, Sendable {
         // Rename changes ctime. Compare the destination to the pinned file's new stamp.
         // If the outcome is ambiguous, never rename another item back over the source.
         guard restoredFileMatches(held, destination: to, before: item) else { throw RecoveryError.unverified }
+        if let tree = ticket.tree, (try? ToolItem.capture(original, label: "")?.recoveryTree) != tree {
+            throw RecoveryError.unverified
+        }
     }
 
     func restoredFileMatches(_ held: Int32, destination: Int32, before: stat) -> Bool {
         var after = stat(), installed = stat()
         guard let parent = directoryInfo(original.deletingLastPathComponent()), Self.sameObject(ticket.parent, parent),
-              fstat(held, &after) == 0, Self.sameObject(ticket.file, after), FileItem.eligible(after),
+              fstat(held, &after) == 0, Self.sameObject(ticket.file, after), eligible(after),
               after.st_size == ticket.size, after.st_mode == before.st_mode,
               after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
               after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
               fstatat(destination, original.lastPathComponent, &installed, AT_SYMLINK_NOFOLLOW) == 0,
-              FileItem.eligible(installed), installed.st_size == ticket.size, Stamp(installed) == Stamp(after)
+              eligible(installed), installed.st_size == ticket.size, Stamp(installed) == Stamp(after)
         else { return false }
         return true
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed, ignored, unverified
+        case occupied, changed, ignored, unverified, busy(String), build, inUse
 
         var errorDescription: String? {
             switch self {
             case .unverified: "Put Back couldn’t be verified. Check the original location and Trash in Finder before retrying."
-            case .ignored: "The file or its location is on the Ignore List."
+            case .ignored: "The item or its location is on the Ignore List."
+            case .busy(let app): "Quit \(app) before putting this folder back."
+            case .build: "Quit Xcode and finish active builds before putting this folder back."
+            case .inUse: "Couldn’t confirm that the folder is idle. Close any open files and try again."
             case .occupied: "Another item already uses that name. Nothing was replaced. Review both copies in Finder."
-            case .changed: "The file or its original folder changed or is unavailable. Check Trash in Finder."
+            case .changed: "The item, its contents or its original folder changed or is unavailable. Check Trash in Finder."
             }
         }
     }

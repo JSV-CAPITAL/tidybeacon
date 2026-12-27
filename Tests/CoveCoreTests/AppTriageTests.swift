@@ -3,12 +3,13 @@ import XCTest
 @testable import CoveCore
 
 final class AppTriageTests: XCTestCase {
-    private func install(_ name: String, in root: URL, size: Int = 4096) throws -> URL {
+    private func install(_ name: String, in root: URL, size: Int = 4096, id: String? = nil, version: String = "1.0") throws -> URL {
         let url = root.appending(path: "\(name).app", directoryHint: .isDirectory)
         let binary = url.appending(path: "Contents/MacOS/test")
         try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try PropertyListSerialization.data(fromPropertyList: [
-            "CFBundlePackageType": "APPL", "CFBundleIdentifier": "org.example.\(name)", "CFBundleExecutable": "test"
+            "CFBundlePackageType": "APPL", "CFBundleIdentifier": id ?? "org.example.\(name)",
+            "CFBundleExecutable": "test", "CFBundleShortVersionString": version
         ], format: .binary, options: 0)
         try data.write(to: url.appending(path: "Contents/Info.plist"))
         try Data(repeating: 7, count: size).write(to: binary)
@@ -71,5 +72,89 @@ final class AppTriageTests: XCTestCase {
         }
         do { _ = try await task.value; XCTFail("Cancelled scan produced a report") }
         catch is CancellationError {}
+    }
+
+    func testFootprintIncludesLibraryDataOnceAndKeepsIgnoredDataOutOfRanking() throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools")
+        let apps = Applications(home: root, applications: tools)
+        let light = try install("Light", in: tools)
+        let heavy = try install("Heavy", in: tools, size: 131_072)
+        let library = root.appending(path: "Library")
+        let support = library.appending(path: "Application Support/org.example.Light")
+        let cache = support.appending(path: "GPUCache")
+        let logs = library.appending(path: "Logs/org.example.Light")
+        for dir in [cache, logs] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: 262_144).write(to: dir.appending(path: "data_0"))
+        }
+        try Data("index".utf8).write(to: cache.appending(path: "index"))
+        let result = try apps.manager(measuring: .footprint, ignoring: .init())
+        XCTAssertEqual(result.matching("", order: .largest, inactiveOnly: false, running: []).first?.url, heavy)
+        XCTAssertEqual(result.matching("", order: .footprint, inactiveOnly: false, running: []).first?.url, light)
+        let expected = try [light, support, logs].map { try XCTUnwrap(ToolItem.allocatedSize($0)) }.reduce(0, +)
+        XCTAssertEqual(result.footprints[light], expected)
+        let app = try XCTUnwrap(result.apps.first { $0.url == light })
+        XCTAssertNil(AppPlan([app], extras: []))
+        XCTAssertEqual(try apps.managerReview(app, ignoring: .init()).footprint, expected)
+        let filtered = try apps.manager(measuring: .footprint, ignoring: IgnoreList(paths: [logs.path, cache.path]))
+        XCTAssertEqual(filtered.footprints[light], result.sizes[light])
+    }
+
+    func testVendorCopiesAreReadOnlyAndOlderOnlyForComparableVersions() throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools")
+        let vendor = tools.appending(path: "Vendor")
+        let apps = Applications(home: root, applications: tools)
+        let current = try install("Editor", in: tools, version: "2.10")
+        let old = try install("Archive", in: vendor, id: "org.example.Editor", version: "2.9")
+        let beta = try install("Beta", in: vendor, id: "org.example.Editor", version: "3.0-beta")
+        _ = try install("Other", in: tools)
+        _ = try install("Embedded", in: current.appending(path: "Contents"))
+        _ = try install("Outside", in: root)
+        try FileManager.default.createSymbolicLink(at: tools.appending(path: "Linked"), withDestinationURL: root)
+        let receipt = old.appending(path: "Contents/_MASReceipt/receipt")
+        try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: receipt)
+        XCTAssertEqual(try apps.scan().apps.count, 2)
+        let result = try apps.manager(measuring: .name, ignoring: .init())
+        XCTAssertEqual(result.apps.count, 4)
+        let copies = result.matching("", order: .name, inactiveOnly: false, running: [], copiesOnly: true)
+        XCTAssertEqual(Set(copies.map(\.url)), [current, old, beta])
+        XCTAssertEqual(result.older, [old])
+        XCTAssertEqual(result.sources[old], "App Store receipt")
+        let nested = try XCTUnwrap(copies.first { $0.url == old })
+        let review = try apps.managerReview(nested, ignoring: .init())
+        XCTAssertNotNil(review.blocked)
+        XCTAssertNotNil(review.bytes)
+        XCTAssertTrue(review.extras.isEmpty)
+        XCTAssertNil(AppPlan([review], extras: []))
+        XCTAssertTrue(try apps.prepare(XCTUnwrap(copies.first { $0.url == current })).sharedData)
+    }
+
+    func testAppComponentsUseExactPathsAndSkipLinkedExtensions() throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools")
+        let apps = Applications(home: root, applications: tools)
+        let bundle = try install("App", in: tools)
+        let plugin = bundle.appending(path: "Contents/PlugIns/Share.appex", directoryHint: .isDirectory)
+        let fm = FileManager.default
+        try fm.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: plugin.deletingLastPathComponent().appending(path: "Link.appex"), withDestinationURL: plugin)
+        let agents = root.appending(path: "Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        for (name, target) in [("App", bundle.path), ("Other", bundle.path + ".other")] {
+            let plist = ["Label": "org.example." + name, "Program": target + "/Contents/MacOS/test"]
+            try PropertyListEncoder().encode(plist).write(to: agents.appending(path: name + ".plist"))
+        }
+        let startup = StartupItems(home: root, library: root.appending(path: "Shared")) { args in
+            XCTAssertEqual(args.first, "print-disabled")
+            return "disabled services = {\n}"
+        }
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let result = try AppComponents(app: app, startup: startup, ignoring: .init())
+        XCTAssertEqual(Set(result.entries.map(\.url)), [plugin, agents.appending(path: "App.plist")])
+        XCTAssertTrue(result.partial)
+        XCTAssertThrowsError(try AppComponents(app: app, startup: startup, ignoring: IgnoreList(paths: [plugin.path])))
     }
 }

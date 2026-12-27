@@ -74,6 +74,9 @@ struct ContentView: View {
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .onChange(of: workspace.page) { workspace.scanNotice = nil }
+        .sheet(isPresented: $workspace.settingGoal) {
+            CleanupGoalEditor(workspace: workspace, metrics: metrics)
+        }
         .sheet(isPresented: $workspace.showingGuide) {
             WelcomeGuide(workspace: workspace)
         }

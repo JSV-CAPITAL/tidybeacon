@@ -4,6 +4,12 @@ import XCTest
 
 final class AdvancedStorageTests: XCTestCase {
     private let fm = FileManager.default
+
+    private func refuse<T>(_ url: URL) -> T? {
+        XCTFail("Unexpected move of \(url.path)")
+        return nil
+    }
+
     private let brew = "Library/Caches/Homebrew/downloads/" + String(repeating: "a", count: 64) + "--sample.tar.gz"
     private let partial = "Downloads/Setup.pkg.crdownload"
     private let archive = "Library/Developer/Xcode/Archives/2026-03-02/Release.xcarchive"
@@ -64,11 +70,42 @@ final class AdvancedStorageTests: XCTestCase {
         let running: @Sendable (String) -> Bool = { $0 == "com.tinyspeck.slackmacgap" }
         XCTAssertTrue(try store.scan(isRunning: running).entries.isEmpty)
         XCTAssertTrue(try store.scan(ignoring: IgnoreList(paths: [marker.path])) { _ in false }.entries.isEmpty)
-        let reject: (URL, Bool) -> TrashRecovery? = { _, _ in XCTFail("Unsafe cache"); return nil }
-        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: running, move: reject).first?.failure)
+        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: running, moveFile: refuse, moveFolder: refuse).first?.failure)
         try write(home, gpu + "user-settings")
         XCTAssertTrue(try store.scan { _ in false }.entries.isEmpty)
-        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: { _ in false }, move: reject).first?.failure)
+        XCTAssertNotNil(store.clean([selection], ignoring: .init(), isRunning: { _ in false }, moveFile: refuse, moveFolder: refuse).first?.failure)
+    }
+
+    func testOnlyRecognizedDesktopCachesReceiveReceiptsAndRunningHelpersBlockRecovery() throws {
+        let home = try fixture()
+        let store = storage(home)
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        let apps = ["Slack", "Code", "discord", "obsidian"]
+        for app in apps + ["Unknown"] {
+            let folder = "Library/Application Support/\(app)/GPUCache/"
+            try write(home, folder + "index")
+            try write(home, folder + "data_0")
+        }
+        try write(home, "Library/Caches/pip/http-v2/a/response")
+        let items = try store.scan { _ in false }.entries.compactMap(\.selection)
+        XCTAssertEqual(items.count, 5)
+        let results = store.clean(items, ignoring: .init(), isRunning: { _ in false }, moveFile: refuse) { source in
+            let destination = bin.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try self.fm.moveItem(at: source, to: destination)
+            return destination
+        }
+        XCTAssertTrue(results.compactMap(\.failure).isEmpty)
+        let folders = results.compactMap(\.recovery)
+        XCTAssertEqual(Set(folders.map { $0.original.deletingLastPathComponent().lastPathComponent }), Set(apps))
+        for receipt in folders {
+            XCTAssertTrue(receipt.isFolder)
+            XCTAssertThrowsError(try receipt.checkAndRestore(move: false, isRunning: { $0.hasSuffix(".helper") }))
+            try receipt.checkAndRestore(move: false, isRunning: { _ in false })
+        }
+        let first = try XCTUnwrap(folders.first)
+        try first.checkAndRestore(move: true, isRunning: { _ in false })
+        XCTAssertTrue(fm.fileExists(atPath: first.original.appending(path: "data_0").path))
     }
 
     func testDeviceAgesAreProtectedAndUseBackupMetadataAndSimulatorBootTime() throws {
@@ -165,7 +202,7 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertTrue(report.entries.compactMap(\.selection).isEmpty)
         XCTAssertEqual(report.entries.first { $0.kind == .runtime }?.name, "iOS-17")
         let injected = try XCTUnwrap(ToolItem.capture(archiveFile.deletingLastPathComponent(), label: "Archive"))
-        let result = store.clean([injected], ignoring: .init()) { _, _ in XCTFail("Protected archive"); return nil }
+        let result = store.clean([injected], ignoring: .init(), moveFile: refuse, moveFolder: refuse)
         XCTAssertNotNil(result.first?.failure)
         XCTAssertTrue(try storage(home, inventory: Data()).scan().simulatorUnavailable)
     }
@@ -179,23 +216,22 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertEqual(items.count, 2)
         let rules = IgnoreList(paths: [file.path, cache.path])
         XCTAssertTrue(try store.scan(ignoring: rules).entries.isEmpty)
-        let refuse: (URL, Bool) -> TrashRecovery? = { _, _ in XCTFail("Unexpected move"); return nil }
-        XCTAssertEqual(store.clean(items, ignoring: rules, move: refuse).compactMap(\.failure).count, 2)
+        XCTAssertEqual(store.clean(items, ignoring: rules, moveFile: refuse, moveFolder: refuse).compactMap(\.failure).count, 2)
         let held = try FileHandle(forReadingFrom: file)
         defer { try? held.close() }
         let fragment = try XCTUnwrap(items.first { $0.url == file })
-        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), move: refuse).first?.failure)
+        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), moveFile: refuse, moveFolder: refuse).first?.failure)
         try held.close()
         try write(home, "Library/Caches/pip/http-v2/a/response")
         try write(home, partial)
-        XCTAssertEqual(store.clean(items, ignoring: .init(), move: refuse).compactMap(\.failure).count, 2)
+        XCTAssertEqual(store.clean(items, ignoring: .init(), moveFile: refuse, moveFolder: refuse).compactMap(\.failure).count, 2)
         let parent = home.appending(path: "Downloads")
         let moved = home.appending(path: "elsewhere")
         try fm.moveItem(at: parent, to: moved)
         try fm.createSymbolicLink(at: parent, withDestinationURL: moved)
         try write(home, "Library/Caches/pip/http-v2/.git")
         XCTAssertTrue(try store.scan().entries.isEmpty)
-        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), move: refuse).first?.failure)
+        XCTAssertNotNil(store.clean([fragment], ignoring: .init(), moveFile: refuse, moveFolder: refuse).first?.failure)
     }
 
     func testOnlyConfirmedSelectionMovesToInjectedDestination() throws {
@@ -205,12 +241,11 @@ final class AdvancedStorageTests: XCTestCase {
         let kept = try write(home, brew)
         let selected = try XCTUnwrap(store.scan().entries.first { $0.kind == .installer }?.selection)
         let destination = home.appending(path: "simulated-bin")
-        let result = store.clean([selected], ignoring: .init()) { source, regular in
+        let result = store.clean([selected], ignoring: .init(), moveFile: { source in
             XCTAssertEqual(source, file)
-            XCTAssertTrue(regular)
             try fm.moveItem(at: source, to: destination)
             return nil
-        }
+        }, moveFolder: refuse)
         XCTAssertNil(try XCTUnwrap(result.first).failure)
         XCTAssertTrue(fm.fileExists(atPath: destination.path))
         XCTAssertTrue(fm.fileExists(atPath: kept.path))
@@ -228,7 +263,7 @@ final class AdvancedStorageTests: XCTestCase {
         try fm.removeItem(at: link)
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(3 * 86_400)], ofItemAtPath: cache.path)
         XCTAssertTrue(try store.scan().entries.isEmpty)
-        let result = store.clean([reviewed], ignoring: .init()) { _, _ in XCTFail("Changed cache"); return nil }
+        let result = store.clean([reviewed], ignoring: .init(), moveFile: refuse, moveFolder: refuse)
         XCTAssertNotNil(result.first?.failure)
     }
 
@@ -241,14 +276,13 @@ final class AdvancedStorageTests: XCTestCase {
         let installer = try write(home, partial)
         let items = try store.scan().entries.compactMap(\.selection)
         XCTAssertEqual(items.count, 2)
-        let results = store.clean(items, ignoring: .init()) { url, file in
-            XCTAssertTrue(file)
+        let results = store.clean(items, ignoring: .init(), moveFile: { url in
             return try TrashRecovery.record(url, bin: bin) { source in
                 let target = bin.appending(component: source.lastPathComponent)
                 try fm.moveItem(at: source, to: target)
                 return target
             }
-        }
+        }, moveFolder: refuse)
         XCTAssertTrue(results.compactMap(\.failure).isEmpty)
         XCTAssertEqual(results.compactMap(\.recovery?.original), [installer])
     }
@@ -268,7 +302,7 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertEqual(selection.url, valid.deletingLastPathComponent())
         XCTAssertFalse(CoveCore.Scanner(home: home).permitsMove(from: selection.url, scope: .cleanup))
         try write(home, prefix + "aa/private")
-        let result = store.clean([selection], ignoring: .init()) { _, _ in XCTFail("Mixed cache"); return nil }
+        let result = store.clean([selection], ignoring: .init(), moveFile: refuse, moveFolder: refuse)
         XCTAssertNotNil(result.first?.failure)
     }
 
@@ -300,7 +334,7 @@ final class AdvancedStorageTests: XCTestCase {
         let remaining = try store.environments(ignoring: ignored)
         XCTAssertEqual(Set(remaining.items.map { $0.url.lastPathComponent }), ["diffdisk", "datadisk", "other"])
         let forged = try XCTUnwrap(ToolItem.capture(lima, label: "Disk"))
-        let result = store.clean([forged], ignoring: .init()) { _, _ in XCTFail("Virtual disk"); return nil }
+        let result = store.clean([forged], ignoring: .init(), moveFile: refuse, moveFolder: refuse)
         XCTAssertNotNil(result.first?.failure)
     }
 

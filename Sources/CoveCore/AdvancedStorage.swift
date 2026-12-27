@@ -83,6 +83,10 @@ public struct AdvancedStorage: Sendable {
         }
     }
 
+    func desktopCache(at url: URL) -> AIStorage.AssistantCache? {
+        desktopCaches.first { $0.url == url }
+    }
+
     private func desktopCache(_ cache: AIStorage.AssistantCache, isRunning: (String) -> Bool) throws -> ToolItem? {
         let marker = cache.url.lastPathComponent == "GPUCache" ? "data_0" : "index-dir/the-real-index"
         guard !cache.running(isRunning), safe(cache.url), FileItem.capture(cache.url.appending(path: marker)) != nil,
@@ -301,15 +305,11 @@ public struct AdvancedStorage: Sendable {
 
     public func clean(_ items: [ToolItem], ignoring ignored: IgnoreList,
                       isRunning: @Sendable (String) -> Bool = { _ in true }) -> [ToolReceipt] {
-        clean(items, ignoring: ignored, isRunning: isRunning) { url, file in
-            if file { return try TrashRecovery.trash(url) }
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            return nil
-        }
+        clean(items, ignoring: ignored, isRunning: isRunning, moveFile: TrashRecovery.trash, moveFolder: TrashRecovery.moveToTrash)
     }
 
     func clean(_ items: [ToolItem], ignoring ignored: IgnoreList, isRunning: (String) -> Bool = { _ in true },
-               move: (URL, Bool) throws -> TrashRecovery?) -> [ToolReceipt] {
+               moveFile: (URL) throws -> TrashRecovery?, moveFolder: (URL) throws -> URL?) -> [ToolReceipt] {
         let cutoff = now().addingTimeInterval(-30 * 86_400)
         return items.map { item in
             let url = item.url
@@ -318,18 +318,27 @@ public struct AdvancedStorage: Sendable {
             guard !Task.isCancelled, !ignored.overlaps(url), safe(parent),
                   let info = metadata(url) else { return failure }
             let file = info.st_mode & S_IFMT == S_IFREG
-            if let kind = classify(url) {
+            let kind = classify(url)
+            if let kind {
                 guard directoryIsIdle(url, regularFile: file), safe(parent),
                       (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
             } else {
-                guard !file, let cache = desktopCaches.first(where: { $0.url == url }),
+                guard !file, let cache = desktopCache(at: url),
                       (try? desktopCache(cache, isRunning: isRunning)) == item,
                       directoryIsIdle(url), (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
             }
             guard !Task.isCancelled else { return failure }
             do {
-                // Hidden global caches such as ~/.yarn do not qualify for persistent Put Back.
-                let recovery = try move(url, file).flatMap { TrashRecovery.reopen($0.ticket, path: url.path, home: home) }
+                let recovery: TrashRecovery?
+                if file {
+                    // Hidden global caches such as ~/.yarn do not qualify for persistent Put Back.
+                    recovery = try moveFile(url).flatMap { TrashRecovery.reopen($0.ticket, path: url.path, home: home) }
+                } else if kind == nil {
+                    recovery = try TrashRecovery.recordFolder(item, home: home, move: moveFolder)
+                } else {
+                    _ = try moveFolder(url)
+                    recovery = nil
+                }
                 return ToolReceipt(item: item, failure: nil, recovery: recovery)
             } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
         }

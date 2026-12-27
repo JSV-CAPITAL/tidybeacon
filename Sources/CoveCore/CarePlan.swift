@@ -3,6 +3,7 @@ import Foundation
 /// A reviewed Smart Scan run. Permanent deletion and quarantine have separate confirmations.
 public struct CarePlan: Sendable {
     public let cleanup: SmartCleanup.Plan?
+    public let goal: Int64?
     public let helpers: [StartupItem]
     public let refresh: Bool
     public let updates: UpdateQueue?
@@ -10,7 +11,8 @@ public struct CarePlan: Sendable {
         (cleanup?.count ?? 0) + helpers.count + (refresh ? 1 : 0) + (updates?.items.count ?? 0)
     }
 
-    public init?(cleanup: SmartCleanup.Plan?, helpers: [StartupItem], refresh: Bool, upgrades: [AppUpgrade]) {
+    public init?(cleanup: SmartCleanup.Plan?, helpers: [StartupItem], refresh: Bool, upgrades: [AppUpgrade], goal: Int64? = nil) {
+        self.goal = cleanup != nil && (goal ?? 0) > 0 ? goal : nil
         self.cleanup = cleanup
         self.helpers = helpers
         self.refresh = refresh
@@ -66,6 +68,8 @@ public struct CarePlan: Sendable {
 }
 
 public struct CareOutcome: Sendable {
+    public let goal: Int64?
+    private let baseline: StorageTrend.Point?
     public let moved: Int
     public let allocation: Int64?
     public let updated: Int
@@ -79,7 +83,9 @@ public struct CareOutcome: Sendable {
     public var completed: Int { moved + updated + maintained }
 
     public init(_ results: [ActivityRecord], planned: Int, before: StorageTrend.Point?, after: StorageTrend.Point?,
-                outstanding: [String]) {
+                outstanding: [String], goal: Int64? = nil) {
+        self.goal = goal
+        baseline = before
         let confirmed = results.filter { !$0.failed && $0.updateSkip == nil }
         let trash = confirmed.filter { $0.kind == .trash }
         moved = trash.count
@@ -92,5 +98,9 @@ public struct CareOutcome: Sendable {
         freeAfter = after?.free
         freeSpaceChange = CleanupOutcome.change(before: before, after: after)
         self.outstanding = outstanding
+    }
+
+    public func change(sinceRun current: StorageTrend.Point?) -> Int64? {
+        CleanupOutcome.change(before: baseline, after: current)
     }
 }

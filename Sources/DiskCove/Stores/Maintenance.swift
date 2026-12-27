@@ -8,6 +8,13 @@ final class Maintenance {
     @ObservationIgnored private var scan: Task<Void, Never>?
     private(set) var running = false
     private(set) var pending: CareReport?
+    private(set) var summaries: [CleanupSnapshot]
+    var cleanupGoal: Int64?
+
+    func forgetSummaries() {
+        summaries = []
+        defaults.removeObject(forKey: "cleanupSummaries")
+    }
     private(set) var problem: String?
     private(set) var reminderDue = false
     private(set) var lastScan: Date? {
@@ -127,6 +134,7 @@ final class Maintenance {
 
     init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.defaults = defaults
+        summaries = CleanupSnapshot.load(from: defaults.data(forKey: "cleanupSummaries"))
         protection = Protection(defaults: defaults)
         deep = defaults.bool(forKey: "careDeep")
         trash = defaults.bool(forKey: "careTrash")
@@ -223,7 +231,7 @@ final class Maintenance {
             guard scanner.ignored == workspace.ignored else { return }
             switch result {
             case .success(let report):
-                completed(report, background: true)
+                completed(report, background: true, ignoring: scanner.ignored)
                 metrics.trends.measureFolders()
                 metrics.health.notify("background", title: "TidyBeacon scan finished",
                     body: "Review your results in Assistant. No files were changed.", since: report.date)
@@ -234,7 +242,12 @@ final class Maintenance {
         }
     }
 
-    func completed(_ report: CareReport, background: Bool) {
+    func completed(_ report: CareReport, background: Bool, ignoring rules: IgnoreList) {
+        let summary = CleanupSnapshot(report: report, background: background, ignoring: rules)
+        summaries = [summary] + summaries.filter { $0.date != summary.date }.prefix(7)
+        if let data = try? JSONEncoder().encode(summaries) {
+            defaults.set(data, forKey: "cleanupSummaries")
+        }
         pending = background ? report : nil
         lastScan = report.date
         scanAnchor = report.date

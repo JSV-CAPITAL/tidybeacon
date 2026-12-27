@@ -12,8 +12,10 @@ final class Workspace {
             }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
+            if page != .activity { showingRecovery = false }
         }
     }
+    var showingRecovery = false
     var showingDocker = false
     var showingEnvironments = false
     var showingAssistants = false
@@ -78,6 +80,7 @@ final class Workspace {
     var protectionNotice: String?
     var privacySearch = ""
     var careCategory = CareCategory.cleanup
+    var settingGoal = false
     var showingSuggestions = false
     var confirmingRescan = false
     var showingSummary = false
@@ -146,6 +149,7 @@ final class Workspace {
         Task {
             do {
                 self.history = try await history.cleared()
+                showingRecovery = false
                 lastOutcome = nil
                 lastRun = nil
                 trashRevision += 1
@@ -291,7 +295,7 @@ final class Workspace {
         }
     }
 
-    func startSmartScan(replacingSelection: Bool = false) {
+    func startSmartScan(replacingSelection: Bool = false, openPlanner: Bool = false) {
         guard !locked else { return }
         if maintenance.malware && maintenance.protection.refreshing {
             error = "A signature update is in progress. Wait for it to finish before including ClamAV in Smart Scan."
@@ -302,8 +306,9 @@ final class Workspace {
             return
         }
         runScan(.overview, operation: careOperation(background: false)) { result in
-            self.maintenance.completed(result, background: false)
+            self.maintenance.completed(result, background: false, ignoring: self.ignored)
             self.accept(result)
+            self.showingSuggestions = openPlanner
         }
     }
 
@@ -673,8 +678,12 @@ final class Workspace {
                 removals.dismiss(removal)
             }
             var outstanding = [String]()
-            if case .smart(let plan) = request.action, let care { outstanding = followUp(for: care, plan: plan) }
-            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, journal: journal)
+            var goal: Int64?
+            if case .smart(let plan) = request.action, let care {
+                outstanding = followUp(for: care, plan: plan)
+                goal = plan.goal
+            }
+            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, goal: goal, journal: journal)
         }
     }
 
@@ -711,7 +720,7 @@ final class Workspace {
         phase = "Stopping after the current item"
     }
 
-    private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [],
+    private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [], goal: Int64? = nil,
                         journal: CleanupJournal? = nil) async {
         operationStop = nil
         phase = "Saving activity"
@@ -723,7 +732,7 @@ final class Workspace {
         let before = diskBefore?.reading
         let after = Disk()?.reading
         lastRun = runningTasks ? CareOutcome(results, planned: results.count + skipped, before: before,
-                                            after: after, outstanding: outstanding) : nil
+                                            after: after, outstanding: outstanding, goal: goal) : nil
         lastOutcome = runningTasks ? nil : CleanupOutcome(results, skipped: skipped, before: before, after: after,
                                                          emptyKind: permanentlyDeleting ? .permanent : .trash)
         runningTasks = false
@@ -741,6 +750,7 @@ final class Workspace {
         picks.removeAll()
         moving = false
         startedAt = nil
+        showingRecovery = false
         page = .activity
         guard lastOutcome == nil, lastRun == nil else { return }
         let failures = results.filter { $0.failure != nil }

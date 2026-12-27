@@ -39,6 +39,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
     public let label: String
     public let modified: Date
     private let signature: SHA256.Digest?
+    private(set) var recoveryTree: Data?
 
     init(url: URL, bytes: Int64?, label: String, modified: Date = .distantPast, signature: SHA256.Digest? = nil) {
         self.url = url
@@ -50,16 +51,33 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
 
     static func capture(_ url: URL, label: String, accepting: ((stat) -> Bool)? = nil) throws -> ToolItem? {
         var digest = SHA256()
+        var rootRecord = Data()
+        var recoverable = true
+        let prefix = url.path.utf8.count
         var modified = Date.distantPast
         let bytes = try walk(url, accepting: accepting) { next, info in
             let time = info.st_mtimespec
             modified = max(modified, Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9))
             let stamp = Stamp(info)
-            let record = "\(next.absoluteString)\0\(stamp.device):\(stamp.inode):\(stamp.time):\(stamp.nanos):\(stamp.birth):\(stamp.birthNanos):\(info.st_size)\n"
-            digest.update(data: Data(record.utf8))
+            let kind = info.st_mode & S_IFMT
+            if info.st_uid != getuid() || kind == S_IFLNK || (kind == S_IFREG && info.st_nlink != 1) {
+                recoverable = false
+            }
+            let record = "\0\(stamp.device):\(stamp.inode):\(stamp.time):\(stamp.nanos):\(stamp.birth):\(stamp.birthNanos):\(info.st_mode):\(info.st_size)\n"
+            if next == url {
+                rootRecord = Data((next.absoluteString + record).utf8)
+            } else {
+                digest.update(data: Data(next.path.utf8.dropFirst(prefix)))
+                digest.update(data: Data(record.utf8))
+            }
         }
         guard let bytes else { return nil }
-        return ToolItem(url: url, bytes: bytes, label: label, modified: modified, signature: digest.finalize())
+        // Moving the whole folder changes its name and ctime, but not its descendants' identities.
+        var full = digest
+        full.update(data: rootRecord)
+        var item = ToolItem(url: url, bytes: bytes, label: label, modified: modified, signature: full.finalize())
+        if recoverable { item.recoveryTree = Data(digest.finalize()) }
+        return item
     }
 
     // Size sorting needs no ordered signature and cannot produce a cleanup receipt.

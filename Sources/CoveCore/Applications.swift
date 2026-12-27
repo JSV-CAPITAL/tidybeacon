@@ -9,7 +9,8 @@ public struct InstalledApp: Identifiable, Sendable {
     public let bundleID: String
     public let version: String
     public let declaresSparkle: Bool
-    public var bytes: Int64? { bundle?.bytes }
+    public var bytes: Int64? { bundle?.bytes ?? readOnlyBytes }
+    fileprivate var readOnlyBytes: Int64?
     public fileprivate(set) var blocked: String?
     public fileprivate(set) var extras: [ToolItem] = []
     public fileprivate(set) var protectedData: [ToolItem] = []
@@ -47,9 +48,32 @@ public struct Applications: Sendable {
     }
 
     public func scan() throws -> (apps: [InstalledApp], skipped: Int) {
+        try scan(in: roots)
+    }
+
+    // Only the manager lists vendor subfolders. Their apps are never eligible for changes.
+    func managerInventory(ignoring ignored: IgnoreList) throws -> (apps: [InstalledApp], skipped: Int) {
+        var locations = roots
+        for root in roots {
+            guard let base = directoryInfo(root), !ignored.contains(root),
+                  let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isPackageKey],
+                                                                            options: .skipsHiddenFiles) else { continue }
+            for url in entries {
+                try Task.checkCancellation()
+                guard url.pathExtension.lowercased() != "app", !ignored.contains(url),
+                      !roots.contains(url), let info = metadata(url), info.st_mode & S_IFMT == S_IFDIR,
+                      info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                      (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == false else { continue }
+                locations.append(url)
+            }
+        }
+        return try scan(in: locations)
+    }
+
+    private func scan(in locations: [URL]) throws -> (apps: [InstalledApp], skipped: Int) {
         var apps: [InstalledApp] = []
         var skipped = 0
-        for root in roots {
+        for root in locations {
             try Task.checkCancellation()
             guard let children = try? candidates(in: root, includeHidden: false) else {
                 skipped += 1
@@ -57,9 +81,12 @@ public struct Applications: Sendable {
             }
             for url in children {
                 try Task.checkCancellation()
-                guard let app = inspect(url) else { skipped += 1; continue }
+                guard var app = inspect(url) else { skipped += 1; continue }
                 let id = app.bundleID.lowercased()
                 if id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.") { continue }
+                if !roots.contains(root) {
+                    app.blocked = "Inside an application subfolder. Use the publisher’s uninstaller to make changes."
+                }
                 apps.append(app)
             }
         }
@@ -163,6 +190,24 @@ public struct Applications: Sendable {
         return try collect(review, ignoring: ignored)
     }
 
+    // Measuring never creates a removal plan or reusable selection.
+    func measure(_ app: InstalledApp, ignoring ignored: IgnoreList) throws -> InstalledApp {
+        guard !ignored.overlaps(app.url), var review = inspect(app.url),
+              review.directoryStamp == app.directoryStamp, review.plistStamp == app.plistStamp else {
+            var changed = app
+            changed.blocked = "This app changed or couldn’t be inspected. Scan again."
+            return changed
+        }
+        review.blocked = app.blocked
+        review.readOnlyBytes = try ToolItem.allocatedSize(app.url)
+        return try collect(review, ignoring: ignored, measureOnly: true)
+    }
+
+    public func managerReview(_ app: InstalledApp, ignoring ignored: IgnoreList) throws -> InstalledApp {
+        if app.blocked != nil { return try measure(app, ignoring: ignored) }
+        return try prepare(app, ignoring: ignored)
+    }
+
     public func prepare(_ removal: AppRemoval, ignoring ignored: IgnoreList) throws -> InstalledApp {
         guard !ignored.overlaps(removal.app.url), !ignored.overlaps(removal.url),
               removal.isCurrent(in: self) else { throw CocoaError(.fileReadNoSuchFile) }
@@ -184,21 +229,25 @@ public struct Applications: Sendable {
         }
     }
 
-    private func collect(_ app: InstalledApp, ignoring ignored: IgnoreList) throws -> InstalledApp {
+    private func collect(_ app: InstalledApp, ignoring ignored: IgnoreList, measureOnly: Bool = false) throws -> InstalledApp {
         var review = app
         review.extras = []
         review.resettable = []
         review.protectedData = []
-        review.sharedData = (try? sharesData(app)) ?? true
+        review.sharedData = measureOnly ? false : (try? sharesData(app)) ?? true
         try Task.checkCancellation()
         let id = app.bundleID
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
         for (url, label, resettable) in related(id) where !ignored.overlaps(url) {
-            if !review.sharedData, let item = try captureExtra(url, id: id, label: label) {
+            if !measureOnly, !review.sharedData, let item = try captureExtra(url, id: id, label: label) {
                 review.extras.append(item)
                 if resettable { review.resettable.append(item) }
-            } else if !inSupport(url), let bytes = try ToolItem.allocatedSize(url) {
-                review.protectedData.append(ToolItem(url: url, bytes: bytes, label: label))
+            } else if !inSupport(url) {
+                guard directoryInfo(url.deletingLastPathComponent()) != nil, metadata(url) != nil else {
+                    if errno != ENOENT { review.protectedData.append(ToolItem(url: url, bytes: nil, label: label)) }
+                    continue
+                }
+                review.protectedData.append(ToolItem(url: url, bytes: try ToolItem.allocatedSize(url), label: label))
             }
         }
         for (relative, label) in [("Application Support/\(id)", "Application Support"),
@@ -208,8 +257,12 @@ public struct Applications: Sendable {
                                   ("Saved Application State/\(id).savedState", "Saved state")] {
             try Task.checkCancellation()
             let url = library.appending(path: relative, directoryHint: .isDirectory)
-            guard !ignored.overlaps(url), let info = directoryInfo(url), info.st_uid == getuid() else { continue }
-            var size = try ToolItem.allocatedSize(url)
+            guard !ignored.overlaps(url) else { continue }
+            guard let info = directoryInfo(url) else {
+                if errno != ENOENT { review.protectedData.append(ToolItem(url: url, bytes: nil, label: label)) }
+                continue
+            }
+            var size = info.st_uid == getuid() ? try ToolItem.allocatedSize(url) : nil
             if label == "Application Support", let total = size {
                 let offered = review.extras.filter { inSupport($0.url) }.reduce(0) { $0 + ($1.bytes ?? 0) }
                 size = offered <= total ? total - offered : nil

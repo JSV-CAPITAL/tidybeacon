@@ -161,6 +161,7 @@ struct StorageTrendView: View {
             HStack {
                 Text("Shared with Health alerts").foregroundStyle(.secondary).font(.callout)
                 Spacer()
+                Button("Plan Cleanup…") { workspace.settingGoal = true }
                 Button("Space Explorer") { workspace.page = .space }
                 Button("Review Trash") { workspace.page = .trash }
             }.disabled(workspace.locked)

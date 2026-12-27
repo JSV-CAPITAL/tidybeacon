@@ -161,7 +161,7 @@ final class CareScanTests: XCTestCase {
         try Data("New download".utf8).write(to: path, options: .atomic)
         let result = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
             mail: MailDownloads(home: home), isRunning: { _ in false }, xcodeIsBusy: { false }, shouldStop: { false },
-            progress: { _, _ in }, moveFile: { _ in XCTFail("Changed file"); return nil }, moveFolder: { _ in XCTFail("Folder") })
+            progress: { _, _ in }, moveFile: { _ in XCTFail("Changed file"); return nil }, moveFolder: { _ in XCTFail("Folder"); return nil })
         XCTAssertEqual(result.map(\.failed), [true])
     }
 

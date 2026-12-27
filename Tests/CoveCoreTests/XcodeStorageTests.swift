@@ -47,7 +47,10 @@ final class XcodeStorageTests: XCTestCase {
         XCTAssertEqual(Set(result.items.map(\.url)), Set([products, index, logs, modules]))
         let selected = try XCTUnwrap(result.items.first { $0.url == products })
         let moved = home.appending(path: "moved")
-        let receipts = storage.clean([selected], isBusy: { false }) { try self.fm.moveItem(at: $0, to: moved) }
+        let receipts = storage.clean([selected], isBusy: { false }) {
+            try self.fm.moveItem(at: $0, to: moved)
+            return moved
+        }
         XCTAssertNil(try XCTUnwrap(receipts.first).failure)
         XCTAssertTrue(fm.fileExists(atPath: moved.appending(path: "artifact").path))
         XCTAssertTrue(fm.fileExists(atPath: index.path))
@@ -61,10 +64,10 @@ final class XcodeStorageTests: XCTestCase {
         let other = try output(dir, "SourcePackages")
         let outside = try XCTUnwrap(ToolItem.capture(other, label: "Logs"))
         let selected = try XCTUnwrap(storage.scan().items.first)
-        let busy = storage.clean([selected], isBusy: { true }) { _ in XCTFail("Active build") }
+        let busy = storage.clean([selected], isBusy: { true }) { _ in XCTFail("Active build"); return nil }
         XCTAssertNotNil(try XCTUnwrap(busy.first).failure)
         try Data("new".utf8).write(to: logs.appending(path: "artifact"))
-        let results = storage.clean([selected, outside], isBusy: { false }) { _ in XCTFail("Ineligible target") }
+        let results = storage.clean([selected, outside], isBusy: { false }) { _ in XCTFail("Ineligible target"); return nil }
         XCTAssertEqual(results.compactMap(\.failure).count, 2)
     }
 
@@ -82,7 +85,7 @@ final class XcodeStorageTests: XCTestCase {
         try fm.createSymbolicLink(at: build, withDestinationURL: relocated)
         try Data("repository".utf8).write(to: dir.appending(path: "Index.noindex/.git"))
         XCTAssertTrue(try storage.scan().items.isEmpty)
-        let results = storage.clean(selected, isBusy: { false }) { _ in XCTFail("Unsafe tree") }
+        let results = storage.clean(selected, isBusy: { false }) { _ in XCTFail("Unsafe tree"); return nil }
         XCTAssertEqual(results.compactMap(\.failure).count, 2)
     }
 }

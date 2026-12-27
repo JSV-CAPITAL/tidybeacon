@@ -13,7 +13,10 @@ struct TrashReview: View {
                 Text("Trash by volume").font(.title2.bold())
                 Spacer()
                 if workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
-                    Button("View Activity") { workspace.page = .activity }
+                    Button("Recovery Center") {
+                        workspace.page = .activity
+                        workspace.showingRecovery = true
+                    }
                 }
                 if started {
                     Button { revision += 1 } label: { Label("Rescan", systemImage: "arrow.clockwise") }
@@ -108,13 +111,13 @@ private struct TrashResults: View {
                 HStack(spacing: 10) {
                     Text("\(plan.count.formatted()) selected · \(bytes(plan.bytes))").font(.headline).monospacedDigit()
                     Spacer()
-                    if receipts.count == plan.count && Set(receipts.map(\.original)).count == receipts.count {
+                    if receipts.count == plan.count && Set(receipts.map(\.destinationKey)).count == receipts.count {
                         Button("Put Back Selected…") { putBack(receipts) }
                     }
                     Button("Review Deletion…") { preview = nil; review = plan }.foregroundStyle(.red)
                 }
             } else {
-                Text("Totals include all measured items. Only eligible individual files can be deleted. Put Back requires a verified TidyBeacon receipt. Use Finder for folders and other items.")
+                Text("Totals include all measured items. Only eligible individual files can be deleted. Recovery Center can put back verified files and folders still in Trash.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -134,7 +137,7 @@ private struct TrashResults: View {
                     })).toggleStyle(.checkbox).labelsHidden()
             } else {
                 Image(systemName: item.folder ? "folder" : "lock").foregroundStyle(.secondary)
-                    .accessibilityLabel("Review in Finder only")
+                    .accessibilityLabel(item.canRestore ? "Eligible for Put Back" : "Review in Finder only")
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.id.lastPathComponent).font(.headline)

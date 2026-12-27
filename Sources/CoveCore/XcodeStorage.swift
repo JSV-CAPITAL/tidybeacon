@@ -1,8 +1,10 @@
+import AppKit
 import Darwin
 import Foundation
 
 public struct XcodeStorage: Sendable {
-    private let root: URL
+    private let home: URL
+    private var root: URL { home.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory) }
     private static let outputs = [
         "Build/Products": "Build products",
         "Build/Intermediates.noindex": "Build intermediates",
@@ -13,8 +15,19 @@ public struct XcodeStorage: Sendable {
     private static let age: TimeInterval = 7 * 86_400
 
     public init() { self.init(home: FileManager.default.homeDirectoryForCurrentUser) }
-    init(home: URL) {
-        root = home.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
+    init(home: URL) { self.home = home }
+
+    public static func isBusy() -> Bool {
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dt.Xcode").isEmpty { return true }
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        check.arguments = ["-x", "Xcode|xcodebuild|swift-build|swift-test"]
+        check.standardOutput = FileHandle.nullDevice
+        do {
+            try check.run()
+            check.waitUntilExit()
+            return check.terminationReason != .exit || check.terminationStatus != 1
+        } catch { return true }
     }
 
     public func scan(ignoring ignored: IgnoreList = .init()) throws -> (items: [ToolItem], skipped: Int) {
@@ -57,12 +70,10 @@ public struct XcodeStorage: Sendable {
     }
 
     public func clean(_ items: [ToolItem], isBusy: @Sendable () -> Bool) -> [ToolReceipt] {
-        clean(items, isBusy: isBusy) { url in
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        }
+        clean(items, isBusy: isBusy, move: TrashRecovery.moveToTrash)
     }
 
-    func clean(_ items: [ToolItem], isBusy: () -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+    func clean(_ items: [ToolItem], isBusy: () -> Bool, move: (URL) throws -> URL?) -> [ToolReceipt] {
         items.map { item in
             guard permitted(item.url), item.modified <= Date().addingTimeInterval(-Self.age),
                   item.isCurrent() else {
@@ -72,8 +83,8 @@ public struct XcodeStorage: Sendable {
                 return ToolReceipt(item: item, failure: "Quit Xcode and finish active builds before cleanup.")
             }
             do {
-                try move(item.url)
-                return ToolReceipt(item: item, failure: nil)
+                let receipt = try TrashRecovery.recordFolder(item, home: home, move: move)
+                return ToolReceipt(item: item, failure: nil, recovery: receipt)
             } catch {
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }
@@ -93,14 +104,22 @@ public struct XcodeStorage: Sendable {
         return (marker.st_mode & S_IFMT) == S_IFREG && marker.st_uid == getuid()
     }
 
-    private func permitted(_ url: URL) -> Bool {
+    func isOutputPath(_ url: URL) -> Bool {
         let parts = url.pathComponents
-        guard url.isFileURL, parts.starts(with: root.pathComponents), safeDirectory(root),
-              safeDirectory(url) else { return false }
+        guard url.isFileURL, parts.starts(with: root.pathComponents) else { return false }
         let relative = parts.dropFirst(root.pathComponents.count)
         if relative.count == 1 { return relative.first == Self.moduleCache }
-        guard let project = relative.first, Self.outputs[relative.dropFirst().joined(separator: "/")] != nil,
-              isProject(root.appending(component: project, directoryHint: .isDirectory)) else { return false }
+        guard let project = relative.first, !project.hasPrefix("."), project.contains("-") else { return false }
+        return Self.outputs[relative.dropFirst().joined(separator: "/")] != nil
+    }
+
+    func validParent(of url: URL) -> Bool {
+        guard isOutputPath(url), safeDirectory(root) else { return false }
+        let relative = url.pathComponents.dropFirst(root.pathComponents.count)
+        if relative.count == 1 { return true }
+        guard let project = relative.first, isProject(root.appending(component: project, directoryHint: .isDirectory)) else { return false }
         return relative.count == 2 || safeDirectory(url.deletingLastPathComponent())
     }
+
+    private func permitted(_ url: URL) -> Bool { validParent(of: url) && safeDirectory(url) }
 }

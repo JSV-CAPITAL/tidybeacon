@@ -40,7 +40,10 @@ final class BrowserStorageTests: XCTestCase {
         let selected = try XCTUnwrap(result.items.first { $0.url == firefoxCache })
         XCTAssertTrue(selected.label.contains("abcd1234.default-release"))
         let moved = home.appending(path: "moved")
-        let receipts = storage.clean([selected], isRunning: { _ in false }) { try self.fm.moveItem(at: $0, to: moved) }
+        let receipts = storage.clean([selected], isRunning: { _ in false }) {
+            try self.fm.moveItem(at: $0, to: moved)
+            return moved
+        }
         XCTAssertNil(try XCTUnwrap(receipts.first).failure)
         XCTAssertTrue(fm.fileExists(atPath: moved.appending(path: "entries/artifact").path))
         XCTAssertTrue(fm.fileExists(atPath: web.path))
@@ -61,6 +64,7 @@ final class BrowserStorageTests: XCTestCase {
         var moved = [URL]()
         let receipts = storage.clean(selected, isRunning: { $0 == "com.google.Chrome" && !moved.isEmpty }) {
             moved.append($0)
+            return nil
         }
         XCTAssertEqual(moved, [selected[0].url])
         XCTAssertEqual(receipts.compactMap(\.failure).count, 1)
@@ -82,7 +86,7 @@ final class BrowserStorageTests: XCTestCase {
         try fm.createSymbolicLink(at: parent, withDestinationURL: relocated)
         let history = try cache(home, "\(chrome)/History")
         let unrelated = try XCTUnwrap(ToolItem.capture(history, label: "Web cache"))
-        let receipts = storage.clean(selected + [unrelated], isRunning: { _ in false }) { _ in XCTFail("Unsafe move") }
+        let receipts = storage.clean(selected + [unrelated], isRunning: { _ in false }) { _ in XCTFail("Unsafe move"); return nil }
         XCTAssertEqual(receipts.compactMap(\.failure).count, 4)
         let current = try storage.scan { _ in false }
         XCTAssertEqual(current.items.map(\.url), [web])
@@ -130,7 +134,7 @@ final class BrowserStorageTests: XCTestCase {
         XCTAssertFalse(CoveCore.Scanner(home: home).permitsMove(from: root, scope: .cleanup))
         XCTAssertTrue(try storage.scan { _ in false }.items.isEmpty)
         let item = try XCTUnwrap(ToolItem.capture(root, label: "Safari"))
-        let receipts = storage.clean([item], isRunning: { _ in false }) { _ in XCTFail("Safari cache moved") }
+        let receipts = storage.clean([item], isRunning: { _ in false }) { _ in XCTFail("Safari cache moved"); return nil }
         XCTAssertEqual(receipts.compactMap(\.failure).count, 1)
     }
 

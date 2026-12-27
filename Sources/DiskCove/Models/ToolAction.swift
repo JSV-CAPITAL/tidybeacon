@@ -47,7 +47,7 @@ struct ToolRequest: Identifiable, Sendable {
         case .cloud: "Checking sync status and removing local downloads"
         case .ai: "Checking AI files and moving the selection to Trash"
         case .mail: "Checking Mail downloads and moving the selection to Trash"
-        case .restore: "Checking files and their original folders"
+        case .restore: "Checking items in Trash and their original locations"
         case .manageApps(let plan):
             if plan.isLeftovers { "Rechecking removed apps and their files" }
             else if plan.isReset { "Checking selected app data and resetting settings" }
@@ -90,14 +90,5 @@ func appIsKnown(_ id: String) -> Bool {
 }
 
 func xcodeIsBusy() -> Bool {
-    if appIsRunning("com.apple.dt.Xcode") { return true }
-    let check = Process()
-    check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-    check.arguments = ["-x", "Xcode|xcodebuild|swift-build|swift-test"]
-    check.standardOutput = FileHandle.nullDevice
-    do {
-        try check.run()
-        check.waitUntilExit()
-        return check.terminationReason != .exit || check.terminationStatus != 1
-    } catch { return true }
+    XcodeStorage.isBusy()
 }

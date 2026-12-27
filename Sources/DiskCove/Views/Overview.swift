@@ -19,7 +19,12 @@ struct Overview: View {
                             suggestions
                         }
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Free space").font(.headline)
+                            HStack {
+                                Text("Free space").font(.headline)
+                                Spacer()
+                                Button("Plan Cleanup…") { workspace.settingGoal = true }
+                                    .buttonStyle(.link).disabled(workspace.locked)
+                            }
                             Button {
                                 workspace.monitorTab = .storage
                                 workspace.page = .monitor

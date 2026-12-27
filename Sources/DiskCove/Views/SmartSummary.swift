@@ -5,12 +5,12 @@ import CoveCore
 extension SmartCleanup.Category {
     var reason: String {
         switch self {
-        case .caches: "Unchanged for 30 days or more. Apps may rebuild caches."
-        case .logs: "At least 30 days old. Keep any needed for troubleshooting."
+        case .caches: "Temporary app files unchanged for 30 days. Apps may rebuild them."
+        case .logs: "Diagnostic records at least 30 days old. Keep any needed for troubleshooting."
         case .copies, .personalCopies: "Keep the oldest exact copy. Tags and other metadata can differ."
         case .largeFiles: "Check each personal file. Large files and old files may still be useful."
-        case .browser: "Quit browsers first. Pages may load more slowly."
-        case .installers: "At least seven days old. Eject mounted installers first."
+        case .browser: "Saved web resources. Quit browsers first. Pages may load more slowly."
+        case .installers: "Setup files at least a week old. Keep offline installers and eject mounted disks."
         case .advanced: "Quit affected apps and stop builds first. You may need to download files again. Check diagnostics before removal."
         case .xcode: "Quit Xcode and finish builds. Generated files may need rebuilding."
         case .mail: "Quit Mail and editors. These files could contain your only edits."
@@ -36,6 +36,8 @@ struct SmartSummary: View {
     @State private var expanded = Set<SmartCleanup.Category>()
     @State private var preview: URL?
     private var picked: [URL: Int64] { workspace.picks[.overview] ?? [:] }
+    private var summaries: [CleanupSnapshot] { workspace.maintenance.summaries }
+    private var snapshot: CleanupSnapshot? { summaries.first { $0.date == care.date } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -49,26 +51,15 @@ struct SmartSummary: View {
                     case .updates: CareUpdates(workspace: workspace)
                     case .maintenance: CareMaintenance(workspace: workspace)
                     case .cleanup:
+                        PlannerPanel(workspace: workspace, care: care, selected: picked)
                         if cleanup.sections.isEmpty {
-                            Text("No eligible cleanup items. Review updates or maintenance tasks above.").foregroundStyle(.secondary)
+                            Text("Review updates or maintenance tasks above.").foregroundStyle(.secondary)
                         } else {
-                            HStack {
-                                Text("Smart Cleanup").font(.title2.bold())
-                                Spacer()
-                                if cleanup.sections.contains(where: { $0.id.recommended }) {
-                                    Button("Select Recommended") {
-                                        var next = picked
-                                        for section in cleanup.sections where section.id.recommended {
-                                            for item in section.items { next[item.url] = item.bytes }
-                                        }
-                                        workspace.picks[.overview] = next
-                                    }.disabled(workspace.locked)
-                                }
-                            }
-                            ForEach(cleanup.sections) { section in
+                            ForEach(cleanup.ranked) { section in
                                 suggestion(section)
                             }
                         }
+                        protected
                     case .reports:
                         Text("Individual file reports").font(.title2.bold()).padding(.top, 6)
                         Text("These reports have separate selections. Use Cleanup to include files in this run.")
@@ -149,6 +140,11 @@ struct SmartSummary: View {
                     .font(.title.bold())
                 Text(count == 0 ? "No files were moved." : "\(count.formatted()) \(count == 1 ? "item" : "items") · Each counted once")
                     .foregroundStyle(.secondary)
+                if let prior = snapshot?.previous(in: summaries) {
+                    let change = cleanup.bytes - prior.total.bytes
+                    Text("\(change == 0 ? "No change" : bytes(abs(change)) + (change > 0 ? " more" : " less")) to review since \(prior.date.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 5) {
@@ -197,6 +193,20 @@ struct SmartSummary: View {
         }.frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
     }
 
+    private var protected: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label("Protected from this plan", systemImage: "lock").font(.headline)
+            Text("Ignored paths, device backups, Xcode archives and managed virtual disks are excluded. Similar images need a separate review.")
+            if let copies = report.duplicates, !copies.groups.isEmpty {
+                Text("At least one file stays in each of \(copies.groups.count.formatted()) exact duplicate groups.")
+            }
+            if !workspace.ignored.urls.isEmpty {
+                Button("Review Ignore List") { workspace.page = .ignored }.buttonStyle(.link)
+            }
+        }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(14).panel(12)
+    }
+
     @ViewBuilder private func suggestion(_ section: SmartCleanup.Section) -> some View {
         let kind = section.id
         let title = kind.rawValue
@@ -226,12 +236,19 @@ struct SmartSummary: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(title).font(.headline)
-                            if kind.recommended {
-                                Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(Color.ocean)
-                            }
+                            Text(kind.recommended ? "Recommended" : "Review required")
+                                .font(.caption.weight(.medium)).foregroundStyle(kind.recommended ? Color.ocean : .secondary)
                         }
                         Text(kind.reason)
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let prior = snapshot?.previous(in: summaries, for: kind) {
+                            let old = prior.amount(kind)
+                            let change = section.items.count - (old?.count ?? 0)
+                            if old == nil || change > 0 {
+                                Text("\(old == nil ? "New category" : "\(change) more \(change == 1 ? "item" : "items")") since \(prior.date.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption.weight(.medium)).foregroundStyle(Color.ocean)
+                            }
+                        }
                     }
                     Spacer()
                     if count > 0 { Text("\(count) selected").foregroundStyle(Color.ocean).font(.callout) }
@@ -242,7 +259,7 @@ struct SmartSummary: View {
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
-        }.padding(.horizontal, 16).frame(minHeight: 64).panel(12)
+        }.padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 64).panel(12)
         if open {
             ForEach(section.items) { file in
                 HStack(spacing: 12) {

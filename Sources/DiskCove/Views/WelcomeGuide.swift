@@ -33,7 +33,7 @@ struct WelcomeGuide: View {
                     default:
                         Text("Review before you clean").font(.largeTitle.bold())
                         tip("trash", "Check your selection", "Review the files before confirming. Moving them to Trash only frees space once you empty it.")
-                        tip("clock.arrow.circlepath", "Know what you can undo", "Activity offers Put Back for eligible files still in Trash. Some actions, like pruning Docker’s build cache, are permanent.")
+                        tip("clock.arrow.circlepath", "Know what you can undo", "Open Recovery Center in Activity to put back eligible files and folders. Some actions, like pruning Docker’s build cache, are permanent.")
                     }
                 }.id(step).transition(.opacity)
                 Spacer(minLength: 0)

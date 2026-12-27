@@ -21,7 +21,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.21.0
+## Getting around in 0.22.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -36,6 +36,16 @@ Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Do
 **Smart Scan** shows the current stage and elapsed time. A partial result identifies checks that were skipped. Scanning never moves files. TidyBeacon respects Reduce Motion for its scan animation and transitions.
 
 Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
+
+### Cleanup Planner
+
+Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. The goal lasts for the session and is separate from your Health threshold. Start a Smart Scan or use the current one. To plan without a goal, use **Review Tasks → Cleanup** after scanning.
+
+The planner counts each eligible path once and ranks recommended groups first, largest first within each priority. **Select to Goal** adds old cache and log files, largest first, stopping after the first whole file that meets the remaining estimate. **Select Recommended** adds all eligible recommendations if the goal is larger or unset. Your own selections stay in place. Items marked **Review required** need a manual choice. Expand a group for paths and retained copies. Protected data stays outside the plan.
+
+Use **Run Selected** to inspect the full list before confirming. Activity compares the goal to measured free space on this Mac. A move to Trash usually leaves space in use. After reviewing Trash, choose **Check Space Again** in the latest result. Other disk activity affects the comparison.
+
+**Scan History** in the planner and Assistant keeps up to eight summaries in local preferences. It stores scan times, totals by category, coverage status and a fingerprint of the scan settings and locations. It saves no file list or reusable selections. Changes refer to net counts or newly represented groups from comparable scans. Partial checks are excluded from affected comparisons. **Clear Summaries** leaves the current review, Activity and storage history untouched.
 
 ## What you can do
 
@@ -61,7 +71,7 @@ Check the action and selected size before confirming. **Activity** separates com
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Startup Items | Spot new or changed helpers, review what they do and manage eligible startup settings for your account. |
 | App Updates | Check app and macOS versions, read release notes, set reminders and review eligible updates together. |
-| App Manager | Inspect app footprints, reset selected caches and preferences or uninstall one or more apps. |
+| App Manager | Rank apps by total footprint, compare installed versions, inspect helpers and extensions, reset selected data or uninstall apps. |
 | Leftovers | Find old files from removed apps. Optionally watch for apps moved to Trash while TidyBeacon is running. |
 | Developer → Xcode | Choose old build outputs, logs, indexes and module caches to move to Trash. |
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
@@ -72,7 +82,7 @@ Check the action and selected size before confirming. **Activity** separates com
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | System Monitor → Storage | Investigate what uses space now, compare folder growth and track free space. Click the menu bar storage meter to open this view. |
 | Menu bar | Click the CPU percentage for the top apps by memory or CPU, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
-| Activity | Search recent results across launches, filter failures and put eligible files back individually or together. |
+| Activity | Review results by cleanup session, filter failures and use Recovery Center to put back eligible files and folders. |
 
 Closing the window leaves TidyBeacon running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
 
@@ -106,11 +116,15 @@ Open files in Finder to check for edits you may need. A downloaded copy can cont
 
 **Scan Trash** measures your home Trash and your account’s Trash on supported local, writable external volumes. Search by name or sort by size, modification date, file type or name. Modification time is the file’s timestamp, which may predate its move to Trash. Use Quick Look or reveal an item in Finder. Permissions, ignored paths, links, other owners and cloud placeholders can limit the results.
 
-**Select Shown** applies to eligible files matching the current filter. Changing the search retains earlier selections. Check the count outside the search and review all paths before acting. **Put Back** requires a verified TidyBeacon receipt and an available destination. Use Finder for folders and files without receipts.
+**Select Shown** applies to eligible files matching the current filter. Changing the search retains earlier selections. Check the count outside the search and review all paths before acting. **Put Back** requires a verified TidyBeacon receipt and an available destination. Use Finder for items without receipts.
 
 **Review Deletion** is separate from Smart Scan. It requires typing `DELETE` and permanently removes only selected eligible files, one at a time. There is no undo. Folders, links, executables and files that fail identity or open-file checks are ineligible. TidyBeacon checks each file again in a private staging folder inside Trash. Avoid moving or editing files during this operation. After an interruption, look for a **TidyBeacon Review** folder in Trash. Check Activity for failures. On supported APFS volumes with macOS 26 and a compatible build, TidyBeacon checks open files in bulk and asks macOS to refuse removal of busy files. Older versions and other volumes use individual checks. If verification times out the affected files stay in Trash. Measured file sizes and the change in free space can differ.
 
-For individual files moved by Space Explorer, Smart Cleanup, Quick Cleanup, Downloads, Large & Old, Duplicates, Similar Images or Mail Downloads, open **Activity**. Use **Put Back** on a row or **Put Back Files** to select from the latest cleanup or all saved activity. Check both paths for each file. TidyBeacon rechecks the file and destination, requires access to the original folder and your home Trash, and never overwrites another item. If several versions share a destination, choose one. Review individual failures in Activity. Use Finder for folders or missing receipts. Restoring synced files can affect other devices.
+### Recovery Center
+
+Open **Activity → Recovery Center** to see cleanup sessions across launches. **Undo Cleanup** previews all eligible items in a session. You can also select individual items and choose **Review Put Back**. Check the paths in Trash and the original destinations before confirming. If several versions share a destination, choose one. **Recheck** clears the selection and refreshes availability.
+
+Recovery still supports earlier verified file receipts. Starting with v0.22.0, eligible folders can also receive receipts. Those folders include recognized browser caches, eligible Xcode build outputs and generated caches for Slack, VS Code, Discord and Obsidian in Advanced Cleanup. Quit the affected apps and finish builds first. Folder receipts use a fingerprint of descendant paths and file metadata. Linked or shared files, changed contents, open files, a changed original parent, an occupied destination or restricted access can prevent recovery. TidyBeacon never merges folders or overwrites an existing item. Check unavailable items in Finder. Restoring synced files can affect other devices.
 
 ### What Activity saves
 
@@ -120,7 +134,7 @@ The local, owner-only file can include action names, dates, paths, sizes, app id
 
 During batch actions TidyBeacon records completed results in `Cleanup.jsonl` beside the history file. After saving the history it removes this private log. If the app quits partway through, **Activity** shows the number of recorded results on reopening. Nothing restarts automatically. Check the last item in Finder in case the action finished just before the log was written. Rescan and confirm the remaining work. If a log cannot be verified, reopen the app and review the warning before clearing history.
 
-Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Whole-folder removals, app uninstalls, Docker prunes, cloud download removal and settings changes have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
+Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Unsupported folders, app uninstalls, Docker prunes, cloud download removal and settings changes have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
 
 ## Ignore List
 
@@ -310,9 +324,11 @@ Save your work before requesting a quit. TidyBeacon checks the process identity 
 
 ### App Manager
 
-TidyBeacon looks for app bundles directly in `/Applications` and `~/Applications`. It skips Apple bundle IDs and TidyBeacon itself. **Last used (oldest)** sorts by the local date Spotlight reports. Use **Last used 90+ days ago** to exclude recent and running apps and apps without a known date. Spotlight records can be incomplete or stale. Refresh the list before deciding what to remove.
+App Manager lists app bundles in `/Applications`, `~/Applications` and one level of vendor subfolders. Vendor subfolder apps are for inspection only. Apple bundle IDs and TidyBeacon are skipped. **Copies only** filters the list to apps with matching bundle IDs for comparison. **Older copy** is relative to other installed copies with comparable numeric versions. Open the app to compare paths and versions. A matching update from an existing App Updates check links to its review.
 
-Select **Largest** to measure bundle sizes. Open an app for a fresh breakdown of its bundle and identifiable data under your Library. Footprints are estimates and can include protected data such as Application Support, containers, HTTP storage, WebKit and saved state. Shared data may appear under several apps. Unavailable or unrecognized data cannot be counted reliably.
+**Last used (oldest)** sorts by Spotlight dates. **Last used 90+ days ago** excludes recent and running apps and apps without a known date. Local App Store and Homebrew receipts can suggest an installation source. Dates may be incomplete and receipts do not establish publisher authenticity. Expand **Background helpers and extensions** for associated launch entries, embedded services, login helpers and extensions. Presence alone cannot tell you whether a helper is active.
+
+Select **App size** to measure bundles or **Total footprint** to include identifiable Library data. Open a row for a fresh breakdown of optional files and protected data such as Application Support, containers, HTTP storage, WebKit and saved state. Shared data can appear under multiple copies. A footprint can be incomplete and is never a promise of recoverable space. Only confirmed selections enter the Trash estimate.
 
 Quit affected apps first. Check apps in the list to review a batch or open one for **Uninstall** or **Reset App**. Review all paths before confirming. Uninstall moves each app first and leaves its related files alone if that move fails. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Use Finder to put items back before emptying Trash.
 

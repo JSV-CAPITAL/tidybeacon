@@ -48,7 +48,7 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [home.appending(path: "Downloads/image.png").path])))
     }
 
-    func testMixedPlanMovesAndRecoversOnlyEligibleFiles() throws {
+    func testMixedPlanMovesAndRecoversEligibleFilesAndFolders() throws {
         let (home, review) = try prepare()
         let fm = FileManager.default
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
@@ -64,15 +64,26 @@ final class SmartCleanupTests: XCTestCase {
                     try fm.moveItem(at: $0, to: dest)
                     return dest
                 }
-            }, moveFolder: { try fm.moveItem(at: $0, to: bin.appending(path: $0.lastPathComponent)) })
+            }, moveFolder: { url in
+                let dest = bin.appending(path: url.lastPathComponent, directoryHint: .isDirectory)
+                try fm.moveItem(at: url, to: dest)
+                return dest
+            })
         XCTAssertEqual(progress, progress.sorted())
         XCTAssertEqual(progress.last, 7)
         XCTAssertEqual(results.compactMap(\.failure), [])
         XCTAssertEqual(CleanupOutcome(results)?.amount, review.bytes)
         XCTAssertTrue(fm.fileExists(atPath: home.appending(path: "Downloads/image.png").path))
         let restores = results.compactMap(\.recovery)
-        XCTAssertEqual(restores.count, 5)
-        XCTAssertEqual(TrashRecovery.restore(restores, ignoring: .init()).filter { !$0.failed }.count, 5)
+        XCTAssertEqual(restores.count, 7)
+        XCTAssertEqual(restores.filter(\.isFolder).count, 2)
+        for item in restores where item.isFolder {
+            if item.original.lastPathComponent == "ModuleCache.noindex" {
+                XCTAssertThrowsError(try item.checkAndRestore(move: false, xcodeBusy: { true }))
+            }
+            try item.checkAndRestore(move: true, isRunning: { _ in false }, xcodeBusy: { false })
+        }
+        XCTAssertEqual(TrashRecovery.restore(restores.filter { !$0.isFolder }, ignoring: .init()).filter { !$0.failed }.count, 5)
         XCTAssertTrue(restores.allSatisfy { fm.fileExists(atPath: $0.original.path) })
     }
 
@@ -85,7 +96,7 @@ final class SmartCleanupTests: XCTestCase {
         let results = plan.execute(ignoring: ignore, browsers: BrowserStorage(home: home),
             xcode: XcodeStorage(home: home), mail: mail(in: home), isRunning: { _ in true },
             xcodeIsBusy: { true }, shouldStop: { false }, progress: { _, _ in },
-            moveFile: { _ in XCTFail("Protected file"); return nil }, moveFolder: { _ in XCTFail("Busy folder") })
+            moveFile: { _ in XCTFail("Protected file"); return nil }, moveFolder: { _ in XCTFail("Busy folder"); return nil })
         XCTAssertEqual(results.filter(\.failed).count, 5)
         XCTAssertNil(CleanupOutcome(results)?.amount)
     }
@@ -98,7 +109,7 @@ final class SmartCleanupTests: XCTestCase {
             let results = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home),
                 xcode: XcodeStorage(home: home), mail: mail(in: home), isRunning: { _ in false },
                 xcodeIsBusy: { false }, shouldStop: { handled >= allowed }, progress: { _, _ in },
-                moveFile: { _ in handled += 1; return nil }, moveFolder: { _ in handled += 1 })
+                moveFile: { _ in handled += 1; return nil }, moveFolder: { _ in handled += 1; return nil })
             let outcome = try XCTUnwrap(CleanupOutcome(results, skipped: plan.count - results.count))
             XCTAssertEqual(outcome.skipped, 7 - allowed)
             XCTAssertEqual(outcome.completed, allowed)

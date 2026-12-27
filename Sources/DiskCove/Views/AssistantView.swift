@@ -65,6 +65,12 @@ struct AssistantView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 nextSteps
+                HStack {
+                    Label("Cleanup Planner", systemImage: "target").font(.headline)
+                    Spacer()
+                    ScanHistoryButton(maintenance: maintenance)
+                    Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
+                }
                 schedule
                 HStack {
                     Text("Recommendations").font(.title2.bold())

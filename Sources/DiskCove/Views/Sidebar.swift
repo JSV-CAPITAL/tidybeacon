@@ -158,7 +158,15 @@ struct Sidebar: View {
     }
 
     private func select(_ page: Page) {
-        if page == .overview { workspace.showingSummary = false }
+        if page == .overview {
+            workspace.showingSummary = false
+            if wantsPlan {
+                workspace.settingGoal = !workspace.locked
+            }
+        }
+        if page == .activity {
+            workspace.showingRecovery = wantsRecovery
+        }
         if searching {
             if page == .developer {
                 workspace.showingDocker = query.localizedStandardContains("docker")
@@ -206,6 +214,15 @@ struct Sidebar: View {
         .background(active ? Color.ocean.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }
 
+    private var wantsPlan: Bool { searching && ["plan", "goal", "free up"].contains(where: query.localizedStandardContains) }
+    private var wantsRecovery: Bool { searching && ["recover", "undo", "restore", "put back"].contains(where: query.localizedStandardContains) }
+
+    private func searchTitle(_ page: Page) -> String {
+        if page == .activity && wantsRecovery { return "Recovery Center" }
+        if page == .overview && wantsPlan { return "Cleanup Planner" }
+        return page.rawValue
+    }
+
     private func row(_ page: Page, nested: Bool = false) -> some View {
         let active = workspace.page == page
         return Button { select(page) } label: {
@@ -216,7 +233,7 @@ struct Sidebar: View {
                 } else {
                     Image(systemName: page.icon).frame(width: 20).accessibilityHidden(true)
                 }
-                Text(page.rawValue).font(.system(size: nested ? 12 : 13, weight: active ? .semibold : .regular))
+                Text(searchTitle(page)).font(.system(size: nested ? 12 : 13, weight: active ? .semibold : .regular))
                 Spacer(minLength: 0)
                 if workspace.busy == page { ProgressView().controlSize(.small).accessibilityHidden(true) }
             }

@@ -195,7 +195,7 @@ extension ReviewTests {
         var moved = Set<URL>()
         let records = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),
             mail: MailDownloads(home: home), isRunning: { _ in false }, xcodeIsBusy: { false }, shouldStop: { false },
-            progress: { _, _ in }, moveFile: { moved.insert($0); return nil }, moveFolder: { _ in XCTFail("Unexpected folder move") })
+            progress: { _, _ in }, moveFile: { moved.insert($0); return nil }, moveFolder: { _ in XCTFail("Unexpected folder move"); return nil })
         XCTAssertTrue(records.allSatisfy { !$0.failed })
         XCTAssertEqual(moved, [second, unique])
 

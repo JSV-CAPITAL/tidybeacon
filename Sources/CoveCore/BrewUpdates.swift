@@ -72,9 +72,19 @@ public struct BrewUpdates: Sendable {
     private var room: URL { prefix.appending(path: "Caskroom", directoryHint: .isDirectory) }
 
     public func scan() throws -> BrewReport {
+        let local = try localInstallations()
+        return try check(local.items, skipped: local.skipped)
+    }
+
+    // App Manager may read receipts, but must never run brew or check for updates.
+    func receiptPaths() throws -> Set<URL> {
+        Set(try localInstallations().items.map(\.appURL))
+    }
+
+    private func localInstallations() throws -> (items: [BrewInstall], skipped: Int) {
         guard available else { throw BrewError.unavailable }
         try Task.checkCancellation()
-        if metadata(room) == nil && errno == ENOENT { return BrewReport(updates: [], skipped: 0) }
+        if metadata(room) == nil && errno == ENOENT { return ([], 0) }
         guard directoryInfo(room) != nil,
               let names = try? FileManager.default.contentsOfDirectory(atPath: room.path)
         else { throw BrewError.failed }
@@ -84,7 +94,7 @@ public struct BrewUpdates: Sendable {
             return installation(token)
         }
         try Task.checkCancellation()
-        return try check(installed, skipped: tokens.count - installed.count)
+        return (installed, tokens.count - installed.count)
     }
 
     public func upgrade(_ update: BrewUpdate, isRunning: @Sendable (URL) -> Bool) throws {

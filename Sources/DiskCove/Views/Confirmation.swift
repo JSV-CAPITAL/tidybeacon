@@ -59,7 +59,7 @@ private struct TrashImpact: View {
                 let size = amount.map { "\(bytes($0)) on disk" } ?? "Size unavailable"
                 Text(count.map { "\($0.formatted()) selected · \(size)" } ?? size)
                     .font(.headline).monospacedDigit()
-                Text("Files still use space in Trash. You can restore them until you empty it.")
+                Text("Items still use space in Trash. Check Recovery Center or Finder before emptying it.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -82,6 +82,10 @@ struct ToolConfirmation: View {
                 Text("Review selected tasks").font(.title.bold())
                 if let cleanup = plan.cleanup {
                     TrashImpact(amount: cleanup.bytes, count: cleanup.count)
+                    if let goal = plan.goal {
+                        Text("Goal · \(bytes(goal)) more free space. Moving items to Trash won’t release their storage yet.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text("Check every task below. Save work and quit affected apps. Stop between items to leave remaining tasks untouched.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -143,20 +147,27 @@ struct ToolConfirmation: View {
                 actions("Run Selected", destructive: plan.cleanup != nil || !plan.helpers.isEmpty,
                         disabled: (personal && !filesReviewed) || (plan.updates != nil && !appsReviewed))
             case .restore(let files):
-                Text(files.count == 1 ? "Put this file back?" : "Put \(files.count.formatted()) files back?").font(.title.bold())
-                Text("TidyBeacon checks each file and its original folder again. Existing items won’t be replaced. Restoring synced files can affect other devices.")
+                let folders = files.filter(\.isFolder).count
+                let documents = files.count - folders
+                let selection = [documents > 0 ? "\(documents.formatted()) \(documents == 1 ? "file" : "files")" : nil,
+                                 folders > 0 ? "\(folders.formatted()) \(folders == 1 ? "folder" : "folders")" : nil]
+                    .compactMap { $0 }.joined(separator: " and ")
+                Text("Put \(selection) back?").font(.title.bold())
+                Text("TidyBeacon rechecks each item and its original location. Existing items won’t be replaced. Restoring synced files can affect other devices.")
+                if folders > 0 {
+                    Label("Quit the affected apps and stop active builds before restoring folders.",
+                          systemImage: "folder.badge.questionmark")
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(files, id: \.id) { record in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("From Trash · \(shortPath(record.trashed))").foregroundStyle(.secondary)
-                                Text("Restore to · \(shortPath(record.original))")
-                            }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            RecoveryPaths(receipt: record)
                             Divider()
                         }
                     }.padding(12)
                 }.frame(height: min(240, CGFloat(files.count) * 110 + 30)).panel(12)
-                actions("Put Back", destructive: false)
+                actions("Put Back", destructive: false,
+                        disabled: files.isEmpty || Set(files.map(\.destinationKey)).count != files.count)
             case .manageApps(let plan):
                 if plan.isLeftovers {
                     Text("Move related files to Trash?").font(.title.bold())

@@ -44,10 +44,11 @@ public struct BrowserStorage: Sendable {
     ]
     // Safari is measurement-only. Keep it out of both the scan and the move allowlist.
     public static let supported = [Browser.safari] + browsers
-    let root: URL
+    private let home: URL
+    var root: URL { home.appending(path: "Library/Caches", directoryHint: .isDirectory) }
 
     public init() { self.init(home: FileManager.default.homeDirectoryForCurrentUser) }
-    init(home: URL) { root = home.appending(path: "Library/Caches", directoryHint: .isDirectory) }
+    init(home: URL) { self.home = home }
 
     // Keep Quick Cleanup from selecting individual files from these indexed caches.
     static func containsCache(_ url: URL, home: URL) -> Bool {
@@ -61,7 +62,7 @@ public struct BrowserStorage: Sendable {
         }
     }
 
-    private func safe(_ folder: URL) -> Bool {
+    func safe(_ folder: URL) -> Bool {
         guard folder.isFileURL, folder.pathComponents.starts(with: root.pathComponents),
               let base = directoryInfo(root) else { return false }
         var current = folder
@@ -113,7 +114,7 @@ public struct BrowserStorage: Sendable {
         return BrowserReport(items: items, profiles: groups, running: running, skipped: skipped)
     }
 
-    private func browser(for url: URL) -> Browser? {
+    func browser(for url: URL) -> Browser? {
         for browser in Self.browsers {
             let folder = root.appending(path: browser.folder, directoryHint: .isDirectory)
             let parts = url.pathComponents
@@ -127,12 +128,10 @@ public struct BrowserStorage: Sendable {
     }
 
     public func clean(_ items: [ToolItem], isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {
-        clean(items, isRunning: isRunning) { url in
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        }
+        clean(items, isRunning: isRunning, move: TrashRecovery.moveToTrash)
     }
 
-    func clean(_ items: [ToolItem], isRunning: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
+    func clean(_ items: [ToolItem], isRunning: (String) -> Bool, move: (URL) throws -> URL?) -> [ToolReceipt] {
         items.map { item in
             guard let browser = browser(for: item.url), permitted(item.url, browser: browser), item.isCurrent()
             else { return ToolReceipt(item: item, failure: "Cache changed or is unavailable. Scan again.") }
@@ -140,8 +139,8 @@ public struct BrowserStorage: Sendable {
                 return ToolReceipt(item: item, failure: "Quit \(browser.name) before clearing this cache.")
             }
             do {
-                try move(item.url)
-                return ToolReceipt(item: item, failure: nil)
+                let receipt = try TrashRecovery.recordFolder(item, home: home, move: move)
+                return ToolReceipt(item: item, failure: nil, recovery: receipt)
             } catch {
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }
