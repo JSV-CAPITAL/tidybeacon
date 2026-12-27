@@ -270,6 +270,9 @@ struct SmartSummary: View {
                     })).toggleStyle(.checkbox).labelsHidden()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(file.title).fontWeight(.medium)
+                        if let rule = file.ruleKind {
+                            Text("\(rule.rawValue) · \(rule.confidence.rawValue) confidence").font(.caption).foregroundStyle(Color.ocean)
+                        }
                         Text(shortPath(file.url)).foregroundStyle(.secondary).font(.callout)
                         if let keeper = file.keeper {
                             Text("Keep · \(shortPath(keeper.url))").font(.callout).foregroundStyle(.secondary).help(keeper.url.path)

@@ -17,14 +17,17 @@ struct Activity: View {
             RecoveryCenter(workspace: workspace, history: history, latestOnly: $latestOnly)
         } else if let history = workspace.history {
             let restored = Set(history.records.compactMap(\.restoredID))
+            let deleted = Set(history.records.compactMap(\.deletedID))
             VStack(alignment: .leading, spacing: 14) {
                 if let pending = history.interrupted {
                     interruption(pending)
                 }
-                if let run = workspace.lastRun {
+                if let session = workspace.cleanupSession {
+                    CleanupCompletion(workspace: workspace, history: history, session: session, latestOnly: $latestOnly)
+                } else if let run = workspace.lastRun {
                     runSummary(run)
                 }
-                if let outcome = workspace.lastOutcome {
+                if workspace.cleanupSession == nil, let outcome = workspace.lastOutcome {
                     completion(outcome)
                 }
                 HStack {
@@ -55,7 +58,7 @@ struct Activity: View {
                         TextField("Search name or path", text: $search)
                             .textFieldStyle(.roundedBorder).frame(maxWidth: 250)
                     }
-                    results(history.records, restored: restored)
+                    results(history.records, restored: restored, deleted: deleted)
                 }
             }.confirmationDialog("Clear all activity history?", isPresented: $clearing, titleVisibility: .visible) {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
@@ -93,18 +96,6 @@ struct Activity: View {
 
     @State private var showingDetails = false
 
-    @ViewBuilder private var undo: some View {
-        if let records = workspace.history?.records, let latest = records.first(where: { $0.kind == .trash })?.cleanupID,
-           records.contains(where: { $0.cleanupID == latest && $0.recovery != nil }) {
-            Button("Undo Cleanup…") {
-                latestOnly = true
-                workspace.showingRecovery = true
-            }.disabled(workspace.locked).help("Review what can be put back from the latest cleanup.")
-        } else {
-            Button("Review Trash") { workspace.page = .trash }.disabled(workspace.locked)
-        }
-    }
-
     private func runSummary(_ run: CareOutcome) -> some View {
         let remaining = run.failed > 0 || run.skipped > 0 || !run.outstanding.isEmpty
         let color: Color = remaining ? .orange : .teal
@@ -127,7 +118,6 @@ struct Activity: View {
                             }.fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 335)
                         }
                 }
-                if run.moved > 0 { undo }
                 Button { workspace.lastRun = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless).accessibilityLabel("Dismiss results")
             }
@@ -191,7 +181,6 @@ struct Activity: View {
                 Button("\(outcome.failed.formatted()) failed") { filter = .failed; search = "" }
                     .help("Show all failed actions in Activity")
             }
-            if outcome.kind == .trash && outcome.completed > 0 { undo }
             Button { workspace.lastOutcome = nil } label: {
                 Image(systemName: "xmark").frame(width: 22, height: 22)
             }.buttonStyle(.borderless).accessibilityLabel("Dismiss result")
@@ -199,7 +188,7 @@ struct Activity: View {
         .padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    @ViewBuilder private func results(_ records: [ActivityRecord], restored: Set<UUID>) -> some View {
+    @ViewBuilder private func results(_ records: [ActivityRecord], restored: Set<UUID>, deleted: Set<UUID>) -> some View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = records.filter { record in
             if filter == .failed && !record.failed { return false }
@@ -233,6 +222,9 @@ struct Activity: View {
                             } else if item.failed {
                                 Label(item.failure ?? "Operation failed", systemImage: "exclamationmark.triangle")
                                     .foregroundStyle(.orange).textSelection(.enabled)
+                            } else if let receipt = item.recovery, deleted.contains(receipt.id) {
+                                Label("Moved to Trash · Permanently deleted", systemImage: "trash.slash")
+                                    .foregroundStyle(.secondary)
                             } else if let receipt = item.recovery, !restored.contains(receipt.id) {
                                 RecoveryAction(receipt: receipt, workspace: workspace)
                             } else {

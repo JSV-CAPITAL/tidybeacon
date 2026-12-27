@@ -9,7 +9,8 @@ extension AIStorage {
         let network: Bool
 
         func running(_ check: (String) -> Bool) -> Bool {
-            check(bundle) || check(bundle + ".helper") || check(bundle + ".launcher")
+            ["", ".helper", ".launcher", ".helper.Renderer", ".helper.GPU", ".helper.Plugin"]
+                .contains { check(bundle + $0) }
         }
     }
 

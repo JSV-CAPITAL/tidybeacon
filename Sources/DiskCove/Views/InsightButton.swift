@@ -36,6 +36,10 @@ struct InsightButton: View {
                 Text("Creator app in Spotlight · \(creator) (unverified)").font(.callout).foregroundStyle(.secondary)
             }
             Text(verbatim: insight.detail)
+            Text("Rule confidence · \(insight.confidence.rawValue)")
+                .font(.callout.weight(.medium))
+            Text("Confidence describes the match to a cleanup rule. Check whether you still need the item.")
+                .font(.callout).foregroundStyle(.secondary)
             Label(insight.recovery.rawValue, systemImage: insight.recovery == .protected ? "lock" : "trash")
                 .font(.callout).foregroundStyle(.secondary)
         }

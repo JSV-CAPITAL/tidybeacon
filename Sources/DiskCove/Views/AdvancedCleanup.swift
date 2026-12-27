@@ -10,10 +10,11 @@ struct AdvancedCleanup: View {
             VStack(spacing: 18) {
                 ScanEmblem(symbol: "shippingbox")
                 Text("Review app, developer and device storage").font(.title.bold())
-                Text("Find older desktop app caches, package downloads, build caches and diagnostic reports. Backups, archives, shared stores and Xcode device data stay protected.")
+                Text("Review old app caches, package downloads, build caches and diagnostic reports. Possible broken or obsolete settings appear under Protected.")
                     .font(.system(size: 14)).foregroundStyle(.secondary)
-                Text("This local scan may ask for access to Downloads or backups. It queries Xcode for simulators and runtimes when available.")
+                Text("This local scan checks older app preferences, may ask for access to Downloads or backups, and queries Xcode for simulators and runtimes.")
                     .foregroundStyle(.secondary)
+                RuleGuide()
                 Button("Scan Advanced Storage") { revision += 1 }
                     .buttonStyle(BeaconButton()).controlSize(.large).disabled(workspace.locked)
             }
@@ -27,6 +28,25 @@ struct AdvancedCleanup: View {
                 AdvancedReview(workspace: workspace, report: report) { revision += 1 }
             }.id(revision)
         }
+    }
+}
+
+private struct RuleGuide: View {
+    @State private var showing = false
+
+    var body: some View {
+        Button("Cleanup Rules") { showing = true }.tint(.ocean)
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Cleanup rules · v\(CleanupRules.revision)").font(.title2.bold())
+                    Text("High confidence means a known cache layout or a specific package naming pattern. Moderate matches include unfinished downloads. Limited matches need investigation and stay protected.")
+                    Text("Desktop app folders").font(.headline)
+                    Text(CleanupRules.desktopFolders.joined(separator: ", ")).foregroundStyle(.secondary)
+                    Text("Generated caches require a matching index, a closed app and 30 days of inactivity. Older preference files are checked locally for format errors and missing app registrations. No preference values are saved.")
+                    Text("Confidence describes the rule match. Review the consequences with the lightbulb beside an item.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.multilineTextAlignment(.leading).frame(width: 350, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
+            }
     }
 }
 
@@ -49,6 +69,7 @@ private struct AdvancedReview: View {
                     Text("Protected (\(protectedCount))").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
                 Spacer()
+                RuleGuide()
                 Button(action: rescan) { Label("Rescan", systemImage: "arrow.clockwise") }
                     .disabled(workspace.locked)
             }
@@ -73,7 +94,13 @@ private struct AdvancedReview: View {
                         ForEach(AdvancedStorage.Kind.allCases, id: \.self) { kind in
                             if let entries = groups[kind] {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(kind.rawValue).font(.title3.bold())
+                                    HStack {
+                                        Text(kind.rawValue).font(.title3.bold())
+                                        if !managed || kind == .preference || kind == .unregistered {
+                                            Text("\(kind.confidence.rawValue) confidence")
+                                                .font(.callout.weight(.medium)).foregroundStyle(Color.ocean)
+                                        }
+                                    }
                                     Text(kind.guidance).font(.callout).foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }.padding(.top, 16).padding(.bottom, 6)

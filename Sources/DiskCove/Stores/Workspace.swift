@@ -12,7 +12,7 @@ final class Workspace {
             }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
-            if page != .trash { trashDrive = nil }
+            if page != .trash { trashDrive = nil; trashCleanupID = nil }
             if page != .activity { showingRecovery = false }
         }
     }
@@ -36,6 +36,15 @@ final class Workspace {
         didSet { clearTaskSelection() }
     }
     var trashDrive: ConnectedDrive?
+    private(set) var trashCleanupID: UUID?
+    var cleanupSession: CleanupSession?
+
+    func reviewCleanup(_ id: UUID) {
+        guard !locked, let history, !history.outstandingMoves(in: id).isEmpty else { return }
+        trashDrive = nil
+        trashCleanupID = id
+        page = .trash
+    }
     let trashInventory = TrashInventory()
     private(set) var trashRevision = 0
     var rememberSources = UserDefaults.standard.stringArray(forKey: "manualUpdateSources") != nil {
@@ -164,6 +173,8 @@ final class Workspace {
                 showingRecovery = false
                 lastOutcome = nil
                 lastRun = nil
+                cleanupSession = nil
+                maintenance.invalidateTrashReminder()
                 trashRevision += 1
             }
             catch { self.error = "Couldn’t clear history. Check access to Application Support or reopen TidyBeacon if the history changed." }
@@ -209,6 +220,7 @@ final class Workspace {
         guard next != ignored else { return }
         next.save(to: .standard)
         scanNotice = nil
+        maintenance.invalidateTrashReminder()
         scanner.ignored = next
         detections.removeAll { next.contains($0.id) }
         malwareReport = nil
@@ -236,6 +248,7 @@ final class Workspace {
     private func rulesAreCurrent() -> Bool {
         let saved = IgnoreList(defaults: .standard)
         guard ignored != saved else { return true }
+        maintenance.invalidateTrashReminder()
         scanner.ignored = saved
         detections.removeAll { saved.contains($0.id) }
         malwareReport = nil
@@ -688,6 +701,10 @@ final class Workspace {
         default: total = nil
         }
         if total != nil { operationStop = OSAllocatedUnfairLock(initialState: false) }
+        var followUpID: UUID?
+        if case .restore(let receipts) = request.action, let session = cleanupSession, session.covers(receipts, in: history) {
+            followUpID = session.id
+        }
         beginOperation(request.progress, total: total)
         let stop = operationStop
         Task {
@@ -784,12 +801,16 @@ final class Workspace {
                 outstanding = followUp(for: care, plan: plan)
                 goal = plan.goal
             }
-            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, goal: goal, journal: journal)
+            await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, goal: goal, journal: journal, followUpID: followUpID)
         }
     }
 
     func deletePermanently(_ selection: TrashDeletion) {
         guard !locked, rulesAreCurrent() else { return }
+        guard page == .trash, selection.cleanupID == trashCleanupID else {
+            error = "The Trash review changed. Review the files again."
+            return
+        }
         guard !selection.conflicts(with: ignored) else {
             error = "A selected item is protected. Rescan Trash before continuing."
             return
@@ -810,7 +831,7 @@ final class Workspace {
                 }
             }.value
             operationStop = nil
-            await finish(results, skipped: selection.count - results.count, journal: journal)
+            await finish(results, skipped: selection.count - results.count, journal: journal, followUpID: selection.cleanupID)
         }
     }
 
@@ -822,7 +843,7 @@ final class Workspace {
     }
 
     private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [], goal: Int64? = nil,
-                        journal: CleanupJournal? = nil) async {
+                        journal: CleanupJournal? = nil, followUpID: UUID? = nil) async {
         operationStop = nil
         phase = "Saving activity"
         moveTotal = nil
@@ -832,6 +853,12 @@ final class Workspace {
         if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading
         let after = Disk()?.reading
+        if let followUpID, cleanupSession?.id == followUpID {
+            cleanupSession?.measure(after)
+        } else {
+            cleanupSession = CleanupSession(results: results, goal: goal, before: before, after: after)
+        }
+        maintenance.invalidateTrashReminder()
         lastRun = runningTasks ? CareOutcome(results, planned: results.count + skipped, before: before,
                                             after: after, outstanding: outstanding, goal: goal) : nil
         lastOutcome = runningTasks ? nil : CleanupOutcome(results, skipped: skipped, before: before, after: after,

@@ -94,6 +94,27 @@ private struct LargestFiles: Sendable {
     }
 }
 
+// Keep a bounded directory index independently of the file-detail budget.
+private struct NestedFolders {
+    var rows = [SpaceEntry]()
+    var threshold: Int64 = -1
+    var limited = false
+
+    mutating func consider(_ node: Node, in directory: URL) {
+        guard node.allocated > threshold else { limited = true; return }
+        rows.append(node.entry(in: directory))
+        if rows.count == 2 * SpaceInventory.folderLimit { trim() }
+    }
+
+    mutating func trim() {
+        guard rows.count > SpaceInventory.folderLimit else { return }
+        rows.sort { $0.allocated > $1.allocated }
+        rows.removeLast(rows.count - SpaceInventory.folderLimit)
+        threshold = rows.last?.allocated ?? -1
+        limited = true
+    }
+}
+
 /// Read-only inventory. This is deliberately separate from movable file reports.
 public struct SpaceInventory: Sendable {
     public let root: URL
@@ -116,6 +137,10 @@ public struct SpaceInventory: Sendable {
     let home: URL
     let rules: IgnoreList
     let missing: [String]
+    static let folderLimit = 4096
+    static let folderDepth = 8
+    let nestedFolders: [String: SpaceEntry]
+    let nestedLimited: Bool
 
     public static var startup: URL { URL(filePath: "/", directoryHint: .isDirectory) }
 
@@ -179,6 +204,20 @@ public struct SpaceInventory: Sendable {
         protected = walk.protected
         summarized = walk.budget < 0
         largestFiles = walk.largest.sorted
+        walk.folders.trim()
+        var nested = [String: SpaceEntry]()
+        for entry in walk.folders.rows {
+            try Task.checkCancellation()
+            let key = entry.id.pathComponents.dropFirst(parts.count).joined(separator: "/")
+            // Canonically equivalent spellings can be distinct on some external file systems.
+            guard nested.updateValue(entry, forKey: key) == nil else {
+                nested.removeAll()
+                walk.folders.limited = true
+                break
+            }
+        }
+        nestedFolders = nested
+        nestedLimited = walk.folders.limited
         missing = walk.missing.sorted()
         date = Date()
     }
@@ -226,6 +265,7 @@ private struct Walk {
     let volume: Bool
     var budget: Int
     var largest = LargestFiles()
+    var folders = NestedFolders()
     var examined = 0
     var skipped = 0
     var ignored = 0
@@ -307,6 +347,9 @@ private struct Walk {
                                               depth: depth + 1, progress: progress) else { skip(folderURL); continue }
                 guard nested.count > 0 else { continue }
                 child = nested
+                if depth > 0 && depth < SpaceInventory.folderDepth {
+                    folders.consider(nested, in: url)
+                }
             case S_IFREG:
                 guard info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
                       info.st_nlink == 1 || links.insert(info.st_ino).inserted else { continue }

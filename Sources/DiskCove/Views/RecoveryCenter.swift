@@ -14,7 +14,12 @@ struct RecoveryCenter: View {
             HStack {
                 Button { workspace.showingRecovery = false } label: { Label("Activity", systemImage: "chevron.left") }
                 Spacer()
-                Button("Review Trash") { workspace.page = .trash }
+                if let scope {
+                    Button("Review This Cleanup…") { workspace.reviewCleanup(scope) }
+                        .disabled(workspace.locked || history.outstandingMoves(in: scope).isEmpty)
+                } else {
+                    Button("All Trash") { workspace.page = .trash }
+                }
                 Button("Recheck", systemImage: "arrow.clockwise") { revision += 1 }
                     .help("Clear the selection and recheck Trash and original locations.")
             }
@@ -102,6 +107,11 @@ private struct RecoveryRows: View {
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }.font(.headline)
             Spacer()
+            if let id = session.id {
+                Button("Review Trash…") { workspace.reviewCleanup(id) }
+                    .disabled(workspace.locked || !selected.isEmpty)
+                    .help("Review only verified items from this cleanup.")
+            }
             if session.id != nil && !ready.isEmpty && Set(ready.map(\.destinationKey)).count == ready.count {
                 Button("Undo Cleanup…") { review(ready) }
                     .disabled(workspace.locked || !selected.isEmpty)

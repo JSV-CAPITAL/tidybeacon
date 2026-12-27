@@ -43,9 +43,9 @@ public struct TrashReport: Sendable {
     public struct Bin: Identifiable, Sendable {
         public let id: URL
         public let name: String
-        public fileprivate(set) var items = [Item]()
-        public fileprivate(set) var skipped = 0
-        public fileprivate(set) var unavailable = false
+        public internal(set) var items = [Item]()
+        public internal(set) var skipped = 0
+        public internal(set) var unavailable = false
         public var bytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
 
         public func shown(search: String, order: Order) -> [Item] {
@@ -60,6 +60,7 @@ public struct TrashReport: Sendable {
     }
 
     public let bins: [Bin]
+    public internal(set) var cleanupID: UUID? = nil
     public let incompleteVolumes: Bool
     public var deletableBytes: Int64 {
         bins.reduce(0) { total, bin in total + bin.items.lazy.filter(\.canDelete).reduce(0) { $0 + $1.bytes } }
@@ -67,7 +68,7 @@ public struct TrashReport: Sendable {
 }
 
 public struct TrashInventory: Sendable {
-    private let home: URL
+    let home: URL
     private let mounts: [URL]?
 
     public init() {
@@ -80,15 +81,29 @@ public struct TrashInventory: Sendable {
         self.mounts = mounts
     }
 
+    struct ReceiptIndex {
+        private let byInode: [ino_t: [TrashRecovery]]
+        private let byPath: [URL: [TrashRecovery]]
+
+        init(_ history: ActivityHistory?) {
+            let records = history?.records ?? []
+            let resolved = Set(records.compactMap(\.resolvedReceiptID))
+            let receipts = records.compactMap(\.recovery).filter { !resolved.contains($0.id) }
+            byInode = Dictionary(grouping: receipts, by: \.ticket.file.inode)
+            byPath = Dictionary(grouping: receipts, by: \.trashed)
+        }
+
+        // A rename or edit can invalidate Put Back without losing the original path’s protection.
+        func previousLocations(_ url: URL, _ item: stat) -> [TrashRecovery] {
+            let renamed = byInode[item.st_ino]?.filter { $0.trashed != url && TrashRecovery.sameObject($0.ticket.file, item) } ?? []
+            return (byPath[url] ?? []) + renamed
+        }
+    }
+
     public func scan(ignoring ignored: IgnoreList = .init(), history: ActivityHistory? = nil) throws -> TrashReport {
         try Task.checkCancellation()
         let drives = mounts ?? Self.externalVolumes()
-        let records = history?.records ?? []
-        let restored = Set(records.compactMap(\.restoredID))
-        let receipts = records.compactMap(\.recovery).filter { !restored.contains($0.id) }
-        var bins = [try inspect(home, name: "Home", path: ".Trash", ignoring: ignored,
-                                byInode: Dictionary(grouping: receipts, by: \.ticket.file.inode),
-                                byPath: Dictionary(grouping: receipts, by: \.trashed))]
+        var bins = [try inspect(home, name: "Home", path: ".Trash", ignoring: ignored, receipts: ReceiptIndex(history))]
         for drive in drives ?? [] {
             let bin = try inspect(drive, name: drive.lastPathComponent, path: ".Trashes/\(getuid())", ignoring: ignored)
             bins.append(bin)
@@ -131,7 +146,7 @@ public struct TrashInventory: Sendable {
     }
 
     private func inspect(_ base: URL, name: String, path: String, ignoring ignored: IgnoreList,
-                         byInode: [ino_t: [TrashRecovery]] = [:], byPath: [URL: [TrashRecovery]] = [:]) throws -> TrashReport.Bin {
+                         receipts: ReceiptIndex? = nil) throws -> TrashReport.Bin {
         let root = base.appending(path: path, directoryHint: .isDirectory)
         var bin = TrashReport.Bin(id: root, name: name)
         guard !ignored.contains(root) else { bin.skipped = 1; return bin }
@@ -152,9 +167,7 @@ public struct TrashInventory: Sendable {
         }
         for (url, item) in entries {
             try Task.checkCancellation()
-            // A rename or edit can invalidate Put Back without losing the original path's protection.
-            let renamed = byInode[item.st_ino]?.filter { $0.trashed != url && TrashRecovery.sameObject($0.ticket.file, item) } ?? []
-            let prior = (byPath[url] ?? []) + renamed
+            let prior = receipts?.previousLocations(url, item) ?? []
             if ignored.overlaps(url) || prior.contains(where: { $0.isIgnored(by: ignored) }) { bin.skipped += 1; continue }
             let receipt = prior.first { $0.trashed == url && $0.ticket.file == Stamp(item) && $0.ticket.size == item.st_size }
             var stack = [(url, item)]

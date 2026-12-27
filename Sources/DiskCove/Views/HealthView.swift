@@ -60,6 +60,11 @@ struct HealthView: View {
                                 Label(health.growth ?? "Review storage usage", systemImage: "chart.line.uptrend.xyaxis")
                                     .foregroundStyle(.orange)
                                 Spacer()
+                                if let folder = metrics.trends.reviewFolder {
+                                    Button(folder.reviewTitle) { folder.review(in: workspace, home: metrics.trends.home) }
+                                        .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
+                                        .disabled(workspace.locked)
+                                }
                                 Button("Storage") { workspace.monitorTab = .storage }
                             }
                             Divider()

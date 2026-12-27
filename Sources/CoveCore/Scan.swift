@@ -23,7 +23,9 @@ public enum Kind: String, CaseIterable, Sendable {
         switch self {
         case .caches:
             let name = file.url.lastPathComponent.lowercased()
-            return age >= 30 && !["db", "sqlite", "sqlite3", "plist", "lock", "ldb", "sst", "mdb"].contains(ext)
+            return age >= 30 && !["db", "sqlite", "sqlite3", "plist", "lock", "ldb", "sst", "mdb",
+                "keychain", "keychain-db", "pem", "key", "p12", "pfx", "kdbx", "mobileprovision",
+                "backup", "pages", "numbers", "pdf", "docx", "xlsx", "pptx"].contains(ext)
                 && !["lock", "lockfile", "current"].contains(name) && !name.hasPrefix("manifest-")
                 && !name.hasSuffix("-wal") && !name.hasSuffix("-shm") && !name.hasSuffix("-journal")
         case .logs:
@@ -218,7 +220,7 @@ public struct Scanner: Sendable {
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 guard dir.pathComponents.starts(with: root.pathComponents) else { continue }
                 if kind == .caches && managedCache(dir) { return false }
-                if AIStorage.reserved(dir, home: home) { return false }
+                if AIStorage.reserved(dir, home: home) || CleanupRules.protects(dir, home: home) { return false }
                 var current = dir
                 while true {
                     guard readableDirectory(current) != nil, !excluded(current) else { return false }
@@ -296,7 +298,11 @@ public struct Scanner: Sendable {
                 else { report.excluded += 1; continue }
                 if (info.st_mode & S_IFMT) == S_IFDIR {
                     if kind == .caches && managedCache(url) { continue }
-                    if (kind == .caches || kind == .logs) && AIStorage.reserved(url, home: home) { continue }
+                    if (kind == .caches || kind == .logs) &&
+                        (AIStorage.reserved(url, home: home) || (dir == root && CleanupRules.protects(url, home: home))) {
+                        report.excluded += 1
+                        continue
+                    }
                     if kind != .installers && !excluded(url) { stack.append(url) }
                     else { report.excluded += 1 }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,

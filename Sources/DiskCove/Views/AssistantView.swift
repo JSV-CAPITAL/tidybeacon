@@ -147,6 +147,14 @@ struct AssistantView: View {
                 Button("Run Smart Scan") { workspace.startSmartScan() }
                     .buttonStyle(.borderedProminent).disabled(workspace.locked)
             }
+            if let amount = maintenance.trashWaiting {
+                HStack {
+                    Label("\(bytes(amount)) in Trash from past cleanups at last check", systemImage: "trash")
+                    Spacer()
+                    Button("Review") { workspace.page = .activity; workspace.showingRecovery = true }
+                        .disabled(workspace.locked)
+                }
+            }
             if maintenance.reminderDue {
                 Button("Dismiss until next reminder") { maintenance.dismissReminder() }.buttonStyle(.link)
             }
@@ -194,6 +202,10 @@ struct AssistantView: View {
             if let problem = maintenance.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
+            Divider()
+            Toggle("Remind me about past cleanups in Trash", isOn: $settings.trashReminders)
+            Text("Checks saved receipts for items still in Trash after a day. At 1 GB or more, Assistant shows a reminder. Optional notifications are limited to once a week. macOS may ask for access.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             VersionSchedule(workspace: workspace)
             Divider()

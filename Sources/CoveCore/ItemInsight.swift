@@ -9,12 +9,19 @@ public struct ItemInsight: Sendable {
         case remove = "Consider removing"
     }
 
+    public enum Confidence: String, Sendable {
+        case high = "High"
+        case moderate = "Moderate"
+        case limited = "Limited"
+    }
+
     public enum Recovery: String, Sendable {
         case receipt = "Put Back requires a verified receipt and an unchanged item in Trash. Check Recovery Center before emptying Trash."
         case finder = "No TidyBeacon undo for this move. Check Trash in Finder before emptying it."
         case protected = "TidyBeacon keeps this item in place."
     }
 
+    public let confidence: Confidence
     public let advice: Advice
     public let source: String
     public let detail: String
@@ -23,7 +30,8 @@ public struct ItemInsight: Sendable {
     private let document: FileItem?
 
     fileprivate init(_ advice: Advice, _ source: String, _ detail: String, _ recovery: Recovery,
-                     bundle: String? = nil, document: FileItem? = nil) {
+                     bundle: String? = nil, document: FileItem? = nil, confidence: Confidence = .moderate) {
+        self.confidence = advice == .keep ? .limited : confidence
         self.advice = advice
         self.source = source
         self.detail = detail
@@ -60,7 +68,7 @@ public struct ItemInsight: Sendable {
             return Self(.remove, source, "This file in the cache folder is at least 30 days old. Apps usually rebuild caches, so the next launch may be slower or require a download. Quit the app first.", .receipt, bundle: hint)
         }
         if kind == .copies {
-            return Self(.review, "Exact content match", "Another file had identical bytes during the scan. Tags and other metadata can differ. Keep the copy in the location your apps use.", .receipt, document: file)
+            return Self(.review, "Exact content match", "Another file had identical bytes during the scan. Tags and other metadata can differ. Keep the copy in the location your apps use.", .receipt, document: file, confidence: .high)
         }
         let category = Downloads.category(of: file)
         var source = category == .other ? "Personal file" : "\(category.rawValue) · by extension"
@@ -120,8 +128,11 @@ public struct ItemInsight: Sendable {
 
     public static func advanced(_ kind: AdvancedStorage.Kind, selection: ToolItem?) -> Self {
         guard let selection else { return Self(.keep, kind.rawValue, kind.guidance, .protected) }
-        let receipt = [.diagnostics, .homebrew, .installer].contains(kind) || (kind == .app && selection.recoveryTree != nil)
-        return Self(.review, kind == .app ? selection.label : kind.rawValue, kind.guidance, receipt ? .receipt : .finder)
+        let brewFragment = kind == .partial && selection.url.pathExtension == "incomplete"
+        let receipt = [.diagnostics, .homebrew, .installer].contains(kind) || brewFragment
+            || (kind == .app && selection.recoveryTree != nil)
+        return Self(.review, kind == .app ? selection.label : kind.rawValue, kind.guidance,
+                    receipt ? .receipt : .finder, confidence: kind.confidence)
     }
 }
 
@@ -129,6 +140,10 @@ public extension Report {
     func insight(for file: FileItem, kind: Kind? = nil) -> ItemInsight {
         .file(file, kind: kind, home: home)
     }
+}
+
+public extension SmartCleanup.Entry {
+    var ruleKind: AdvancedStorage.Kind? { advancedKind }
 }
 
 public extension SmartCleanup.Section {
@@ -156,9 +171,18 @@ public extension SmartCleanup.Section {
 }
 
 public extension AdvancedStorage.Kind {
+    var confidence: ItemInsight.Confidence {
+        switch self {
+        case .app, .npm, .go, .pnpm, .pip, .cargo, .gradle, .npmLog, .homebrew, .yarn: .high
+        case .partial, .diagnostics, .installer: .moderate
+        default: .limited
+        }
+    }
+
     var guidance: String {
         switch self {
         case .homebrew: "Cached package downloads. A later install or reinstall may need internet access."
+        case .npmLog: "Dated npm debug logs. Keep them if you need to investigate a failed package installation."
         case .npm: "npm rebuilds this download cache. Offline installs can fail until it refills."
         case .yarn: "Global package downloads. Yarn may need to fetch dependencies again."
         case .pnpm: "Registry metadata only. Later package lookups may need internet access."
@@ -166,9 +190,11 @@ public extension AdvancedStorage.Kind {
         case .go: "Generated cache entries only. Finish Go builds first. The next build may be slower."
         case .gradle: "Local build outputs. Finish Gradle tasks first. The next build may need to run more tasks."
         case .cargo: "Downloaded crates from the default registry. Offline builds may need the cached packages."
-        case .partial: "Gradle temporary files. A later build may need to start a download again."
+        case .partial: "Gradle, Rustup or Homebrew download fragments. Finish installs first. An interrupted transfer may need to restart."
         case .diagnostics: "Older crash, resource and hang reports. Keep reports you need for troubleshooting."
-        case .app: "Generated Slack, VS Code, Discord and Obsidian caches. Quit the app first. It may load more slowly next time."
+        case .app: "A known app folder with a recognized cache index and generated entries. Quit the app first. It may load more slowly next time."
+        case .preference: "macOS couldn’t parse this older settings file. The app may use its own format. Keep it and check the app’s settings."
+        case .unregistered: "macOS couldn’t locate the app for these older preferences. An offline or unregistered copy may still need them. Review in Finder."
         case .installer: "Partial downloads may still be resumable. Moving one can force a fresh download."
         case .store: "Projects can share these files. Use pnpm’s store management tools to prune unused packages."
         case .backup: "Dates come from backup metadata when available. A backup may be the only copy. Use Manage Backups in Finder."

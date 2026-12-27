@@ -14,6 +14,8 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
     public let failed: Bool
     public let updateSkip: String?
     public let restoredID: UUID?
+    public let deletedID: UUID?
+    public var resolvedReceiptID: UUID? { restoredID ?? deletedID }
     public fileprivate(set) var cleanupID: UUID?
     private let ticket: TrashRecovery.Ticket?
     public private(set) var recovery: TrashRecovery?
@@ -21,7 +23,7 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
 
     // Diagnostic text may include command output. Keep it in memory only.
     private enum CodingKeys: CodingKey {
-        case id, date, kind, title, detail, bytes, failed, restoredID, ticket, cleanupID, updateSkip
+        case id, date, kind, title, detail, bytes, failed, restoredID, deletedID, ticket, cleanupID, updateSkip
     }
 
     public init(_ kind: Kind, title: String, detail: String? = nil, bytes: Int64? = nil,
@@ -30,19 +32,21 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
         self.date = date
         self.kind = kind
         self.title = title
-        self.detail = receipt?.original.path ?? detail
+        self.detail = kind == .permanent ? detail : receipt?.original.path ?? detail
         self.bytes = bytes
         self.failure = failure
         failed = failure != nil
         self.updateSkip = kind == .upgrade && !failed ? updateSkip : nil
         restoredID = kind == .restore && !failed ? receipt?.id : nil
+        deletedID = kind == .permanent && !failed ? receipt?.id : nil
         recovery = kind == .trash && !failed ? receipt : nil
         ticket = recovery?.ticket
     }
 
     fileprivate mutating func reopen(home: URL) throws {
         guard date.timeIntervalSince1970 > 0, date.timeIntervalSince1970.isFinite,
-              (bytes ?? 0) >= 0, !title.isEmpty, restoredID == nil || (kind == .restore && !failed)
+              (bytes ?? 0) >= 0, !title.isEmpty, restoredID == nil || (kind == .restore && !failed),
+              deletedID == nil || (kind == .permanent && !failed)
         else { throw CocoaError(.fileReadCorruptFile) }
         if let ticket {
             guard kind == .trash, !failed, let detail,
@@ -167,7 +171,7 @@ public struct ActivityHistory: Sendable {
     }
 
     public func recoverable(cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [ActivityRecord] {
-        var seen = Set(records.compactMap(\.restoredID))
+        var seen = Set(records.compactMap(\.resolvedReceiptID))
         return try records.filter { record in
             try Task.checkCancellation()
             guard cleanupID == nil || cleanupID == record.cleanupID,

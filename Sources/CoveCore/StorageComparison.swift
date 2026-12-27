@@ -36,6 +36,9 @@ public struct SpaceEntry: Identifiable, Sendable {
 }
 
 public struct StorageComparison: Sendable {
+    public static let historyLimit = 8
+    private static let totalLimit = 32
+
     public struct Change: Identifiable, Sendable {
         public let id: String
         public let before: Int64
@@ -47,13 +50,21 @@ public struct StorageComparison: Sendable {
         public let message: String?
         public var savedName: String? { saved?.name }
         public var savedDate: Date? { saved?.date }
-        public var hasBaseline: Bool { stamp != nil }
-        public var canSave: Bool { current != nil }
+        public var hasBaseline: Bool { saved != nil || damaged }
+        public var canSave: Bool { current != nil && !damaged }
+        public var dates: [Date] { history.map(\.date) }
+        public var hasNested: Bool { saved?.nested != nil }
+        public var nestedLimited: Bool { saved?.limited == true || current?.limited == true }
         public fileprivate(set) var changes: [Change] = []
+        public fileprivate(set) var nestedChanges: [Change] = []
+        public fileprivate(set) var changedParents = Set<String>()
         public fileprivate(set) var netChange: Int64 = 0
+        public fileprivate(set) var damaged = false
+        fileprivate var history = [Snapshot]()
+        fileprivate var other = [Snapshot]()
         fileprivate let saved: Snapshot?
         fileprivate let stamp: Stamp?
-        fileprivate let current: Snapshot?
+        fileprivate var current: Snapshot?
     }
 
     fileprivate struct Snapshot: Codable, Sendable {
@@ -63,6 +74,9 @@ public struct StorageComparison: Sendable {
         let root: Data
         let rules: Data
         let entries: [String: Int64]
+        var location: Data?
+        var nested: [String: Int64]?
+        var limited: Bool?
 
         var valid: Bool {
             func safe(_ name: String) -> Bool {
@@ -70,11 +84,21 @@ public struct StorageComparison: Sendable {
                     !name.contains("/") && !name.contains("\0")
             }
             guard (1...2).contains(version), safe(name), root.count == 32, rules.count == 32,
+                  location == nil || location?.count == 32,
                   date.timeIntervalSince1970 > 0, date <= Date.now else { return false }
             var total: Int64 = 0
             for (name, size) in entries {
                 guard safe(name), size >= 0, size <= Int64.max - total else { return false }
                 total += size
+            }
+            if let nested {
+                guard version == 2, nested.count <= SpaceInventory.folderLimit else { return false }
+                for (path, size) in nested {
+                    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+                    guard (2...SpaceInventory.folderDepth).contains(parts.count),
+                          parts.allSatisfy({ safe(String($0)) }),
+                          let top = entries[String(parts[0])], size >= 0, size <= top else { return false }
+                }
             }
             return true
         }
@@ -110,12 +134,12 @@ public struct StorageComparison: Sendable {
     }
 
     // The directory's change time normally advances between scans. Birth time and inode identify it.
-    private func identity(_ root: URL) -> Data? {
+    private func identity(_ root: URL, legacy: Bool = false) -> Data? {
         guard let stamp = report.spaceRootStamp, let info = directoryInfo(root),
               stamp.device == info.st_dev, stamp.inode == info.st_ino,
               stamp.birth == info.st_birthtimespec.tv_sec, stamp.birthNanos == info.st_birthtimespec.tv_nsec else { return nil }
         var key = "\(root.path)\0\(stamp.inode):\(stamp.birth):\(stamp.birthNanos)"
-        if let inventory {
+        if let inventory, !legacy {
             let current = try? URL(filePath: root.path).resourceValues(forKeys: [.volumeUUIDStringKey])
             guard current?.volumeUUIDString == inventory.volumeID else { return nil }
             key += "\0\(inventory.volumeID ?? "")"
@@ -123,25 +147,53 @@ public struct StorageComparison: Sendable {
         return Data(SHA256.hash(data: Data(key.utf8)))
     }
 
-    public func review() async throws -> Review {
+    private func history(_ data: Data?) -> [Snapshot]? {
+        guard let data else { return nil }
+        let decoder = JSONDecoder()
+        if let single = try? decoder.decode(Snapshot.self, from: data), single.valid { return [single] }
+        guard let list = try? decoder.decode([Snapshot].self, from: data),
+              (1...Self.totalLimit).contains(list.count), list.allSatisfy(\.valid) else { return nil }
+        return list.sorted { $0.date > $1.date }
+    }
+
+    public func review(comparingTo date: Date? = nil) async throws -> Review {
         if wholeVolume, inventory?.volumeID?.isEmpty != false {
             return Review(message: "This drive has no stable identifier. Choose a folder to compare instead.",
                           saved: nil, stamp: nil, current: nil)
         }
         let (stamp, data) = try baseline { try $0.read() }
-        let snapshot = data.flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
-        let saved = snapshot?.valid == true ? snapshot : nil
-        guard case .space(let root) = report.scope, report.skipped == 0, !ignored.contains(root),
-              let identity = identity(root) else {
-            return Review(message: "This scan is incomplete, ignored or no longer current. Choose a readable folder and rescan.",
-                          saved: saved, stamp: stamp, current: nil)
+        guard case .space(let root) = report.scope else { throw Failure.stale }
+        let location = Data(SHA256.hash(data: Data(root.path.utf8)))
+        let id = identity(root)
+        let prior = history(data)
+        if stamp != nil && prior == nil {
+            return Review(message: "The saved size history is unreadable. Forget this history to start over.",
+                          damaged: true, saved: nil, stamp: stamp)
+        }
+        // A legacy folder snapshot has only the original directory fingerprint.
+        let legacy = prior?.contains { $0.version == 1 && $0.location == nil } == true ? identity(root, legacy: true) : nil
+        func matches(_ snapshot: Snapshot) -> Bool {
+            wholeVolume || snapshot.location == location ||
+                (snapshot.location == nil && snapshot.root == (snapshot.version == 1 ? legacy : id))
+        }
+        let here = (prior ?? []).filter(matches)
+        let other = (prior ?? []).filter { !matches($0) }
+        guard Set(here.map(\.date)).count == here.count else { throw Failure.stale }
+        let saved = here.first { $0.date == date } ?? here.first
+        func unavailable(_ message: String) -> Review {
+            Review(message: message, history: here, other: other, saved: saved, stamp: stamp)
+        }
+        guard report.skipped == 0, !ignored.contains(root), let identity = id else {
+            return unavailable("This scan is incomplete, ignored or no longer current. Choose a readable folder and rescan.")
+        }
+        if let latest = here.first, latest.date > report.date {
+            return unavailable("The saved baseline is newer than this scan. Rescan to compare.")
         }
         let rows: [SpaceEntry]
         var coverage = ignored.paths
         if let inventory {
             guard inventory.skipped == inventory.missing.count, wholeVolume || inventory.skipped == 0 else {
-                return Review(message: "Some locations were inaccessible. Choose a smaller readable folder for comparison.",
-                              saved: saved, stamp: stamp, current: nil)
+                return unavailable("Some locations were inaccessible. Choose a smaller readable folder for comparison.")
             }
             // A volume normally contains protected locations. Only compare equally covered scans.
             coverage += ["Skipped"] + inventory.missing
@@ -155,22 +207,19 @@ public struct StorageComparison: Sendable {
         for row in rows { entries[row.id.lastPathComponent] = row.allocated }
         let current = Snapshot(version: inventory == nil ? 1 : 2, name: inventory?.name ?? root.lastPathComponent,
                                date: report.date, root: identity,
-                               rules: rules, entries: entries)
+                               rules: rules, entries: entries, location: location,
+                               nested: inventory?.nestedFolders.mapValues(\.allocated), limited: inventory?.nestedLimited)
         guard current.valid, entries.count == rows.count else { throw Failure.stale }
         let reason: String?
         if let saved {
-            if saved.version != current.version { reason = "Scan coverage changed in this version. Replace the baseline to start a fresh comparison." }
+            if saved.version != current.version { reason = "Scan coverage changed in this version. Save a new baseline." }
             else if saved.root != identity { reason = "The saved baseline belongs to a different location." }
-            else if saved.rules != rules { reason = "Access or the Ignore List changed. Replace the baseline to start a fresh comparison." }
-            else if saved.date > report.date {
-                return Review(message: "The saved baseline is newer than this scan. Rescan to compare.",
-                              saved: saved, stamp: stamp, current: nil)
-            } else { reason = nil }
+            else if saved.rules != rules { reason = "Access or the Ignore List changed. Save a new baseline with matching coverage." }
+            else { reason = nil }
         } else {
-            reason = stamp == nil ? "Save this scan, then rescan the same folder later to see where space went."
-                : "The stored baseline is unreadable. Replace it or forget it."
+            reason = "Save this scan, then rescan the same location later to see where space went."
         }
-        var result = Review(message: reason, saved: saved, stamp: stamp, current: current)
+        var result = Review(message: reason, history: here, other: other, saved: saved, stamp: stamp, current: current)
         guard reason == nil, let saved else { return result }
         var previous = saved.entries
         for entry in rows {
@@ -183,6 +232,30 @@ public struct StorageComparison: Sendable {
         }
         result.netChange = entries.values.reduce(0, +) - saved.entries.values.reduce(0, +)
         result.changes.sort { abs($0.delta) > abs($1.delta) }
+        if var old = saved.nested, let inventory {
+            // Missing from a capped ranking does not establish a zero-byte size.
+            for (path, entry) in inventory.nestedFolders {
+                try Task.checkCancellation()
+                let before = old.removeValue(forKey: path)
+                if before == nil && saved.limited == true { continue }
+                if (before ?? 0) != entry.allocated {
+                    result.nestedChanges.append(Change(id: path, before: before ?? 0, current: entry))
+                }
+            }
+            if !inventory.nestedLimited {
+                for (path, bytes) in old where bytes > 0 {
+                    result.nestedChanges.append(Change(id: path, before: bytes, current: nil))
+                }
+            }
+            result.nestedChanges.sort { abs($0.delta) > abs($1.delta) }
+            for change in result.nestedChanges {
+                var components = change.id.split(separator: "/")
+                while components.count > 1 {
+                    components.removeLast()
+                    result.changedParents.insert(components.joined(separator: "/"))
+                }
+            }
+        }
         return result
     }
 
@@ -199,15 +272,30 @@ public struct StorageComparison: Sendable {
         catch SupportFile.Failure.tooLarge { throw Failure.tooLarge }
     }
 
-    public func save(_ review: Review) async throws {
-        guard let current = review.current, case .space(let root) = report.scope, current.root == identity(root),
-              current.date == report.date else { throw Failure.stale }
-        let data = try JSONEncoder().encode(current)
-        _ = try baseline { try $0.write(data, replacing: review.stamp) }
+    private func persist(_ snapshots: [Snapshot], replacing stamp: Stamp?) throws {
+        if snapshots.isEmpty {
+            guard let stamp else { throw Failure.stale }
+            try baseline { try $0.forget(stamp) }
+            return
+        }
+        let list = snapshots.sorted { $0.date > $1.date }
+        let encoder = JSONEncoder()
+        let data = list.count == 1 ? try encoder.encode(list[0]) : try encoder.encode(list)
+        _ = try baseline { try $0.write(data, replacing: stamp) }
     }
 
-    public func forget(_ review: Review) async throws {
-        guard let stamp = review.stamp else { throw Failure.stale }
-        try baseline { try $0.forget(stamp) }
+    public func save(_ review: Review, includingNested: Bool = false) async throws {
+        guard var current = review.current, case .space(let root) = report.scope, current.root == identity(root),
+              current.date == report.date else { throw Failure.stale }
+        if !includingNested { current.nested = nil; current.limited = nil }
+        let here = review.history.filter { $0.date != current.date }.prefix(Self.historyLimit - 1)
+        let older = (Array(here) + review.other).sorted { $0.date > $1.date }
+        try persist([current] + Array(older.prefix(Self.totalLimit - 1)), replacing: review.stamp)
+    }
+
+    public func forget(_ review: Review, onlySelected: Bool = false) async throws {
+        guard review.hasBaseline, let stamp = review.stamp else { throw Failure.stale }
+        let remaining = onlySelected ? review.history.filter { $0.date != review.savedDate } : []
+        try persist(remaining + review.other, replacing: stamp)
     }
 }

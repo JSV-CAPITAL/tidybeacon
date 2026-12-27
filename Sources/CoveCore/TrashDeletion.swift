@@ -5,6 +5,7 @@ import Foundation
 public struct TrashDeletion: Identifiable, Sendable {
     public let id = UUID()
     public let items: [TrashReport.Item]
+    public let cleanupID: UUID?
     public var count: Int { items.count }
     public var bytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
 
@@ -13,6 +14,10 @@ public struct TrashDeletion: Identifiable, Sendable {
         let items = report.bins.flatMap(\.items).filter { selection.contains($0.id) }
         guard items.count == selection.count, Set(items.map(\.id)) == selection,
               items.allSatisfy(\.canDelete) else { return nil }
+        if report.cleanupID != nil {
+            guard items.allSatisfy({ $0.receipt?.isFolder == false }) else { return nil }
+        }
+        cleanupID = report.cleanupID
         self.items = items
     }
 
@@ -55,7 +60,7 @@ public struct TrashDeletion: Identifiable, Sendable {
                     if case .interrupted = error { detail += "\n" + error.localizedDescription }
                 } catch { failure = error.localizedDescription }
                 let result = ActivityRecord(.permanent, title: item.id.lastPathComponent, detail: detail,
-                                            bytes: item.bytes, failure: failure)
+                                            bytes: item.bytes, failure: failure, receipt: item.receipt)
                 results.append(result)
                 record(result)
             }

@@ -31,6 +31,108 @@ final class StorageComparisonTests: XCTestCase {
         return StorageComparison(report: try scanner.scan(.space(root)), ignored: rules)
     }
 
+    private func explorer(_ root: URL, budget: Int = 1_000_000) throws -> StorageComparison {
+        let inventory = try SpaceInventory(root, home: root.deletingLastPathComponent(),
+                                           rules: .init(), detailBudget: budget) { _, _ in }
+        return StorageComparison(inventory: inventory)
+    }
+
+    func testNestedFolderHistoryIsOptInAndNetChangeCountsEachFileOnce() async throws {
+        let root = try folder()
+        try write(root, "Media/Albums/Pictures/private.png")
+        let initial = try explorer(root)
+        try await initial.save(initial.review())
+        let plain = try String(contentsOf: file(root), encoding: .utf8)
+        XCTAssertFalse(plain.contains("Albums"))
+        let detailed = try explorer(root, budget: 0)
+        let before = try await detailed.review()
+        XCTAssertFalse(before.hasNested)
+        try await detailed.save(before, includingNested: true)
+        let json = try String(contentsOf: file(root), encoding: .utf8)
+        XCTAssertTrue(json.contains("Pictures"))
+        XCTAssertFalse(json.contains("private.png"))
+        XCTAssertFalse(json.contains(root.path))
+        let added = try write(root, "Media/Albums/Pictures/new.png", count: 65536)
+        let second = try explorer(root, budget: 0)
+        let review = try await second.review()
+        XCTAssertTrue(review.hasNested)
+        XCTAssertEqual(review.dates.count, 2)
+        XCTAssertEqual(review.netChange, added.allocated)
+        XCTAssertEqual(review.changes.map(\.id), ["Media"])
+        XCTAssertEqual(Set(review.nestedChanges.map(\.id)), ["Media/Albums", "Media/Albums/Pictures"])
+        XCTAssertEqual(review.changedParents, ["Media", "Media/Albums"])
+        for change in review.nestedChanges {
+            XCTAssertTrue(change.current?.folder == true)
+            XCTAssertEqual(change.delta, added.allocated)
+        }
+        let topOnly = try await second.review(comparingTo: before.savedDate)
+        XCTAssertTrue(topOnly.nestedChanges.isEmpty)
+        XCTAssertEqual(topOnly.netChange, review.netChange)
+        try await second.forget(topOnly, onlySelected: true)
+        let remaining = try await second.review()
+        XCTAssertEqual(remaining.dates, [try XCTUnwrap(review.savedDate)])
+        XCTAssertTrue(remaining.hasNested)
+        do { try await second.forget(review); XCTFail("Stale history accepted") } catch {}
+    }
+
+    func testHistoryRetainsLegacyBaselineAndIsolatesLocationsAndDates() async throws {
+        let root = try folder()
+        try write(root, "Books/A.pdf")
+        let legacy = try explorer(root)
+        try await legacy.save(legacy.review())
+        let path = file(root)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        object.removeValue(forKey: "location")
+        try JSONSerialization.data(withJSONObject: object).write(to: path)
+        let other = root.deletingLastPathComponent().appending(path: "Other", directoryHint: .isDirectory)
+        try write(other, "Songs/A.mp3")
+        let separate = try explorer(other)
+        let empty = try await separate.review()
+        XCTAssertFalse(empty.hasBaseline)
+        try await separate.save(empty, includingNested: true)
+        let added = try write(root, "Books/B.pdf")
+        let migrated = try await explorer(root).review()
+        XCTAssertEqual(migrated.netChange, added.allocated)
+        for _ in 0..<StorageComparison.historyLimit {
+            let next = try explorer(root)
+            try await next.save(next.review())
+        }
+        let after = try explorer(root)
+        let recent = try await after.review()
+        XCTAssertEqual(recent.dates.count, StorageComparison.historyLimit)
+        XCTAssertFalse(recent.dates.contains(try XCTUnwrap(migrated.savedDate)))
+        try await after.forget(recent)
+        let gone = try await after.review()
+        XCTAssertFalse(gone.hasBaseline)
+        let kept = try await separate.review()
+        XCTAssertTrue(kept.hasNested)
+        XCTAssertEqual(kept.savedName, "Other")
+    }
+
+    func testCappedRankingNeverTreatsAnOmittedFolderAsNewAndRejectsUnsafePaths() async throws {
+        let root = try folder()
+        try write(root, "A/B/first.txt")
+        let initial = try explorer(root)
+        try await initial.save(initial.review(), includingNested: true)
+        let path = file(root)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        object["limited"] = true
+        object["nested"] = [String: Int64]()
+        try JSONSerialization.data(withJSONObject: object).write(to: path)
+        let second = try explorer(root)
+        let partial = try await second.review()
+        XCTAssertTrue(partial.nestedLimited)
+        XCTAssertTrue(partial.nestedChanges.isEmpty)
+        for key in ["A/../escape", "/A/B", "A//C", "A/B/", "Z/Y", "A/B/C/D/E/F/G/H/I"] {
+            object["nested"] = [key: 1]
+            try JSONSerialization.data(withJSONObject: object).write(to: path)
+            let damaged = try await second.review()
+            XCTAssertTrue(damaged.damaged)
+            XCTAssertFalse(damaged.canSave)
+            XCTAssertTrue(damaged.nestedChanges.isEmpty)
+        }
+    }
+
     func testReviewTracksTopLevelGrowthAndLossAndForgets() async throws {
         let root = try folder()
         try write(root, "Photos/original.png")

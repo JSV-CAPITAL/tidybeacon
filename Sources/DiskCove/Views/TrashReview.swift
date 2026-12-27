@@ -8,10 +8,19 @@ struct TrashReview: View {
 
     var body: some View {
         let drive = workspace.trashDrive
-        let started = drive != nil || revision > 0 || workspace.reviewTool == .trash
+        let session = workspace.trashCleanupID
+        let started = session != nil || drive != nil || revision > 0 || workspace.reviewTool == .trash
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                if let drive {
+                if let session {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Trash · This cleanup").font(.title2.bold())
+                        if let date = workspace.history?.records.first(where: { $0.cleanupID == session })?.date {
+                            Text(date.formatted(date: .abbreviated, time: .standard)).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("Keep in Trash") { workspace.page = .activity }.tint(.ocean).disabled(workspace.locked)
+                } else if let drive {
                     Text("Trash · \(drive.name)").font(.title2.bold()).lineLimit(1).truncationMode(.middle)
                     Button("Devices") { workspace.monitorTab = .devices; workspace.page = .monitor }
                     Button("All Volumes") { workspace.trashDrive = nil; revision += 1 }
@@ -20,7 +29,7 @@ struct TrashReview: View {
                     Text("Trash by volume").font(.title2.bold())
                 }
                 Spacer()
-                if drive == nil, workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
+                if session == nil, drive == nil, workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
                     Button("Recovery Center") {
                         workspace.page = .activity
                         workspace.showingRecovery = true
@@ -42,11 +51,12 @@ struct TrashReview: View {
                 }
             } else if let history = workspace.history {
                 Inspection(title: "Measuring Trash…", load: { [inventory = workspace.trashInventory, ignored = workspace.ignored] in
+                    if let session { return try inventory.scan(cleanupID: session, history: history, ignoring: ignored) }
                     if let drive { return try inventory.scan(drive: drive, ignoring: ignored) }
                     return try inventory.scan(ignoring: ignored, history: history)
                 }) { report in
                     TrashResults(workspace: workspace, report: report)
-                }.id(drive?.id).id(revision).id(workspace.trashRevision)
+                }.id(session).id(drive?.id).id(revision).id(workspace.trashRevision)
             } else {
                 ProgressView("Reading activity…")
             }
@@ -78,6 +88,10 @@ private struct TrashResults: View {
                     ForEach(TrashReport.Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize()
                 TextField("Search items", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 215)
+            }
+            if report.cleanupID != nil {
+                Text("Only verified items from this cleanup appear here. Changed, unverified or protected items are skipped. Keep them in Trash or put back eligible items. Only selected files can be permanently deleted.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if report.incompleteVolumes || report.bins.contains(where: \.unavailable) {
                 Label("Some locations couldn’t be read. Check Trash in Finder or review Full Disk Access in System Settings.",
@@ -121,7 +135,7 @@ private struct TrashResults: View {
                     Text("\(plan.count.formatted()) selected · \(bytes(plan.bytes))").font(.headline).monospacedDigit()
                     Spacer()
                     if receipts.count == plan.count && Set(receipts.map(\.destinationKey)).count == receipts.count {
-                        Button("Put Back Selected…") { putBack(receipts) }
+                        Button("Put Back Selected…") { putBack(receipts) }.tint(.ocean)
                     }
                     Button("Review Deletion…") { preview = nil; review = plan }.foregroundStyle(.red)
                 }
@@ -150,12 +164,16 @@ private struct TrashResults: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.id.lastPathComponent).font(.headline)
-                Text("\(item.type) · Modified \(item.modified.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.callout).foregroundStyle(.secondary)
+                if report.cleanupID != nil, let receipt = item.receipt {
+                    Text(verbatim: receipt.original.path).font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("\(item.type) · Modified \(item.modified.formatted(date: .abbreviated, time: .omitted))")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }.lineLimit(1).truncationMode(.middle).help(item.id.path)
             Spacer()
             if item.canRestore, let receipt = item.receipt {
-                Button("Put Back…") { putBack([receipt]) }.help(receipt.original.path)
+                Button("Put Back…") { putBack([receipt]) }.tint(.ocean).help(receipt.original.path)
             }
             Text(bytes(item.bytes)).monospacedDigit().fixedSize()
             if item.canPreview {
@@ -185,7 +203,7 @@ private struct TrashConfirmation: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Permanently delete \(plan.count.formatted()) \(plan.count == 1 ? "file" : "files")?",
                   systemImage: "exclamationmark.triangle").font(.title2.bold()).foregroundStyle(.red)
-            Text("\(bytes(plan.bytes)) selected across all volumes and filters. This cannot be undone. Put Back and Finder recovery will no longer be available for these files.")
+            Text("\(bytes(plan.bytes)) selected \(plan.cleanupID == nil ? "across all volumes and filters" : "from this cleanup only, including filtered selections"). This cannot be undone. Put Back and Finder recovery will no longer be available for these files.")
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {

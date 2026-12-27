@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -5,6 +6,7 @@ public struct AdvancedStorage: Sendable {
     public enum Kind: String, CaseIterable, Sendable {
         case homebrew = "Homebrew downloads"
         case npm = "npm cache"
+        case npmLog = "npm debug logs"
         case yarn = "Yarn cache"
         case pnpm = "pnpm metadata"
         case pip = "pip HTTP cache"
@@ -15,6 +17,8 @@ public struct AdvancedStorage: Sendable {
         case diagnostics = "Crash and hang reports"
         case app = "Desktop app caches"
         case installer = "Unfinished installers"
+        case preference = "Possible damaged preferences"
+        case unregistered = "Possible obsolete app data"
         case store = "Shared pnpm store"
         case backup = "iPhone and iPad backups"
         case archive = "Xcode archives"
@@ -42,16 +46,21 @@ public struct AdvancedStorage: Sendable {
 
     let home: URL
     let now: @Sendable () -> Date
+    private let registered: @Sendable (String) -> Bool
     private let simulatorData: @Sendable () throws -> Data?
 
     public init() {
-        self.init(home: FileManager.default.homeDirectoryForCurrentUser, simulatorData: Self.simulatorList)
+        self.init(home: FileManager.default.homeDirectoryForCurrentUser,
+                  registered: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil },
+                  simulatorData: Self.simulatorList)
     }
 
     init(home: URL, now: @escaping @Sendable () -> Date = { .now },
+         registered: @escaping @Sendable (String) -> Bool = { _ in true },
          simulatorData: @escaping @Sendable () throws -> Data? = { nil }) {
         self.home = home
         self.now = now
+        self.registered = registered
         self.simulatorData = simulatorData
     }
 
@@ -60,25 +69,15 @@ public struct AdvancedStorage: Sendable {
         let base = home.appending(path: "Library/Caches").pathComponents
         let parts = url.pathComponents
         guard parts.starts(with: base), parts.count > base.count else { return false }
-        return ["homebrew", "yarn", "pnpm", "pip", "go-build"].contains(parts[base.count].lowercased())
+        return CleanupRules.cacheFolders.contains(parts[base.count].lowercased())
     }
-
-    private static let roots = [
-        "Library/Caches/Homebrew/downloads", ".npm", "Library/Caches/Yarn", ".yarn/berry/cache",
-        "Library/Caches/pnpm", "Library/Caches/pip", "Library/Caches/go-build", "Downloads",
-        ".gradle/caches/build-cache-1", ".gradle/.tmp", "Library/Logs/DiagnosticReports",
-        "Library/Logs/DiagnosticReports/Retired"
-    ]
 
     // Reuse the assistant cache validator for the same generated Electron layouts.
     private var desktopCaches: [AIStorage.AssistantCache] {
-        let apps = [("Slack", "com.tinyspeck.slackmacgap"), ("Code", "com.microsoft.VSCode"),
-                    ("discord", "com.hnc.Discord"), ("obsidian", "md.obsidian")]
-        let paths = ["Cache/Cache_Data", "Code Cache/js", "Code Cache/wasm", "GPUCache"]
-        return apps.flatMap { name, id in
-            paths.map { path in
-                let url = home.appending(path: "Library/Application Support/\(name)/\(path)", directoryHint: .isDirectory)
-                return AIStorage.AssistantCache(url: url, label: "\(name) · \(path)", bundle: id, network: false)
+        CleanupRules.desktopApps.flatMap { app in
+            CleanupRules.desktopPaths.map { path in
+                let url = home.appending(path: "Library/Application Support/\(app.folder)/\(path)", directoryHint: .isDirectory)
+                return AIStorage.AssistantCache(url: url, label: "\(app.folder) · \(path)", bundle: app.bundle, network: false)
             }
         }
     }
@@ -104,38 +103,15 @@ public struct AdvancedStorage: Sendable {
         guard url.isFileURL, parts.starts(with: home.pathComponents) else { return nil }
         let parent = parts.dropFirst(home.pathComponents.count).dropLast().joined(separator: "/")
         let name = url.lastPathComponent
-        switch parent {
-        case "Library/Caches/Homebrew/downloads":
-            let lower = name.lowercased()
-            guard lower.wholeMatch(of: /[a-f0-9]{64}--.+/) != nil,
-                  [".zip", ".dmg", ".pkg", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz"].contains(where: lower.hasSuffix)
-            else { return nil }
-            return .homebrew
-        case ".npm": return name == "_cacache" ? .npm : nil
-        case "Library/Caches/Yarn": return name == "v6" ? .yarn : nil
-        case ".yarn/berry/cache":
-            return name.wholeMatch(of: /[A-Za-z0-9@._+-]+-npm-[A-Za-z0-9._+-]+-[0-9a-f]{8,}(-[0-9a-f]+)?\.zip/) != nil ? .yarn : nil
-        case "Library/Caches/pnpm":
-            return name.wholeMatch(of: /metadata(-v[0-9]+(\.[0-9]+)*)?/) != nil ? .pnpm : nil
-        case "Library/Caches/pip": return ["http", "http-v2"].contains(name) ? .pip : nil
-        case "Library/Caches/go-build": return name.wholeMatch(of: /[a-f0-9]{2}/) != nil ? .go : nil
-        case ".gradle/caches/build-cache-1":
-            return name.wholeMatch(of: /[a-f0-9]{32}/) != nil ? .gradle : nil
-        case ".gradle/.tmp":
-            return name.wholeMatch(of: /gradle-(download|bin)[0-9]+\.bin/) != nil ? .partial : nil
-        case "Library/Logs/DiagnosticReports", "Library/Logs/DiagnosticReports/Retired":
-            return name.wholeMatch(of: /[^.].*[-_][0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.*\.(hang|spin|diag|ips\.synced)/) != nil
-                ? .diagnostics : nil
-        case "Downloads":
-            return !name.hasPrefix(".") && name.lowercased().wholeMatch(of: /.+\.(dmg|pkg|xip)\.(crdownload|part|download|partial)/) != nil ? .installer : nil
-        default:
-            let registry = url.deletingLastPathComponent()
-            guard registry.deletingLastPathComponent().pathComponents == home.appending(path: ".cargo/registry/cache").pathComponents,
-                  Self.cargoRegistry(registry.lastPathComponent),
-                  name.wholeMatch(of: /[a-zA-Z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9._+-]+)?\.crate/) != nil
-            else { return nil }
-            return .cargo
+        if let rules = CleanupRules.byRoot[parent] {
+            return rules.first(where: { $0.matches(name) })?.kind
         }
+        let registry = url.deletingLastPathComponent()
+        guard registry.deletingLastPathComponent().pathComponents == home.appending(path: ".cargo/registry/cache").pathComponents,
+              Self.cargoRegistry(registry.lastPathComponent),
+              name.wholeMatch(of: /[a-zA-Z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9._+-]+)?\.crate/) != nil
+        else { return nil }
+        return .cargo
     }
 
     func safe(_ dir: URL) -> Bool {
@@ -196,7 +172,7 @@ public struct AdvancedStorage: Sendable {
         guard oldAndPrivate(info), info.st_dev == directoryInfo(home)?.st_dev,
               FileManager.default.isDeletableFile(atPath: url.path) else { return nil }
         let label: String
-        if [.homebrew, .installer, .gradle, .partial, .cargo, .diagnostics].contains(kind)
+        if [.homebrew, .installer, .gradle, .partial, .cargo, .diagnostics, .npmLog].contains(kind)
             || (kind == .yarn && url.pathExtension == "zip") {
             guard FileItem.eligible(info), info.st_mode & 0o111 == 0 else { return nil }
             label = url.lastPathComponent
@@ -214,7 +190,7 @@ public struct AdvancedStorage: Sendable {
         var report = Report()
         let cutoff = now().addingTimeInterval(-30 * 86_400)
         let cache = home.appending(path: ".cargo/registry/cache", directoryHint: .isDirectory)
-        var roots = Self.roots.filter { includeDownloads || $0 != "Downloads" }
+        var roots = CleanupRules.byRoot.keys.sorted().filter { includeDownloads || $0 != "Downloads" }
             .map { home.appending(path: $0, directoryHint: .isDirectory) }
         roots += children(cache, ignored: ignored, report: &report).filter { Self.cargoRegistry($0.lastPathComponent) }
         for root in roots {
@@ -236,6 +212,7 @@ public struct AdvancedStorage: Sendable {
         }
         try Task.checkCancellation()
         if includeManaged {
+            try inspectPreferences(ignored: ignored, cutoff: cutoff, isRunning: isRunning, report: &report)
             try managedFolders(ignored: ignored, report: &report)
             try Task.checkCancellation()
             do {
@@ -247,6 +224,35 @@ public struct AdvancedStorage: Sendable {
         try Task.checkCancellation()
         report.entries.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
         return report
+    }
+
+    // Only inspect the catalog's exact third-party preference names. No preference values leave this method.
+    private func inspectPreferences(ignored: IgnoreList, cutoff: Date, isRunning: (String) -> Bool,
+                                    report: inout Report) throws {
+        let root = home.appending(path: "Library/Preferences", directoryHint: .isDirectory)
+        guard !ignored.contains(root) else { return }
+        guard safe(root) else {
+            if errno != ENOENT { report.skipped += 1 }
+            return
+        }
+        for app in CleanupRules.desktopApps {
+            try Task.checkCancellation()
+            let url = root.appending(component: app.bundle + ".plist", directoryHint: .notDirectory)
+            guard !ignored.overlaps(url), let file = FileItem.capture(url), file.size <= 1_048_576,
+                  file.modified < cutoff, !isRunning(app.bundle) else { continue }
+            guard let data = try? Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: Int(file.size)) }),
+                  data.count == file.size else { report.skipped += 1; continue }
+            let kind: Kind
+            if (try? PropertyListSerialization.propertyList(from: data, format: nil)) == nil {
+                kind = .preference
+            } else {
+                guard !registered(app.bundle) else { continue }
+                kind = .unregistered
+            }
+            guard file.isCurrent(), !isRunning(app.bundle) else { continue }
+            report.entries.append(Entry(kind: kind, name: "\(app.folder) · Preferences", url: url,
+                                        bytes: file.allocated, modified: file.modified, selection: nil))
+        }
     }
 
     private func backupDate(_ dir: URL) -> Date? {

@@ -15,7 +15,7 @@ public struct RecoverySession: Identifiable, Sendable {
     public static func review(_ history: ActivityHistory, cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [Self] {
         var sessions = [Self]()
         var indices = [UUID?: Int]()
-        var seen = Set(history.records.compactMap(\.restoredID))
+        var seen = Set(history.records.compactMap(\.resolvedReceiptID))
         for record in history.records {
             try Task.checkCancellation()
             guard record.kind == .trash, !record.failed,

@@ -59,7 +59,61 @@ public struct DiskDiagnostics: Sendable {
         }
     }
 
-    static func read(available: Int64?, query: ([String]) throws -> Data?) throws -> Self {
+    /// Disjoint groups. Folder and process readings are separate and must never be added to these.
+    public struct Allocation: Sendable {
+        public enum Group: String, CaseIterable, Sendable {
+            case data = "Data volumes"
+            case vm = "Virtual memory"
+            case system = "System & updates"
+            case other = "Other volumes"
+            case overhead = "Outside volume totals"
+        }
+
+        public let date: Date
+        public let allocated: Int64
+        private let identity: UUID
+        private let capacity: Int64
+        private var groups: [Group: Int64] = [:]
+
+        init?(_ disk: DiskDiagnostics, identity: UUID) {
+            guard let rest = disk.unattributed else { return nil }
+            self.identity = identity
+            date = disk.date
+            capacity = disk.capacity
+            allocated = disk.allocated
+            groups[.overhead] = rest
+            for volume in disk.volumes {
+                guard let bytes = volume.allocated else { return nil }
+                let group: Group
+                if volume.roles.contains("VM") { group = .vm }
+                else if volume.roles.contains("Data") { group = .data }
+                else if !Set(volume.roles).isDisjoint(with: ["System", "Update", "Preboot", "Recovery"]) {
+                    group = .system
+                } else { group = .other }
+                groups[group, default: 0] += bytes
+            }
+        }
+
+        public func changes(from prior: Self) -> [Group: Int64]? {
+            guard identity == prior.identity, capacity == prior.capacity, date > prior.date else { return nil }
+            return Dictionary(uniqueKeysWithValues: Group.allCases.map {
+                ($0, groups[$0, default: 0] - prior.groups[$0, default: 0])
+            })
+        }
+    }
+
+    public static func allocation(home: URL) throws -> Allocation? {
+        func identity(_ url: URL) -> UUID? {
+            guard let value = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
+            return UUID(uuidString: value)
+        }
+        guard let id = identity(URL(filePath: dataPath)), identity(home) == id else { return nil }
+        let deadline = ContinuousClock.now + .seconds(8)
+        let disk = try read(available: nil, allocationOnly: true) { try diskutil($0, deadline: deadline) }
+        return Allocation(disk, identity: id)
+    }
+
+    static func read(available: Int64?, allocationOnly: Bool = false, query: ([String]) throws -> Data?) throws -> Self {
         typealias Record = [String: Any]
         func plist(_ args: [String]) throws -> Record? {
             try Task.checkCancellation()
@@ -110,6 +164,10 @@ public struct DiskDiagnostics: Sendable {
                 rows.append(Snapshot(id: name, purgeable: flag))
             }
             return rows.sorted { $0.id > $1.id }
+        }
+        if allocationOnly {
+            return Self(container: container, capacity: capacity, free: free, available: nil, volumes: volumes,
+                        stores: [], dataSnapshots: nil, systemSnapshots: nil)
         }
         let data = try snapshots(dataID)
         let system = try snapshots("/")

@@ -135,6 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             health?.requestedIncident = id
             workspace.monitorTab = .apps
             workspace.page = .monitor
+        case .recovery:
+            workspace.page = .activity
+            workspace.showingRecovery = true
         case .devices:
             workspace.monitorTab = .devices
             workspace.page = .monitor

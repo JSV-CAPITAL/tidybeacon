@@ -93,10 +93,11 @@ struct StorageTrendView: View {
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                StorageInvestigationPanel(trends: trends, start: start, days: days)
                 if let growth = trends.growth, let alert = trends.alert {
                     breakdown(growth, title: alert)
                 }
+                StorageInvestigationPanel(trends: trends, start: start, days: days)
+                volumeComparison
                 target
                 graph
                 HStack {
@@ -110,7 +111,7 @@ struct StorageTrendView: View {
                         if on { metrics.refresh() }
                     })).toggleStyle(.switch)
                 }
-                Text("Alerts cover declines in free space and increases in any tracked folder.")
+                Text("Also flags repeated growth when the net gain reaches this threshold over 3–7 days, with at least a tenth of the threshold on three separate days.")
                     .font(.callout).foregroundStyle(.secondary)
                 folders
                 HStack(spacing: 18) {
@@ -129,6 +130,63 @@ struct StorageTrendView: View {
         } message: {
             Text("This removes the saved storage readings and folder choices. Your files and Activity stay in place.")
         }
+    }
+
+    private var volumeComparison: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Toggle("Compare APFS volumes", isOn: Binding(get: { trends.comparingVolumes },
+                    set: trends.setComparingVolumes))
+                    .font(.headline).toggleStyle(.switch).disabled(!trends.recording)
+                Spacer()
+                if trends.sampling != nil { ProgressView().controlSize(.small) }
+                if trends.comparingVolumes {
+                    Button("Measure Volumes") { trends.sampleVolumes() }
+                        .disabled(trends.sampling != nil || workspace.locked)
+                }
+            }
+            Text("When enabled, TidyBeacon measures the startup disk hourly or every 15 minutes during a drop. It keeps up to 24 hours of totals in memory. Pausing, switching this off or quitting clears them.")
+                .font(.callout).foregroundStyle(.secondary)
+            if trends.allocationUnavailable {
+                Text("Comparison requires a home folder on the startup Data volume and complete APFS readings.")
+                    .foregroundStyle(.orange)
+            } else if let last = trends.allocations.last {
+                if let first = trends.allocations.dropLast().min(by: {
+                    let start = trends.growth?.since ?? .distantPast
+                    return abs($0.date.timeIntervalSince(start)) < abs($1.date.timeIntervalSince(start))
+                }), let changes = last.changes(from: first) {
+                    Divider()
+                    HStack {
+                        Text("Allocated · \(signed(last.allocated - first.allocated))").font(.headline)
+                        Spacer()
+                        Text("\(first.date.formatted(date: .abbreviated, time: .shortened)) → \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
+                    ForEach(DiskDiagnostics.Allocation.Group.allCases, id: \.self) { group in
+                        let amount = changes[group] ?? 0
+                        if amount != 0 {
+                            HStack {
+                                Text(group.rawValue)
+                                Spacer()
+                                Text(signed(amount)).monospacedDigit()
+                                if group == .vm {
+                                    Button("Memory") { workspace.monitorTab = .system }
+                                } else if group == .data {
+                                    Button("Space Explorer") { workspace.page = .space }
+                                } else {
+                                    Button("Disk Health") { workspace.monitorTab = .diagnostics }
+                                }
+                            }.disabled(workspace.locked)
+                        }
+                    }
+                    Text("This window can differ from the alert. Data includes tracked folders. Don’t add these changes to folder totals or treat them as removable space.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("First reading · \(last.date.formatted()). Measure again to see changes.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }.padding(16).panel()
     }
 
     private var target: some View {
@@ -182,9 +240,26 @@ struct StorageTrendView: View {
                 Text("From the high at \(growth.since.formatted(date: .abbreviated, time: .shortened))")
                     .foregroundStyle(.secondary).font(.callout)
             }
-            if growth.increases.isEmpty {
+            if growth.lastHour > 0 {
+                Label("\(bytes(growth.lastHour)) lost from the last hour’s high", systemImage: "clock")
+                    .fontWeight(.medium)
+            }
+            ForEach(growth.recurring, id: \.folder) { pattern in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(pattern.folder?.name ?? "Home volume").lineLimit(1).truncationMode(.middle)
+                        Text("Grew on \(pattern.growingDays) of \(pattern.days) measured days")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("+\(bytes(pattern.bytes)) net").monospacedDigit()
+                    if let folder = pattern.folder { reviewButton(folder) }
+                }
+            }
+            if growth.drop > 0 && growth.increases.isEmpty {
                 Text("There’s no matching growth history yet. Investigate current sizes and choose folders below to compare future changes.")
-            } else {
+            } else if !growth.increases.isEmpty {
+                Text("Tracked folder increases · last 24 hours").font(.headline)
                 ForEach(growth.increases, id: \.folder) { item in
                     Divider()
                     HStack {
@@ -198,11 +273,21 @@ struct StorageTrendView: View {
                         reviewButton(item.folder)
                     }
                 }
-                if growth.unexplained > 0 {
-                    Text("\(bytes(growth.unexplained)) of the drop remains unexplained.")
+                if growth.reductions > 0 {
+                    Text("Other tracked folders shrank by \(bytes(growth.reductions)).")
                 }
                 Text("These are measured increases around the alert. Other disk changes can offset growth. Only a fresh review can estimate what’s removable.")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            if growth.unexplained > 0 {
+                Text("\(bytes(growth.unexplained)) beyond net tracked growth. Compare APFS volumes below or open Disk Health to inspect snapshots.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if growth.unexplained > 0 || growth.recurring.contains(where: { $0.folder == nil }) {
+                HStack {
+                    Button("Review Disk Health") { workspace.monitorTab = .diagnostics }
+                    Button("Plan Cleanup…") { workspace.settingGoal = true }
+                }.disabled(workspace.locked)
             }
             if growth.drop > 0, let report = metrics.health.processes {
                 Divider()

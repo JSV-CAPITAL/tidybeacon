@@ -146,12 +146,13 @@ public struct StorageTrend: Codable, Sendable {
     public struct LivePeak: Sendable {
         private var peaks: [Point] = []
         public var highest: Point? { peaks.first }
-        public init() {}
+        private let interval: TimeInterval
+        public init(interval: TimeInterval = 86_400) { self.interval = interval }
 
         @discardableResult
         public mutating func observe(_ point: Point) -> Int64 {
             if let last = peaks.last, point.total != last.total || point.date < last.date { peaks.removeAll() }
-            while let first = peaks.first, point.date.timeIntervalSince(first.date) > 86_400 { peaks.removeFirst() }
+            while let first = peaks.first, point.date.timeIntervalSince(first.date) > interval { peaks.removeFirst() }
             while let last = peaks.last, last.free <= point.free { peaks.removeLast() }
             peaks.append(point)
             return (peaks.first?.free ?? point.free) - point.free
@@ -198,17 +199,75 @@ public struct StorageTrend: Codable, Sendable {
             public let to: Date
             public let bytes: Int64
         }
+        public struct Pattern: Sendable {
+            public let folder: TrackedFolder?
+            public let days: Int
+            public let growingDays: Int
+            public let bytes: Int64
+        }
+        public let recurring: [Pattern]
+        public let lastHour: Int64
         public let since: Date
         public let drop: Int64
         public let increases: [Increase]
+        public let reductions: Int64
         public var unexplained: Int64 {
-            increases.reduce(drop) { max(0, $0 - $1.bytes) }
+            guard let raised = CleanupOutcome.total(increases.map(\.bytes)) else { return drop }
+            return max(0, drop - max(0, raised - reductions))
+        }
+    }
+
+    // Compare non-overlapping daily intervals. Missing a day breaks the sequence.
+    private func patterns(to point: Point, threshold: Int64, tracking: Set<TrackedFolder>) -> [Growth.Pattern] {
+        typealias Reading = (date: Date, used: Int64)
+        var patterns = [Growth.Pattern]()
+        let earliest = point.date.addingTimeInterval(-7 * 86_400 - 6 * 3600)
+        func evaluate(_ readings: [Reading], folder: TrackedFolder?) {
+            guard let end = readings.first, point.date.timeIntervalSince(end.date) <= 6 * 3600 else { return }
+            var recent = end
+            var days = 0, growing = 0
+            for day in 1...7 {
+                let target = end.date.addingTimeInterval(-86_400 * Double(day))
+                guard let prior = readings.first(where: { $0.date <= target }),
+                      target.timeIntervalSince(prior.date) <= 6 * 3600 else { break }
+                if recent.used - prior.used >= max(1, threshold / 10) { growing += 1 }
+                days += 1
+                recent = prior
+            }
+            let net = end.used - recent.used
+            guard growing >= 3, net >= threshold else { return }
+            patterns.append(.init(folder: folder, days: days, growingDays: growing, bytes: net))
+        }
+        var usage: [Reading] = [(point.date, point.total - point.free)]
+        for prior in points.reversed() {
+            if prior.date < earliest || prior.total != point.total { break }
+            if prior.date < point.date { usage.append((prior.date, prior.total - prior.free)) }
+        }
+        evaluate(usage, folder: nil)
+        if !tracking.isEmpty {
+            let recent = measurements.reversed().prefix(while: { $0.date >= earliest })
+            let groups = Dictionary(grouping: recent.filter { tracking.contains($0.folder) && $0.date <= point.date }, by: \.folder)
+            for (folder, readings) in groups {
+                guard let latest = readings.first else { continue }
+                evaluate(readings.prefix { $0.sameFolder(as: latest) }.map { ($0.date, $0.bytes) }, folder: folder)
+            }
+        }
+        return patterns.sorted {
+            $0.bytes == $1.bytes ? ($0.folder?.rawValue ?? "") < ($1.folder?.rawValue ?? "") : $0.bytes > $1.bytes
         }
     }
 
     /// Include the last folder sample before a drop only within one normal measurement interval.
-    public func growth(to point: Point, live: Point?, threshold: Int64, tracking: Set<TrackedFolder>) -> Growth? {
-        let high = peak(to: point, live: live)
+    public func growth(to point: Point, live: Point?, threshold: Int64, tracking: Set<TrackedFolder>,
+                       hourlyPeak: Point? = nil) -> Growth? {
+        guard threshold > 0 else { return nil }
+        let hour = point.date.addingTimeInterval(-3600)
+        let peakInHour = [hourlyPeak, points.last, live].compactMap { $0 }.filter {
+            $0.total == point.total && (hour...point.date).contains($0.date)
+        }.max { $0.free < $1.free }
+        let lastHour = max(0, (peakInHour?.free ?? point.free) - point.free)
+        var high = peak(to: point, live: live)
+        if let peakInHour, peakInHour.free > high.free { high = peakInHour }
         let drop = high.free - point.free
         let day = point.date.addingTimeInterval(-86_400)
         let since = drop >= threshold ? high.date : day
@@ -222,15 +281,22 @@ public struct StorageTrend: Codable, Sendable {
             if (base[item.folder]?.date ?? .distantFuture) > since { base[item.folder] = item }
         }
         var increases = [Growth.Increase]()
+        var reductions: Int64 = 0
         for folder in tracking {
             guard let start = base[folder], let end = latest[folder], end.date > since, start.date < end.date,
                   end.date >= point.date.addingTimeInterval(-6 * 3600),
-                  start.sameFolder(as: end), end.bytes > start.bytes else { continue }
+                  start.sameFolder(as: end) else { continue }
+            if end.bytes <= start.bytes {
+                reductions += min(Int64.max - reductions, start.bytes - end.bytes)
+                continue
+            }
             increases.append(.init(folder: folder, from: start.date, to: end.date, bytes: end.bytes - start.bytes))
         }
         increases.sort { $0.bytes > $1.bytes }
-        guard drop >= threshold || increases.first.map({ $0.bytes >= threshold }) == true else { return nil }
-        return Growth(since: since, drop: drop >= threshold ? drop : 0, increases: increases)
+        let recurring = patterns(to: point, threshold: threshold, tracking: tracking)
+        guard drop >= threshold || increases.first.map({ $0.bytes >= threshold }) == true || !recurring.isEmpty else { return nil }
+        return Growth(recurring: recurring, lastHour: lastHour >= threshold ? lastHour : 0, since: since,
+                      drop: drop >= threshold ? drop : 0, increases: increases, reductions: reductions)
     }
 
     public struct Forecast: Sendable {

@@ -143,6 +143,53 @@ final class Maintenance {
             dismissReminder()
         }
     }
+    var trashReminders: Bool {
+        didSet {
+            defaults.set(trashReminders, forKey: "trashReminders")
+            invalidateTrashReminder()
+        }
+    }
+    private(set) var trashWaiting: Int64?
+    @ObservationIgnored private var nextTrashCheck = Date.distantPast
+    @ObservationIgnored private var trashCheck: Task<Int64?, Never>?
+    @ObservationIgnored private var trashCheckID = UUID()
+
+    func invalidateTrashReminder() {
+        trashCheck?.cancel()
+        trashCheck = nil
+        trashCheckID = UUID()
+        trashWaiting = nil
+        nextTrashCheck = .distantPast
+    }
+
+    private func checkTrash(workspace: Workspace, health: HealthMonitor) {
+        guard trashReminders, let history = workspace.history, trashCheck == nil else { return }
+        guard nextTrashCheck <= .now else {
+            if trashWaiting != nil { notifyTrash(health) }
+            return
+        }
+        let id = trashCheckID
+        let job = Task.detached(priority: .background) { [inventory = workspace.trashInventory, ignored = workspace.ignored] in
+            try? inventory.reminderBytes(history: history, ignoring: ignored)
+        }
+        trashCheck = job
+        Task {
+            let amount = await job.value
+            guard id == trashCheckID else { return }
+            trashCheck = nil
+            guard !workspace.locked else { return }
+            nextTrashCheck = .now + 6 * 3600
+            trashWaiting = amount
+            if amount != nil { notifyTrash(health) }
+        }
+    }
+
+    private func notifyTrash(_ health: HealthMonitor) {
+        health.notify("trashReminder", title: "Review previous cleanups",
+                      body: "At least 1 GB of earlier cleanup items was found in Trash. Open Recovery Center to review.",
+                      since: .now - 7 * 86_400)
+    }
+
     var folders: [URL] {
         didSet { defaults.set(folders.map(\.path), forKey: "smartFolders") }
     }
@@ -184,6 +231,7 @@ final class Maintenance {
         versionAnchor = defaults.object(forKey: "versionAnchor") as? Date ?? .now
         signatures = !defaults.bool(forKey: "skipSignatures")
         schedule = Cadence(rawValue: defaults.string(forKey: "backgroundCadence") ?? "") ?? .off
+        trashReminders = defaults.bool(forKey: "trashReminders")
         reminders = Cadence(rawValue: defaults.string(forKey: "reminderCadence") ?? "") ?? .off
         scanAnchor = defaults.object(forKey: "backgroundAnchor") as? Date
         reminderAnchor = defaults.object(forKey: "reminderAnchor") as? Date
@@ -223,6 +271,7 @@ final class Maintenance {
                     } else if scan == nil, !protection.refreshing {
                         pollMalware(workspace: workspace, metrics: metrics, eventsOnly: false)
                     }
+                    if scan == nil { checkTrash(workspace: workspace, health: metrics.health) }
                     remindAboutUpdates(using: metrics.health)
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
                     if reminderDue, let nextReminder {

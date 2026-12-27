@@ -13,6 +13,12 @@ final class StorageTrends {
     private(set) var history = StorageTrend()
     private(set) var current: StorageTrend.Point?
     @ObservationIgnored private var livePeak = StorageTrend.LivePeak()
+    @ObservationIgnored private var hourlyPeak = StorageTrend.LivePeak(interval: 3600)
+    @ObservationIgnored private var allocationAttempt: Date?
+    private(set) var sampling: Task<Void, Never>?
+    private(set) var comparingVolumes = false
+    private(set) var allocations = [DiskDiagnostics.Allocation]()
+    private(set) var allocationUnavailable = false
     private(set) var growth: StorageTrend.Growth?
     private(set) var warning: String?
     private(set) var folderWarning: String?
@@ -38,13 +44,27 @@ final class StorageTrends {
     var alert: String? {
         guard let growth else { return nil }
         if growth.drop > 0 { return "Free space fell by \(bytes(growth.drop)) in the last 24 hours" }
-        return growth.increases.first.map { "\($0.folder.name) grew by \(bytes($0.bytes)) in the last 24 hours" }
+        if let increase = growth.increases.first, increase.bytes >= Int64(limitGB) * 1_000_000_000 {
+            return "\(increase.folder.name) grew by \(bytes(increase.bytes)) in the last 24 hours"
+        }
+        return growth.recurring.first.map {
+            "Repeated growth · \($0.folder?.name ?? "Home volume") · +\(bytes($0.bytes)) over \($0.days) days"
+        }
+    }
+
+    var reviewFolder: TrackedFolder? {
+        guard let growth else { return nil }
+        if let increase = growth.increases.first,
+           growth.drop > 0 || increase.bytes >= Int64(limitGB) * 1_000_000_000 {
+            return increase.folder
+        }
+        return growth.recurring.first?.folder
     }
 
     private func refreshGrowth() {
         growth = current.flatMap { point in
             history.growth(to: point, live: livePeak.highest, threshold: Int64(limitGB) * 1_000_000_000,
-                           tracking: watching.subtracting(unavailable))
+                           tracking: watching.subtracting(unavailable), hourlyPeak: hourlyPeak.highest)
         }
     }
 
@@ -62,8 +82,14 @@ final class StorageTrends {
     func observe(available: Int64?, total: Int64?) {
         guard recording, !clearing else { return }
         current = StorageTrend.Point(available: available, total: total)
-        if let current { livePeak.observe(current) }
+        if let current {
+            livePeak.observe(current)
+            hourlyPeak.observe(current)
+        }
+        if !watching.isEmpty { checkExclusions(IgnoreList(defaults: defaults)) }
         refreshGrowth()
+        let interval: TimeInterval = (growth?.drop ?? 0) > 0 ? 900 : 3600
+        if Date().timeIntervalSince(allocationAttempt ?? .distantPast) >= interval { sampleVolumes() }
         update()
         let elapsed = Date().timeIntervalSince(lastAttempt ?? .distantPast)
         if (growth?.drop ?? 0) == 0 { checkedDrop = false }
@@ -79,7 +105,38 @@ final class StorageTrends {
             stopMeasuring()
             current = nil
             livePeak = .init()
+            hourlyPeak = .init(interval: 3600)
+            setComparingVolumes(false)
             growth = nil
+        }
+    }
+
+    func setComparingVolumes(_ enabled: Bool) {
+        sampling?.cancel()
+        sampling = nil
+        allocationAttempt = nil
+        allocationUnavailable = false
+        allocations = []
+        comparingVolumes = recording && enabled
+        if comparingVolumes { sampleVolumes() }
+    }
+
+    // Keep only role totals from this session. Never retain volume names or snapshot details.
+    func sampleVolumes() {
+        guard comparingVolumes, recording, sampling == nil, !clearing else { return }
+        allocationAttempt = .now
+        let job = Task.detached(priority: .utility) { [home] in try DiskDiagnostics.allocation(home: home) }
+        sampling = Task {
+            let next = await withTaskCancellationHandler { try? await job.value } onCancel: { job.cancel() }
+            guard !Task.isCancelled else { return }
+            sampling = nil
+            allocationUnavailable = next == nil
+            let cutoff = Date().addingTimeInterval(-86_400)
+            allocations.removeAll { $0.date < cutoff }
+            guard let next else { return }
+            allocations.removeAll { next.changes(from: $0) == nil }
+            if allocations.count >= 48 { allocations.removeFirst() }
+            allocations.append(next)
         }
     }
 
@@ -122,6 +179,11 @@ final class StorageTrends {
 
     func checkExclusions(_ rules: IgnoreList) {
         if let inquiryRules, inquiryRules != rules { resetInvestigation() }
+        let excluded = watching.subtracting(unavailable).filter { rules.overlaps($0.location(in: home)) }
+        if !excluded.isEmpty {
+            unavailable.formUnion(excluded)
+            refreshGrowth()
+        }
     }
 
     func investigate(since start: Date) {
@@ -189,6 +251,7 @@ final class StorageTrends {
             if let reading = Disk()?.reading {
                 current = reading
                 livePeak.observe(reading)
+                hourlyPeak.observe(reading)
             }
             update(result)
         }

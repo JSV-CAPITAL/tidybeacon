@@ -18,8 +18,11 @@ final class DiskDiagnosticsTests: XCTestCase {
         var physical: Record? = ["DeviceIdentifier": "disk0s2", "SMARTStatus": "Verified"]
         var whole: Record?
 
-        func read(available: Int64 = 420) throws -> DiskDiagnostics {
-            try DiskDiagnostics.read(available: available) { args in
+        func read(available: Int64 = 420, allocationOnly: Bool = false) throws -> DiskDiagnostics {
+            try DiskDiagnostics.read(available: available, allocationOnly: allocationOnly) { args in
+                if allocationOnly && args.last != "/System/Volumes/Data" && args.last != "disk3" {
+                    XCTFail("Volume sampling must skip physical drive and snapshot queries")
+                }
                 let answer: Record?
                 switch args {
                 case ["info", "-plist", "/System/Volumes/Data"]: answer = info
@@ -89,6 +92,28 @@ final class DiskDiagnosticsTests: XCTestCase {
         XCTAssertEqual(try fixture.read().stores.first?.status, .unknown)
         fixture.physical = nil
         XCTAssertEqual(try fixture.read().stores.first?.status, .unknown)
+    }
+
+    func testAllocationGroupsReconcileAndRejectDifferentOrIncompleteVolumes() throws {
+        let id = UUID()
+        var fixture = Fixture()
+        let before = try XCTUnwrap(DiskDiagnostics.Allocation(fixture.read(allocationOnly: true), identity: id))
+        fixture.current["CapacityFree"] = 230
+        fixture.volumes[1]["CapacityInUse"] = 470
+        fixture.volumes.append(["DeviceIdentifier": "disk3s4", "CapacityInUse": 45, "Roles": ["VM"]])
+        fixture.volumes.append(["DeviceIdentifier": "disk3s5", "CapacityInUse": 20, "Roles": ["Update"]])
+        fixture.volumes.append(["DeviceIdentifier": "disk3s6", "CapacityInUse": 10, "Roles": []])
+        let snapshot = try fixture.read(allocationOnly: true)
+        let after = try XCTUnwrap(DiskDiagnostics.Allocation(snapshot, identity: id))
+        let changes = try XCTUnwrap(after.changes(from: before))
+        XCTAssertEqual(changes, [.data: -30, .system: 20, .vm: 45, .other: 10, .overhead: 25])
+        XCTAssertEqual(changes.values.reduce(0, +), after.allocated - before.allocated)
+        XCTAssertNil(DiskDiagnostics.Allocation(snapshot, identity: UUID())?.changes(from: before))
+        XCTAssertNil(before.changes(from: after))
+        fixture.current["CapacityCeiling"] = 1200
+        XCTAssertNil(try DiskDiagnostics.Allocation(fixture.read(), identity: id)?.changes(from: before))
+        fixture.volumes[0]["CapacityInUse"] = nil
+        XCTAssertNil(try DiskDiagnostics.Allocation(fixture.read(), identity: id))
     }
 
     func testInvalidContainerOrDeviceIdentityDoesNotIssueFollowUpCommands() throws {

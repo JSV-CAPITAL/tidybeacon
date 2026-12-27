@@ -60,7 +60,7 @@ final class HealthMonitor {
     private var growthSince: Date?
     var alertCount: Int { active.count + (growth == nil ? 0 : 1) + incidents.active.count }
     var summary: String {
-        if growth != nil && alertCount == 1 { return "Rapid storage growth" }
+        if growth != nil && alertCount == 1 { return "Storage growth" }
         if processAdvice != nil && alertCount == 1 { return "App needs review" }
         if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
         if alertCount > 1 { return "\(alertCount) active alerts" }
@@ -102,7 +102,7 @@ final class HealthMonitor {
         if watch.active != active { active = watch.active }
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
         if growth != nil, let growthSince {
-            notify("growth", title: "Rapid storage growth",
+            notify("growth", title: "Storage growth",
                    body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince)
         }
         guard notifications, !posting, !active.isEmpty else { return }
