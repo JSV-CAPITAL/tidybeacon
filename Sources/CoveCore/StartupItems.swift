@@ -72,9 +72,15 @@ public struct StartupReport: Sendable {
         public let date: Date
         fileprivate let targets: [String: String]
         var components: [String: String]?
+        // Optional for pre-0.29 snapshots. Include verified apps with zero components.
+        var verifiedOwners: Set<String>?
+        var partial: Bool?
         public var includesComponents: Bool { components != nil }
+        public var isPartial: Bool { partial == true }
 
-        public enum Change: String, Sendable { case new = "New", changed = "Target changed" }
+        public enum Change: String, Sendable {
+            case new = "New", changed = "Target changed", firstVerified = "First verified"
+        }
         public func change(for item: StartupItem) -> Change? {
             guard let target = targets[item.pathKey] else { return .new }
             return target == item.targetKey ? nil : .changed

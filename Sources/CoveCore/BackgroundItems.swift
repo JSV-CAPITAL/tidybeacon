@@ -11,6 +11,7 @@ public struct BackgroundItems: Sendable {
         public let agent: StartupItem?
         public let missing: Bool
         let binary: String?
+        fileprivate var verifiedOwner: String?
 
         public var explanation: String {
             if missing { return "The configured program wasn’t found. The app may have moved or been removed." }
@@ -40,7 +41,12 @@ public struct BackgroundItems: Sendable {
 
         public func change(from baseline: StartupReport.Baseline) -> StartupReport.Baseline.Change? {
             if let agent { return baseline.change(for: agent) }
-            guard let components = baseline.components else { return nil }
+            guard let components = baseline.components, let verifiedOwner else { return nil }
+            // An unreadable, ignored or replaced app cannot establish when a helper appeared.
+            guard let owners = baseline.verifiedOwners else {
+                return components[pathKey] == targetKey ? nil : .firstVerified
+            }
+            guard owners.contains(verifiedOwner) else { return .firstVerified }
             // A failed executable lookup cannot establish a changed target.
             if id.pathExtension.lowercased() != "plist" {
                 guard binary != nil, components[pathKey] != digest(kind + "\0") else { return nil }
@@ -54,6 +60,9 @@ public struct BackgroundItems: Sendable {
     public let entries: [Entry]
     public let skippedApps: Int
     public let appIssues: [BackgroundIssue]
+    public let protectedApps: [ProtectedApp]
+    private let verifiedOwners: Set<String>
+    public var verifiedAppCount: Int { verifiedOwners.count }
 
     public init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList) throws {
         let report = try startup.scan()
@@ -65,6 +74,7 @@ public struct BackgroundItems: Sendable {
         let agents = Set(report.items.map(\.url))
         var owners = [URL: URL]()
         var rows = [Entry]()
+        var verified = Set<String>()
         var skipped = issues.count
         for app in inventory.apps where !ignored.overlaps(app.url) {
             try Task.checkCancellation()
@@ -78,6 +88,7 @@ public struct BackgroundItems: Sendable {
                 continue
             }
             let before = issues.count
+            let start = rows.count
             issues += components.issues
             for component in components.entries {
                 let url = component.url
@@ -103,7 +114,14 @@ public struct BackgroundItems: Sendable {
                 rows.append(Entry(id: url, owner: app.url, label: url.lastPathComponent, kind: component.kind,
                                   agent: nil, missing: false, binary: executable))
             }
-            if before != issues.count { skipped += 1 }
+            guard before == issues.count else {
+                skipped += 1
+                continue
+            }
+            let identity = app.url.path + "\0" + app.bundleID.lowercased()
+            let key = Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
+            verified.insert(key)
+            for index in start..<rows.count { rows[index].verifiedOwner = key }
         }
         for item in report.items {
             try Task.checkCancellation()
@@ -126,14 +144,40 @@ public struct BackgroundItems: Sendable {
         entries = rows
         skippedApps = skipped
         appIssues = issues
+        protectedApps = inventory.protectedApps
+        verifiedOwners = verified
     }
 
-    public var canSaveBaseline: Bool { launch.canSaveBaseline && appIssues.isEmpty && entries.count <= 2_000 }
+    private var withinLimits: Bool { entries.count <= 2_000 && verifiedOwners.count <= 2_000 }
+    public var canSaveBaseline: Bool { launch.canSaveBaseline && appIssues.isEmpty && withinLimits }
     public func baseline() -> StartupReport.Baseline? {
-        guard canSaveBaseline, var snapshot = launch.baseline() else { return nil }
+        guard canSaveBaseline else { return nil }
+        return reviewBaseline(replacing: nil)
+    }
+
+    public enum ReviewScope { case complete, verifiedApps, launchOnly }
+
+    public func reviewScope(replacing previous: StartupReport.Baseline?) -> ReviewScope? {
+        guard launch.canSaveBaseline else { return nil }
+        if canSaveBaseline { return .complete }
+        // Never replace a complete review with partial coverage, or drop previously
+        // verified owners from another partial review while gaps remain.
+        if let previous, previous.includesComponents {
+            guard previous.isPartial, let owners = previous.verifiedOwners,
+                  owners.isSubset(of: verifiedOwners) else { return nil }
+        }
+        if withinLimits && !verifiedOwners.isEmpty { return .verifiedApps }
+        return previous?.includesComponents == true ? nil : .launchOnly
+    }
+
+    public func reviewBaseline(replacing previous: StartupReport.Baseline?) -> StartupReport.Baseline? {
+        guard let scope = reviewScope(replacing: previous), var snapshot = launch.baseline() else { return nil }
+        guard scope != .launchOnly else { return snapshot }
         var components = [String: String]()
-        for row in entries where row.agent == nil { components[row.pathKey] = row.targetKey }
+        for row in entries where row.verifiedOwner != nil { components[row.pathKey] = row.targetKey }
         snapshot.components = components
+        snapshot.verifiedOwners = verifiedOwners
+        snapshot.partial = scope == .verifiedApps
         return snapshot
     }
 

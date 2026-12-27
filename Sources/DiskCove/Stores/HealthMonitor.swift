@@ -67,6 +67,16 @@ final class HealthMonitor {
         return checked == nil ? "Checking…" : "No active alerts"
     }
     var paused: Bool { pausedUntil > (checked ?? .now) }
+    var scanContext: CarePerformance.Context {
+        let level: CarePerformance.Pressure
+        if pressure.contains(.critical) { level = .critical }
+        else if pressure.contains(.warning) { level = .warning }
+        else if pressure.contains(.normal) { level = .normal }
+        else { level = .unknown }
+        let recent = latest.flatMap { (0...ProcessReport.maximumGap).contains(Date.now.timeIntervalSince($0.date)) ? $0 : nil }
+        return .init(report: processes, pressure: level, systemCPU: recent?.cpu)
+    }
+
     var pressureText: String {
         if pressure.contains(.critical) { return "Critical" }
         if pressure.contains(.warning) { return "Warning" }

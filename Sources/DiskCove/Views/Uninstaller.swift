@@ -3,6 +3,22 @@ import ServiceManagement
 import SwiftUI
 import CoveCore
 
+struct ProtectedAppList: View {
+    let apps: [ProtectedApp]
+
+    var body: some View {
+        if !apps.isEmpty {
+            Text("Protected apps · Read-only").font(.headline)
+            ForEach(apps) { app in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(shortPath(app.id)).textSelection(.enabled)
+                    Text(app.reason).foregroundStyle(.secondary)
+                }.fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct Uninstaller: View {
     let workspace: Workspace
     @State private var selected = [InstalledApp]()
@@ -18,6 +34,7 @@ struct Uninstaller: View {
     @State private var report: AppTriage?
     @State private var scanning = true
     @State private var paused = false
+    @State private var showingProtected = false
     @State private var problem: String?
 
     private struct Request: Equatable {
@@ -253,6 +270,17 @@ struct Uninstaller: View {
         }
         HStack {
             Text("\(visible.count.formatted()) shown  ·  \(result.skipped.formatted()) skipped")
+            if !result.protectedApps.isEmpty {
+                Button("\(result.protectedApps.count) protected…") { showingProtected = true }
+                    .tint(.ocean)
+                    .popover(isPresented: $showingProtected) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ProtectedAppList(apps: result.protectedApps)
+                            }.padding(16)
+                        }.frame(width: 370, height: 230)
+                    }
+            }
             Spacer()
             if footprint {
                 let count = visible.filter { result.footprints[$0.url] != nil }.count

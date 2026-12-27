@@ -32,6 +32,7 @@ final class CareScanTests: XCTestCase {
                              retry: (report: CareReport, tool: CareTool)? = nil,
                              catalog: AppCatalog = AppCatalog { XCTFail("Unexpected catalog access"); return Data() },
                              running: Set<String> = [], ignoring: IgnoreList = .init(), advanced: AdvancedStorage? = nil,
+                             processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
                              progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
         var scanner = CoveCore.Scanner(home: home)
         scanner.ignored = ignoring
@@ -49,7 +50,7 @@ final class CareScanTests: XCTestCase {
             advancedStorage: advanced, isRunning: { id in
                 if id == "com.apple.mail" { XCTAssertTrue(options.includeMail) }
                 return running.contains(id)
-            }, isKnown: { _ in false }, visibleApps: { [:] }, progress: progress)
+            }, isKnown: { _ in false }, processContext: processContext, visibleApps: { [:] }, progress: progress)
     }
 
     func testOfflineChecksAndReviewFlags() async throws {
@@ -152,9 +153,9 @@ final class CareScanTests: XCTestCase {
     func testCancellationDoesNotReturnPartialResults() async throws {
         let home = try prepare()
         let job = Task {
-            try await Self.scan(home) { phase, _ in
+            try await Self.scan(home, progress: { phase, _ in
                 if phase == CareTool.integrity.rawValue { withUnsafeCurrentTask { $0?.cancel() } }
-            }
+            })
         }
         do { _ = try await job.value; XCTFail("Cancelled scan returned a report") }
         catch is CancellationError {}
@@ -167,9 +168,9 @@ final class CareScanTests: XCTestCase {
                                            running: ["com.google.Chrome"])
         XCTAssertEqual(original.checks.first { $0.id == .browser }?.status, .partial)
         let copy = try XCTUnwrap(original.cleanup.sections.first { $0.id == .copies }?.items.first)
-        let retry = try await Self.scan(home, options: options, retry: (original, .browser)) { phase, _ in
+        let retry = try await Self.scan(home, options: options, retry: (original, .browser), progress: { phase, _ in
             XCTAssertEqual(phase, CareTool.browser.rawValue)
-        }
+        })
         XCTAssertEqual(retry.date, original.date)
         XCTAssertEqual(retry.smart.files?.date, original.smart.files?.date)
         XCTAssertEqual(retry.checks.filter { $0.checkedAt != nil }.map(\.id), [.browser])
@@ -275,7 +276,7 @@ final class CareScanTests: XCTestCase {
             XCTFail("Changed exclusions")
         } catch CareRetryError.settingsChanged {}
         let job = Task {
-            try await Self.scan(home, retry: (original, .browser)) { _, _ in withUnsafeCurrentTask { $0?.cancel() } }
+            try await Self.scan(home, retry: (original, .browser), progress: { _, _ in withUnsafeCurrentTask { $0?.cancel() } })
         }
         do { _ = try await job.value; XCTFail("Cancelled retry returned a report") }
         catch is CancellationError {}
@@ -338,6 +339,24 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(care.checks.first { $0.id == .startup }?.status, .partial)
     }
 
+    func testRunningRetryRefreshesContextAndOtherRetriesRetainIt() async throws {
+        let home = try prepare()
+        let initial = try await Self.scan(home, processContext: { .init(pressure: .normal, systemCPU: 0.12) })
+        let browser = try await Self.scan(home, retry: (initial, .browser), processContext: {
+            XCTFail("Unrelated retry must not sample processes")
+            return .init()
+        })
+        XCTAssertEqual(browser.performance.date, initial.performance.date)
+        XCTAssertEqual(browser.performance.systemCPU, 0.12)
+        let updated = try await Self.scan(home, retry: (browser, .running), processContext: {
+            .init(pressure: .warning, systemCPU: 0.9)
+        })
+        XCTAssertEqual(updated.performance.pressure, .warning)
+        XCTAssertEqual(updated.performance.systemCPU, 0.9)
+        XCTAssertEqual(updated.date, initial.date)
+        XCTAssertEqual(updated.checks.filter { $0.id == .running }.count, 1)
+    }
+
     func testHeavyAppThresholdsRequireComparableCPUSamples() {
         func review(_ ticks: UInt64, memory: Int64 = 0, start: UInt64 = 1, helper: Int64? = nil) -> CareApp? {
             let apps: ProcessReport.Applications = [123: ("Editor", "/Applications/Editor.app")]
@@ -359,6 +378,6 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(review(180)?.cpu, 0.8)
         XCTAssertNotNil(review(101, memory: 1_073_741_824, start: 2))
         XCTAssertEqual(review(100, memory: 1_073_741_823, helper: 1)?.residentBytes, 1_073_741_824)
-        XCTAssertEqual(CareCheck.running([], skipped: 0, incomplete: true).status, .partial)
+        XCTAssertEqual(CareCheck.running(CarePerformance(firstIncomplete: true)).status, .partial)
     }
 }

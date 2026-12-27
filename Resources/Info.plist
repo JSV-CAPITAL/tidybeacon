@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>TidyBeacon</string>
   <key>CFBundleDisplayName</key><string>TidyBeacon</string>
   <key>CFBundleIconFile</key><string>TidyBeacon</string>
-  <key>CFBundleShortVersionString</key><string>0.28.0</string>
-  <key>CFBundleVersion</key><string>28</string>
+  <key>CFBundleShortVersionString</key><string>0.29.0</string>
+  <key>CFBundleVersion</key><string>29</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Find similar photos and screenshots using local previews. TidyBeacon requests deletion in Photos only after you review and confirm your selections.</string>
   <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -18,8 +18,8 @@
   <key>NSHumanReadableCopyright</key><string>© 2026 DiskCove contributors. MIT License.</string>
   <key>NSRemovableVolumesUsageDescription</key><string>Measure storage on local drives, compare changes in Space Explorer and review your Trash on connected drives.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Check Downloads for malware when enabled and review files, copies and installers.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>Check eligible files during a requested malware scan or review large files, older files, duplicates and similar images.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Check eligible files during a requested malware scan or review large files, older files, duplicates and similar images.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Check eligible files during a requested malware scan or optional folder monitoring, or review large files, older files, duplicates and similar images.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Check eligible files during a requested malware scan or optional folder monitoring, or review large files, older files, duplicates and similar images.</string>
   <key>NSFileProviderDomainUsageDescription</key><string>Measure cloud storage and compare downloaded files on request. Remove eligible iCloud downloads only after confirmation.</string>
 </dict>
 </plist>

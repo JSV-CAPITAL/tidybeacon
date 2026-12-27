@@ -1,10 +1,21 @@
 import Foundation
 
+public extension MalwareReport {
+    func newFindings(comparedTo prior: [MalwareFinding]) -> [MalwareFinding] {
+        guard !findings.isEmpty, !prior.isEmpty else { return findings }
+        let known = Dictionary(prior.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return findings.filter { item in
+            guard let previous = known[item.id] else { return true }
+            return previous.stamp != item.stamp || previous.threat != item.threat
+        }
+    }
+}
+
 /// Local summaries only. Names, selected paths and engine output stay out of preferences.
 public struct ProtectionHistory: Codable, Sendable {
     public enum Action: String, Codable, Sendable {
         case quick = "Quick Scan", full = "Full Home Scan", custom = "Custom Scan"
-        case downloads = "New downloads", applications = "New or updated apps"
+        case downloads = "New downloads", applications = "New or updated apps", watched = "Watched folder"
         case refresh = "Signature update", quarantine = "Quarantine", restore = "Restore"
 
         public init(_ scope: MalwareScope) {
@@ -13,6 +24,7 @@ public struct ProtectionHistory: Codable, Sendable {
             case .full: self = .full
             case .custom: self = .custom
             case .downloads: self = .downloads
+            case .watched: self = .watched
             case .applications: self = .applications
             }
         }

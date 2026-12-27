@@ -301,13 +301,19 @@ struct AppUsageView: View {
     }
 }
 
-private struct AppHistory: View {
+struct AppHistory: View {
     let app: ProcessLoad
     let health: HealthMonitor
     @Environment(\.dismiss) private var dismiss
     @State private var minutes = 5
 
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 3)) { _ in
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text(app.name).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
@@ -318,7 +324,9 @@ private struct AppHistory: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             if let report = health.processes,
-               let live = report.apps.first(where: { $0.main.sameProcess(as: app.main) && $0.name == app.name }) {
+               (0...ProcessReport.maximumGap).contains(Date.now.timeIntervalSince(report.date)),
+               let live = report.apps.first(where: { $0.main.sameProcess(as: app.main) && $0.name == app.name }),
+               live.current != nil {
                 let earliest = report.date.addingTimeInterval(-Double(minutes * 60))
                 let history = live.history.filter { $0.date >= earliest }
                 HStack {
@@ -368,7 +376,7 @@ private struct AppHistory: View {
                 }
             } else {
                 ContentUnavailableView("App readings ended", systemImage: "pause.circle",
-                    description: Text("This instance closed or is no longer readable."))
+                    description: Text("This instance closed, is no longer readable, or has no recent sample."))
             }
         }.padding(22).frame(width: 640, height: 570)
     }

@@ -83,10 +83,20 @@ extension CareCheck {
                         "Other enabled user agents. Some may be idle or required by your apps.")
     }
 
-    static func running(_ apps: [CareApp], skipped: Int, incomplete: Bool) -> Self {
-        findings(.running, count: apps.count, skipped: skipped,
-                 warning: incomplete ? "Some processes couldn’t be measured." : nil,
-                 "Visible apps and matched helpers using at least 1 GiB of memory or 80% of one core in a one-second sample.")
+    static func running(_ result: CarePerformance) -> Self {
+        let count = result.observations.filter(\.needsReview).count
+        let brief = result.observations.count - count
+        var notes = ["Review sustained CPU or memory use (60 s) and repeated disk writes."]
+        if brief > 0 { notes.append("\(brief) brief or provisional · excluded from findings.") }
+        if result.interrupted { notes.append("Sampling gap. History restarted.") }
+        if result.shortHistories > 0 {
+            notes.append("\(result.shortHistories) with under a minute of history. Retry after a minute of monitoring.")
+        }
+        var warnings = [String]()
+        if result.incomplete { warnings.append("Some processes couldn’t be measured.") }
+        if result.missingWrites > 0 { warnings.append("Write readings unavailable for \(result.missingWrites).") }
+        return findings(.running, count: count, skipped: result.skipped,
+                        warning: warnings.isEmpty ? nil : warnings.joined(separator: " "), notes.joined(separator: " "))
     }
 
     public static func updates(_ report: UpdateCheck?, enabled: Bool) -> Self {

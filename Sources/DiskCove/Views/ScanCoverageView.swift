@@ -116,7 +116,7 @@ struct CheckGuidance: View {
         case .malware: malware
         case .browser:
             if report.browsers?.running.isEmpty != false { Text("Close any active browser profiles and retry.") }
-        case .running: Text("Apps can quit during sampling. Retry while the app is running.")
+        case .running: Text("Leave TidyBeacon open for a minute, then retry while the app is running. Only the same app instance keeps its history.")
         case .updates: Text("Check your connection. Retrying contacts your enabled update sources.")
         case .startup, .agents: Text("Review unknown helpers in Login Items & Extensions before changing them.")
         case .developer, .advanced: Text("Finish builds and close apps using these folders before retrying.")

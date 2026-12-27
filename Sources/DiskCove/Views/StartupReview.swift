@@ -78,15 +78,17 @@ struct StartupReview: View {
         let changes = report.entries.reduce(into: [URL: StartupReport.Baseline.Change]()) { result, item in
             if let baseline { result[item.id] = item.change(from: baseline) }
         }
+        let firstVerified = changes.values.filter { $0 == .firstVerified }.count
         let visible = report.entries.filter { matches($0) && (!changedOnly || baseline == nil || changes[$0.id] != nil) }
         let groups = Dictionary(grouping: visible, by: { $0.owner?.path ?? "" })
         return VStack(alignment: .leading, spacing: 12) {
-            comparison(report, baseline: baseline, count: changes.count)
+            comparison(report, baseline: baseline, count: changes.count - firstVerified, firstVerified: firstVerified)
             let launch = report.launch
-            if !launch.issues.isEmpty || !report.appIssues.isEmpty || !launch.placeholders.isEmpty || !launch.warnings.isEmpty {
+            if !launch.issues.isEmpty || !report.appIssues.isEmpty || !launch.placeholders.isEmpty ||
+                !launch.warnings.isEmpty || !report.protectedApps.isEmpty {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Launch gaps \(launch.issues.count) · App gaps \(report.skippedApps) · Empty placeholders \(launch.placeholders.count)")
+                        Text("Launch gaps \(launch.issues.count) · App gaps \(report.skippedApps) · Protected \(report.protectedApps.count) · Empty placeholders \(launch.placeholders.count)")
                         if let warning = launch.warnings.first {
                             Text(warning).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         }
@@ -134,6 +136,7 @@ struct StartupReview: View {
                     ForEach(report.launch.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
                     issueList("Launch folders and records", report.launch.issues)
                     issueList("Apps and components", report.appIssues)
+                    ProtectedAppList(apps: report.protectedApps)
                     if !report.launch.placeholders.isEmpty {
                         Text("Empty placeholders").font(.headline)
                         Text("These files contain empty dictionaries. They define no launch job or label. TidyBeacon leaves them alone and checks again before changing a launch setting.")
@@ -169,43 +172,60 @@ struct StartupReview: View {
         }
     }
 
-    private func comparison(_ report: BackgroundItems, baseline: StartupReport.Baseline?, count: Int) -> some View {
-        let launchOnly = !report.canSaveBaseline && report.launch.canSaveBaseline && (saved.isEmpty || baseline?.includesComponents == false)
-        let canSave = report.canSaveBaseline || launchOnly
+    private func comparison(_ report: BackgroundItems, baseline: StartupReport.Baseline?, count: Int,
+                            firstVerified: Int) -> some View {
+        let scope = saved.isEmpty || baseline != nil ? report.reviewScope(replacing: baseline) : nil
+        let title = switch scope {
+        case .verifiedApps: "Save Verified Baseline"
+        case .launchOnly: "Save Launch Baseline"
+        default: baseline == nil ? "Save Baseline" : "Mark All Reviewed"
+        }
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if let baseline {
                     Text("\(count) new or changed since \(baseline.date.formatted(date: .abbreviated, time: .shortened))").font(.headline)
                     if !baseline.includesComponents {
                         Text("Comparing launch records only.").foregroundStyle(.secondary)
-                    } else if !canSave {
-                        Text("Comparing verified entries only. Your last baseline is preserved.").foregroundStyle(.secondary)
+                    } else if baseline.isPartial {
+                        Text("Partial baseline · Comparing apps verified in both scans.").foregroundStyle(.secondary)
                     }
-                    Toggle("Only new or changed", isOn: $changedOnly).toggleStyle(.checkbox)
+                    if firstVerified > 0 {
+                        Text("\(firstVerified) first verified · No comparable app history.").foregroundStyle(.secondary)
+                    }
+                    Toggle(firstVerified > 0 ? "Only new, changed or first verified" : "Only new or changed",
+                           isOn: $changedOnly).toggleStyle(.checkbox)
                 } else {
                     Text(saved.isEmpty ? "Spot new background items" : "Couldn’t read saved helper details").font(.headline)
-                    Text(launchOnly ? "Only launch records can be saved. App coverage is incomplete." :
-                         canSave ? "Save local fingerprints and the date for all listed items, including filtered results." :
-                         "Complete the launch inventory before saving. Review coverage for details.")
-                        .foregroundStyle(.secondary)
                 }
+                SwiftUI.Group {
+                    switch scope {
+                    case .verifiedApps:
+                        Text("Save launch records and \(report.verifiedAppCount) verified \(report.verifiedAppCount == 1 ? "app" : "apps"). Apps with gaps stay out.")
+                    case .launchOnly:
+                        Text("Only launch records can be saved. App coverage is incomplete or over the limit.")
+                    case .complete:
+                        if baseline == nil { Text("Save local fingerprints for all verified items, including filtered results.") }
+                    case nil:
+                        Text(saved.isEmpty ? "Review coverage before saving. The limit is 2,000 items." :
+                            "Your last baseline is preserved. Review coverage before saving.")
+                    }
+                }.foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
             Spacer()
             if !saved.isEmpty {
                 Button("Forget") { saved = Data(); changedOnly = false }
                     .help("Forget the saved comparison. Helpers stay in place.").tint(.ocean)
             }
-            Button(launchOnly ? "Save Launch Baseline" : baseline == nil ? "Save Baseline" : "Mark All Reviewed") {
-                guard let snapshot = launchOnly ? report.launch.baseline() : report.baseline(),
+            Button(title) {
+                guard let snapshot = report.reviewBaseline(replacing: baseline),
                       let data = try? JSONEncoder().encode(snapshot) else {
                     workspace.error = "Couldn’t save the helper comparison."
                     return
                 }
                 saved = data
                 changedOnly = false
-            }.disabled(!canSave).tint(.ocean)
-                .help(launchOnly ? "Save verified launch records only." : canSave ? "Remember all listed items, including filtered results." :
-                    "Saving requires complete coverage and at most 2,000 entries.")
+            }.disabled(scope == nil).tint(.ocean)
+                .help("Save verified items, including filtered results. Protected apps are excluded.")
         }.font(.callout).padding(12).panel()
     }
 

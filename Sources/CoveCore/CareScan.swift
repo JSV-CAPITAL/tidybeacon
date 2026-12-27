@@ -96,7 +96,8 @@ public struct CareReport: Sendable {
     public let malware: MalwareReport?
     public let startup: StartupReport?
     public let startupFlags: [StartupItem]
-    public let heavyApps: [CareApp]
+    public let performance: CarePerformance
+    public var heavyApps: [CareApp] { performance.observations.filter(\.needsReview) }
     public let updates: UpdateCheck?
     public let unusedApps: [InstalledApp]
     public let leftovers: [ToolItem]
@@ -109,32 +110,6 @@ public struct CareReport: Sendable {
     public var isPartial: Bool { checks.contains { $0.status == .partial || $0.status == .unavailable } }
 }
 
-public struct CareApp: Identifiable, Sendable {
-    public let id: pid_t
-    public let name: String
-    public let residentBytes: Int64
-    public let cpu: Double?
-
-    static func review(_ app: ProcessLoad) -> Self? {
-        guard let memory = app.residentBytes, memory >= 1_073_741_824 || (app.cpu ?? 0) >= 0.8 else { return nil }
-        return Self(id: app.id, name: app.name, residentBytes: memory, cpu: app.cpu)
-    }
-
-    static func sample(_ visibleApps: @MainActor @Sendable () -> ProcessReport.Applications) async throws
-        -> (apps: [CareApp], skipped: Int, incomplete: Bool) {
-        let start = await visibleApps()
-        guard !start.isEmpty else { return ([], 0, false) }
-        let first = ProcessReport.read(apps: start, previous: nil)
-        try await Task.sleep(for: .seconds(1))
-        let visible = await visibleApps()
-        try Task.checkCancellation()
-        let report = ProcessReport.read(apps: visible, previous: first)
-        let skipped = visible.count - report.apps.filter { $0.cpu != nil && $0.residentBytes != nil }.count
-        let heavy = report.apps.compactMap(review).sorted { $0.residentBytes > $1.residentBytes }
-        return (heavy, skipped, first.incomplete || report.incomplete)
-    }
-}
-
 public extension Scanner {
     func careScan(options: CareOptions = .init(), retry: (report: CareReport, tool: CareTool)? = nil,
                   applications: Applications = Applications(),
@@ -144,6 +119,7 @@ public extension Scanner {
                   malware: MalwareScanner? = nil,
                   trash: TrashInventory? = nil, history: ActivityHistory? = nil, advancedStorage: AdvancedStorage? = nil,
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
+                  processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
         try Task.checkCancellation()
@@ -241,12 +217,11 @@ public extension Scanner {
             record(.startup(helpers, flagged: flags.count))
             record(.agents(helpers))
         }
-        var heavyApps = previous?.heavyApps ?? []
+        var performance = previous?.performance ?? CarePerformance()
         if tools.contains(.running) {
             try begin(.running)
-            let samples = try await CareApp.sample(visibleApps)
-            heavyApps = samples.apps
-            record(.running(heavyApps, skipped: samples.skipped, incomplete: samples.incomplete))
+            performance = try await CarePerformance.sample(visibleApps, context: processContext)
+            record(.running(performance))
         }
         var updates = previous?.updates
         if tools.contains(.updates) {
@@ -285,7 +260,7 @@ public extension Scanner {
         }
         try Task.checkCancellation()
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
-                          malware: threats, startup: helpers, startupFlags: flags, heavyApps: heavyApps, updates: updates,
+                          malware: threats, startup: helpers, startupFlags: flags, performance: performance, updates: updates,
                           unusedApps: unused, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },
                           date: previous?.date ?? .now, advanced: advanced, ignored: ignored, usedBrew: previous?.usedBrew ?? (brew != nil))
     }

@@ -25,6 +25,16 @@ public struct InstalledApp: Identifiable, Sendable {
     public fileprivate(set) var removed: AppRemoval?
 }
 
+// Protected entries never become InstalledApp values, even in the update and removal pipelines.
+public struct ProtectedApp: Identifiable, Sendable {
+    public let id: URL
+    public let bundleID: String?
+    public var reason: String {
+        bundleID == nil ? "macOS system alias. The link was left unopened." :
+            "iPhone or iPad app. Its Mac background components aren’t inspected."
+    }
+}
+
 public struct Applications: Sendable {
     let home: URL
     let roots: [URL]
@@ -48,11 +58,14 @@ public struct Applications: Sendable {
     }
 
     public func scan() throws -> (apps: [InstalledApp], skipped: Int) {
-        try scan(in: roots)
+        let inventory = try scan(in: roots)
+        return (inventory.apps, inventory.skipped)
     }
 
     // Only the manager lists vendor subfolders. Their apps are never eligible for changes.
-    func managerInventory(ignoring ignored: IgnoreList, onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int) {
+    func managerInventory(ignoring ignored: IgnoreList, includeSubfolders: Bool = true,
+                          onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int, protectedApps: [ProtectedApp]) {
+        guard includeSubfolders else { return try scan(in: roots) }
         var locations = roots
         for root in roots {
             guard let base = directoryInfo(root), !ignored.contains(root),
@@ -67,11 +80,13 @@ public struct Applications: Sendable {
                 locations.append(url)
             }
         }
-        return try scan(in: locations, onSkip: onSkip)
+        return try scan(in: locations, ignoring: ignored, onSkip: onSkip)
     }
 
-    private func scan(in locations: [URL], onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int) {
+    private func scan(in locations: [URL], ignoring ignored: IgnoreList = .init(),
+                      onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int, protectedApps: [ProtectedApp]) {
         var apps: [InstalledApp] = []
+        var protectedApps = [ProtectedApp]()
         var skipped = 0
         for root in locations {
             try Task.checkCancellation()
@@ -83,6 +98,11 @@ public struct Applications: Sendable {
             for url in children {
                 try Task.checkCancellation()
                 guard var app = inspect(url) else {
+                    if ignored.overlaps(url) { continue }
+                    if let excluded = protectedApp(url) {
+                        protectedApps.append(excluded)
+                        continue
+                    }
                     if let onSkip {
                         if let info = metadata(url), info.st_mode & S_IFMT != S_IFDIR {
                             onSkip(url, "Linked or non-directory app. Only local app folders are inspected.")
@@ -104,7 +124,8 @@ public struct Applications: Sendable {
                 apps.append(app)
             }
         }
-        return (apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, skipped)
+        return (apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, skipped,
+                protectedApps.sorted { $0.id.path.localizedStandardCompare($1.id.path) == .orderedAscending })
     }
 
     func readPlist(_ url: URL, wrapped: Bool = false) throws -> (dict: [String: Any], stamp: Stamp)? {
@@ -125,6 +146,55 @@ public struct Applications: Sendable {
               let dict = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any]
         else { throw CocoaError(.fileReadCorruptFile) }
         return (dict, Stamp(raw))
+    }
+
+    // Ownership needs even a minimal identifier. Excluding a bundle from coverage requires
+    // further proof of an actual mobile app below. Never resolve the WrappedBundle shortcut.
+    func wrappedBundle(_ url: URL) throws -> (url: URL, dict: [String: Any])? {
+        guard let outer = directoryInfo(url), outer.st_flags & UInt32(SF_DATALESS) == 0,
+              metadata(url.appending(path: "Contents")) == nil, errno == ENOENT else { return nil }
+        let wrapper = url.appending(path: "Wrapper", directoryHint: .isDirectory)
+        guard let directory = directoryInfo(wrapper) else {
+            if errno == ENOENT { return nil }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard directory.st_dev == outer.st_dev, directory.st_flags & UInt32(SF_DATALESS) == 0 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let bundles = try FileManager.default.contentsOfDirectory(at: wrapper, includingPropertiesForKeys: [])
+            .filter { $0.pathExtension.lowercased() == "app" }
+        guard bundles.count == 1, let inner = bundles.first,
+              let info = directoryInfo(inner), info.st_dev == outer.st_dev, info.st_flags & UInt32(SF_DATALESS) == 0,
+              let plist = try readPlist(inner, wrapped: true),
+              metadata(inner.appending(path: "Info.plist")).map(Stamp.init) == plist.stamp,
+              directoryInfo(inner).map(Stamp.init) == Stamp(info),
+              directoryInfo(wrapper).map(Stamp.init) == Stamp(directory),
+              directoryInfo(url).map(Stamp.init) == Stamp(outer) else { throw CocoaError(.fileReadCorruptFile) }
+        return (inner, plist.dict)
+    }
+
+    private func protectedApp(_ url: URL) -> ProtectedApp? {
+        guard let info = metadata(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return nil }
+        if info.st_mode & S_IFMT == S_IFLNK {
+            guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path),
+                  Leftovers.systemAlias(url.path, owner: info.st_uid, destination: raw),
+                  metadata(url).map(Stamp.init) == Stamp(info) else { return nil }
+            return ProtectedApp(id: url, bundleID: nil)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR, let inner = try? wrappedBundle(url),
+              inner.dict["CFBundlePackageType"] as? String == "APPL",
+              inner.dict["CFBundleSupportedPlatforms"] as? [String] == ["iPhoneOS"],
+              inner.dict["DTPlatformName"] == nil || inner.dict["DTPlatformName"] as? String == "iphoneos",
+              let id = inner.dict["CFBundleIdentifier"] as? String,
+              id.wholeMatch(of: /[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+/) != nil,
+              let name = inner.dict["CFBundleExecutable"] as? String, !name.isEmpty, name != ".", name != "..",
+              !name.contains("/"), !name.utf8.contains(0),
+              directoryInfo(inner.url) != nil,
+              let binary = metadata(inner.url.appending(component: name, directoryHint: .notDirectory)),
+              binary.st_mode & S_IFMT == S_IFREG, binary.st_mode & 0o111 != 0, binary.st_dev == info.st_dev,
+              binary.st_flags & UInt32(SF_DATALESS) == 0, directoryInfo(url).map(Stamp.init) == Stamp(info)
+        else { return nil }
+        return ProtectedApp(id: url, bundleID: id)
     }
 
     func inspect(_ url: URL) -> InstalledApp? {
@@ -167,7 +237,8 @@ public struct Applications: Sendable {
                 guard info.st_mode & S_IFMT == S_IFDIR else { continue }
                 if info.st_flags & UInt32(SF_DATALESS) != 0 { return true }
                 do {
-                    if let id = try readPlist(url)?.dict["CFBundleIdentifier"] as? String,
+                    let dictionary = try readPlist(url)?.dict ?? wrappedBundle(url)?.dict
+                    if let id = dictionary?["CFBundleIdentifier"] as? String,
                        id.caseInsensitiveCompare(app.bundleID) == .orderedSame { return true }
                 } catch { return true }
             }

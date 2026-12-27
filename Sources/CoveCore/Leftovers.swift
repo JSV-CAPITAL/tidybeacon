@@ -39,21 +39,8 @@ public struct Leftovers: Sendable {
     }
 
     private func identifier(_ bundle: URL) throws -> String {
-        let dictionary: [String: Any]
-        if let standard = try apps.readPlist(bundle) {
-            dictionary = standard.dict
-        } else {
-            // iOS apps keep their real bundle inside Wrapper. Never open the WrappedBundle symlink.
-            guard metadata(bundle.appending(path: "Contents")) == nil, errno == ENOENT else {
-                throw InventoryError.incomplete
-            }
-            let wrapped = try children(bundle.appending(path: "Wrapper")).filter { $0.pathExtension.lowercased() == "app" }
-            guard wrapped.count == 1, let inner = wrapped.first,
-                  let info = directoryInfo(inner), info.st_flags & UInt32(SF_DATALESS) == 0,
-                  let plist = try apps.readPlist(inner, wrapped: true) else { throw InventoryError.incomplete }
-            dictionary = plist.dict
-        }
-        guard let id = dictionary["CFBundleIdentifier"] as? String, !id.isEmpty else { throw InventoryError.incomplete }
+        let dictionary = try apps.readPlist(bundle)?.dict ?? apps.wrappedBundle(bundle)?.dict
+        guard let id = dictionary?["CFBundleIdentifier"] as? String, !id.isEmpty else { throw InventoryError.incomplete }
         return id
     }
 

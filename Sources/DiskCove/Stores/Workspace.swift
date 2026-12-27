@@ -230,6 +230,7 @@ final class Workspace {
         scanNotice = nil
         maintenance.invalidateTrashReminder()
         scanner.ignored = next
+        maintenance.reconnectWatches(workspace: self)
         detections.removeAll { next.contains($0.id) }
         malwareReport = nil
         exploration = nil
@@ -258,6 +259,7 @@ final class Workspace {
         guard ignored != saved else { return true }
         maintenance.invalidateTrashReminder()
         scanner.ignored = saved
+        maintenance.reconnectWatches(workspace: self)
         detections.removeAll { saved.contains($0.id) }
         malwareReport = nil
         exploration = nil
@@ -310,6 +312,8 @@ final class Workspace {
         }
     }
 
+    @ObservationIgnored weak var scanHealth: HealthMonitor?
+
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
     private func scanOptions(background: Bool) -> CareOptions {
@@ -324,11 +328,15 @@ final class Workspace {
 
     func careOperation(background: Bool, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
         let options = scanOptions(background: background)
+        let processContext: @MainActor @Sendable () -> CarePerformance.Context = { [weak scanHealth] in
+            scanHealth?.scanContext ?? .init()
+        }
         let source = options.includeUpdates && includeBrew ? brew : nil
         return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware, trashInventory, history, advanced] scanner, progress in
             try await scanner.careScan(options: options, retry: retry, applications: applications, browsers: browsers,
                 mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
-                malware: malware, trash: trashInventory, history: history, advancedStorage: advanced, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
+                malware: malware, trash: trashInventory, history: history, advancedStorage: advanced, isRunning: appIsRunning, isKnown: appIsKnown,
+                processContext: processContext, progress: progress)
         }
     }
 

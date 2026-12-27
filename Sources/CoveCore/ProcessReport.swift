@@ -72,7 +72,9 @@ public struct ProcessLoad: Identifiable, Sendable {
 
 public struct ProcessReport: Sendable {
     public typealias Applications = [pid_t: (name: String, bundle: String?)]
+    public static let maximumGap: TimeInterval = 10
     public let date: Date
+    let interruptedAt: Date?
     public let apps: [ProcessLoad]
     public let background: [ProcessLoad]
     public let incomplete: Bool
@@ -124,7 +126,8 @@ public struct ProcessReport: Sendable {
         self.samples = samples
         self.date = date
         self.incomplete = incomplete
-        let old = previous.flatMap { date > $0.date && date.timeIntervalSince($0.date) <= 10 ? $0 : nil }
+        let old = previous.flatMap { date > $0.date && date.timeIntervalSince($0.date) <= Self.maximumGap ? $0 : nil }
+        interruptedAt = previous != nil && old == nil ? date : old?.interruptedAt
         let loads = Dictionary(uniqueKeysWithValues: ((old?.apps ?? []) + (old?.background ?? [])).map { ($0.id, $0) })
         var missedWrites = incomplete || old?.incomplete != false || old?.samples.count != samples.count
         func rate(_ bytes: Int64?) -> Int64? {

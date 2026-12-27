@@ -102,7 +102,119 @@ final class BackgroundItemsTests: XCTestCase {
         XCTAssertEqual(report.appIssues.count, 1)
         XCTAssertNil(report.baseline())
         XCTAssertNil(report.launch.baseline())
+        XCTAssertNil(report.reviewBaseline(replacing: nil))
         XCTAssertEqual(report.entries.filter { $0.change(from: baseline) != nil }.map(\.label), ["org.example.New"])
+    }
+
+    @MainActor func testVerifiedMobileWrapperIsProtectedButStillOwnsData() async throws {
+        let root = try fixture()
+        let tools = root.appending(path: "Tools", directoryHint: .isDirectory)
+        let apps = Applications(home: root, applications: tools)
+        let mobile = tools.appending(path: "Mobile.app", directoryHint: .isDirectory)
+        let inner = mobile.appending(path: "Wrapper/Example.app", directoryHint: .isDirectory)
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        let binary = inner.appending(path: "Mobile")
+        try Data([1]).write(to: binary)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        func platform(_ name: String) throws {
+            let data = try PropertyListSerialization.data(fromPropertyList: [
+                "CFBundleExecutable": "Mobile", "CFBundleIdentifier": "org.example.Editor",
+                "CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": [name], "DTPlatformName": "iphoneos"
+            ], format: .binary, options: 0)
+            try data.write(to: inner.appending(path: "Info.plist"))
+        }
+        try platform("iPhoneOS")
+        try fm.createSymbolicLink(at: mobile.appending(path: "WrappedBundle"), withDestinationURL: inner)
+        let manager = try apps.manager(measuring: .name, ignoring: .init())
+        XCTAssertEqual(manager.protectedApps.map(\.id), [mobile])
+        XCTAssertEqual(manager.skipped, 0)
+        XCTAssertTrue(manager.apps.isEmpty)
+        let report = try review(root)
+        XCTAssertEqual(report.protectedApps.compactMap(\.bundleID), ["org.example.Editor"])
+        XCTAssertTrue(report.appIssues.isEmpty)
+        XCTAssertNotNil(report.baseline())
+        XCTAssertTrue(try review(root, ignoring: .init(paths: [mobile.path])).protectedApps.isEmpty)
+        let offline = AppCatalog { XCTFail("No update lookup for protected apps"); throw URLError(.badURL) }
+        let updates = try await UpdateCheck.run(apps: apps, catalog: offline, brew: nil,
+                                                includeStore: true, includePublishers: true) { _, _ in }
+        XCTAssertTrue(updates.rows.isEmpty)
+        XCTAssertTrue(updates.warnings.isEmpty)
+        _ = try install(tools.appending(path: "Editor.app"), name: "Editor")
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        XCTAssertTrue(try apps.shared(app))
+        XCTAssertTrue(try apps.sharesData(app))
+
+        try platform("MacOSX")
+        XCTAssertEqual(try review(root).skippedApps, 1)
+        try platform("iPhoneOS")
+        try fm.removeItem(at: binary)
+        try fm.createSymbolicLink(at: binary, withDestinationURL: tools.appending(path: "Editor.app/Contents/MacOS/Editor"))
+        XCTAssertEqual(try review(root).skippedApps, 1)
+        try fm.removeItem(at: binary)
+        try Data([1]).write(to: binary)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        try fm.createDirectory(at: mobile.appending(path: "Wrapper/Other.app"), withIntermediateDirectories: false)
+        XCTAssertEqual(try review(root).skippedApps, 1)
+        XCTAssertTrue(try review(root).protectedApps.isEmpty)
+    }
+
+    func testPartialBaselineOnlyComparesAppsVerifiedOnBothScans() throws {
+        let root = try fixture()
+        let editor = root.appending(path: "Tools/Editor.app")
+        let reader = root.appending(path: "Tools/Reader.app")
+        _ = try install(editor, name: "Editor")
+        _ = try install(reader, name: "Reader")
+        let broken = reader.appending(path: "Contents/PlugIns/Broken.appex")
+        try fm.createDirectory(at: broken, withIntermediateDirectories: true)
+        _ = try install(reader.appending(path: "Contents/PlugIns/Read.appex"), name: "Read")
+        let report = try review(root)
+        XCTAssertEqual(report.reviewScope(replacing: nil), .verifiedApps)
+        XCTAssertEqual(report.verifiedAppCount, 1)
+        let partial = try XCTUnwrap(report.reviewBaseline(replacing: nil))
+        let data = try JSONEncoder().encode(partial)
+        let decoded = try JSONDecoder().decode(StartupReport.Baseline.self, from: data)
+        XCTAssertTrue(decoded.isPartial)
+        XCTAssertEqual(decoded.components?.count, 0)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Editor"))
+        XCTAssertNil(try XCTUnwrap(report.entries.first).change(from: decoded))
+
+        let edit = editor.appending(path: "Contents/PlugIns/Edit.appex")
+        _ = try install(edit, name: "Edit")
+        let next = try review(root)
+        XCTAssertEqual(next.entries.compactMap { $0.change(from: decoded) }, [.new])
+        let reviewed = try XCTUnwrap(next.reviewBaseline(replacing: decoded))
+        _ = try install(edit, name: "EditAgain")
+        try fm.removeItem(at: broken)
+        let complete = try review(root)
+        XCTAssertEqual(complete.entries.first { $0.label == "Read.appex" }?.change(from: reviewed), .firstVerified)
+        XCTAssertEqual(complete.entries.first { $0.label == "Edit.appex" }?.change(from: reviewed), .changed)
+        let full = try XCTUnwrap(complete.reviewBaseline(replacing: reviewed))
+        XCTAssertFalse(full.isPartial)
+        try fm.createDirectory(at: editor.appending(path: "Contents/PlugIns/Unavailable.appex"), withIntermediateDirectories: true)
+        let later = try review(root)
+        XCTAssertNil(later.reviewBaseline(replacing: full))
+        XCTAssertNil(later.reviewBaseline(replacing: reviewed))
+        XCTAssertNil(later.entries.first { $0.label == "Edit.appex" }?.change(from: decoded))
+    }
+
+    func testOwnerChangeAndOlderSnapshotsDoNotInferNewComponents() throws {
+        let root = try fixture()
+        let editor = root.appending(path: "Tools/Editor.app")
+        _ = try install(editor, name: "Editor")
+        let full = try XCTUnwrap(review(root).baseline())
+        var legacy = full
+        legacy.verifiedOwners = nil
+        legacy.partial = nil
+        _ = try install(editor, name: "Replacement")
+        _ = try install(editor.appending(path: "Contents/PlugIns/Edit.appex"), name: "Edit")
+        let entry = try XCTUnwrap(review(root).entries.first)
+        XCTAssertEqual(entry.change(from: full), .firstVerified)
+        XCTAssertEqual(entry.change(from: legacy), .firstVerified)
+        try Data("broken".utf8).write(to: editor.appending(path: "Contents/Info.plist"))
+        let launchOnly = try review(root)
+        XCTAssertEqual(launchOnly.reviewScope(replacing: nil), .launchOnly)
+        XCTAssertNil(launchOnly.reviewScope(replacing: legacy))
+        XCTAssertNil(launchOnly.reviewScope(replacing: full))
     }
 
     func testLiveReadingRequiresExactUniqueExecutableAndSameLifetime() throws {

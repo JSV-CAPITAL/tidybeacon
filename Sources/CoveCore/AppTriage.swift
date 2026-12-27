@@ -12,6 +12,7 @@ public struct AppTriage: Sendable {
 
     public let apps: [InstalledApp]
     public let skipped: Int
+    public fileprivate(set) var protectedApps = [ProtectedApp]()
     public fileprivate(set) var lastUsed: [URL: Date]
     public fileprivate(set) var sizes: [URL: Int64]
     public fileprivate(set) var footprints: [URL: Int64]
@@ -113,9 +114,10 @@ extension Applications {
     func triage(measure: Bool, ignoring ignored: IgnoreList, manager: Bool = false, footprint: Bool = false,
                 brew: BrewUpdates? = nil, refresh: Bool = false, progress: ((AppTriage) -> Void)? = nil,
                 lastUse: (URL) -> Date?) throws -> AppTriage {
-        let inventory = try manager ? managerInventory(ignoring: ignored) : scan()
+        let inventory = try managerInventory(ignoring: ignored, includeSubfolders: manager)
         var result = AppTriage(apps: inventory.apps, skipped: inventory.skipped, lastUsed: [:], sizes: [:],
                                footprints: [:], sources: [:])
+        result.protectedApps = inventory.protectedApps
         progress?(result)
         let file = SupportFile(home: home, filename: "AppSizes.json")
         let previous = manager ? try? file.read() : nil

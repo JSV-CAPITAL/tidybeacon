@@ -154,6 +154,7 @@ struct CheckRow: View {
     let workspace: Workspace
     let check: CareCheck
     var coverage: CareReport?
+    @State private var showingPerformance = false
     private var status: String {
         switch check.status {
         case .off: "Off"
@@ -167,10 +168,7 @@ struct CheckRow: View {
         guard let report = workspace.care, check.count > 0 else { return nil }
         switch check.id {
         case .running:
-            return report.heavyApps.prefix(3).map {
-                let cpu = $0.cpu.map { " · \($0.formatted(.percent.precision(.fractionLength(0)))) CPU" } ?? ""
-                return "\($0.name) · \(bytes($0.residentBytes))\(cpu)"
-            }.joined(separator: "\n")
+            return report.heavyApps.prefix(3).map { "\($0.name) · \($0.loadSummary)" }.joined(separator: "\n")
         case .startup: return report.startupFlags.prefix(3).map(\.label).joined(separator: ", ")
         case .updates:
             return report.updates.map(workspace.displayedVersions)?.rows
@@ -198,6 +196,11 @@ struct CheckRow: View {
                 }
                 Text(check.detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if check.id == .running, let result = (coverage ?? workspace.care)?.performance {
+                    let cpu = result.systemCPU?.formatted(.percent.precision(.fractionLength(0))) ?? "unavailable"
+                    Text("Mac CPU \(cpu) · Memory pressure \(result.pressure.rawValue.lowercased())")
+                        .font(.callout).foregroundStyle(result.pressure.elevated ? Color.orange : Color.secondary)
+                }
                 if let coverage {
                     CheckGuidance(workspace: workspace, report: coverage, check: check)
                 } else if let sample { Text(sample).font(.callout).lineLimit(3).truncationMode(.middle) }
@@ -214,8 +217,18 @@ struct CheckRow: View {
                             .disabled(check.id == .malware && workspace.maintenance.protection.refreshing)
                             .accessibilityLabel("\(title) · \(check.title)")
                     }
-                    Button(check.count > 0 ? "Review" : "Open") { workspace.openCheck(check.id) }
-                        .accessibilityLabel("Open \(check.title)")
+                    if check.id == .running, let report = coverage ?? workspace.care,
+                       !report.performance.observations.isEmpty {
+                        Button(check.count > 0 ? "Review" : "Observations") { showingPerformance = true }
+                            .accessibilityLabel("Review running app observations")
+                            .sheet(isPresented: $showingPerformance) {
+                                CarePerformanceReview(result: report.performance, health: workspace.scanHealth)
+                            }
+                        Button("Live Monitor") { workspace.openCheck(.running) }.buttonStyle(.link)
+                    } else {
+                        Button(check.count > 0 ? "Review" : "Open") { workspace.openCheck(check.id) }
+                            .accessibilityLabel("Open \(check.title)")
+                    }
                 }.disabled(workspace.locked)
             }
         }.padding(15).panel(12)

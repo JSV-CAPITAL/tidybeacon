@@ -80,7 +80,7 @@ final class Protection {
 extension Workspace {
     var protectionWarning: Bool {
         let status = maintenance.protection
-        let monitoring = maintenance.watchApps || maintenance.watchDownloads || maintenance.malwareSchedule != .off
+        let monitoring = maintenance.watchApps || maintenance.watchDownloads || !maintenance.watchedFolders.isEmpty || maintenance.malwareSchedule != .off
         return !detections.isEmpty || status.updateFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
             (status.automatic && !status.canUpdate) ||
             ((monitoring || status.automatic) && !status.ready && !status.refreshing)
@@ -98,6 +98,10 @@ extension Workspace {
         if maintenance.malwareProblem != nil { return "Background scan needs attention" }
         if maintenance.watchWarning != nil { return "Limited event coverage" }
         if maintenance.watchQueued { return "Changes queued for scan" }
+        if !maintenance.watchedFolders.isEmpty {
+            let count = maintenance.watchedFolders.count + (maintenance.watchDownloads ? 1 : 0)
+            return "Watching \(count) \(count == 1 ? "folder" : "folders")" + (maintenance.watchApps ? " and apps" : "")
+        }
         if maintenance.watchApps && maintenance.watchDownloads { return "Watching apps and downloads" }
         if maintenance.watchApps { return "Watching apps" }
         if maintenance.watchDownloads { return "Watching downloads" }
@@ -108,6 +112,7 @@ extension Workspace {
         guard !locked, !maintenance.protection.refreshing else { return }
         maintenance.resetMalwareCheck()
         malware = MalwareScanner()
+        maintenance.reconnectWatches(workspace: self)
         maintenance.protection.inspect(malware)
         protectionNotice = malware.installed ? "ClamAV detected." : nil
         if !malware.installed { error = "Couldn’t find ClamAV in the standard locations." }
