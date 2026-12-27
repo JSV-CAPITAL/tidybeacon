@@ -19,13 +19,13 @@ Use an absolute, local fixture path without symlinks. The launch-item tests reje
 
 The script builds a release app for the current Mac, bundles its resources, signs it ad hoc and opens `dist/TidyBeacon.app`. You can drag the app to Applications. Use `--package` to build without launching, or `--verify` to check that the new executable stays open. The Codex **Run** action uses the same script.
 
-The bundle is for local use. Public distribution requires a separate signing and notarization process. You can build from source to inspect exactly what runs.
+Use `./script/build_and_run.sh --universal` to build both Apple silicon and Intel slices with Xcode installed. It creates `dist/TidyBeacon.app` and `dist/TidyBeacon.zip` without launching, extracts the ZIP, verifies both architectures and the ad hoc signature, compares contents and prints the ZIP’s SHA-256. These hardened runtime builds are for local use. Public distribution requires Developer ID signing and notarization.
 
 TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `org.diskcove.app` and uses the existing `~/Library/Application Support/DiskCove` folder. Leave that folder in place for Activity, recovery, quarantine and storage history. Recheck login and folder access if macOS prompts after the upgrade.
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.29.0
+## Getting around in 0.30.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -49,7 +49,9 @@ The rules use the scan category and local metadata. A matching app identifier, d
 
 ### Cleanup Planner
 
-Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. The goal lasts for the session and is separate from your Health threshold. Start a Smart Scan or use the current one. To plan without a goal, use **Review Tasks → Cleanup** after scanning.
+Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. Choose **Save & Find Options** to check app caches, Xcode build data and old installers. Estimates open the corresponding tool for review. You can also use **Scan & Plan** or review the latest Smart Scan.
+
+**Continue Goal** in Smart Care or Activity compares the original free space with a fresh reading on the same volume. The amount, starting reading, time and volume identity survive relaunch. File selections and removal approvals do not. A changed volume or capacity pauses the comparison. Changing the amount starts a fresh goal. **Remove Goal** or **Finish Goal** clears the goal without touching files or history. The goal is separate from your Health threshold. Verified Trash receipts since the start are shown separately. Only measured free space counts. Unrelated writes can increase the shortfall. To plan without a goal, use **Review Tasks → Cleanup** after scanning.
 
 The planner counts each eligible path once and ranks recommended groups first, largest first within each priority. **Select to Goal** adds old cache and log files, largest first, stopping after the first whole file that meets the remaining estimate. **Select Recommended** adds all eligible recommendations if the goal is larger or unset. Your own selections stay in place. Items marked **Review required** need a manual choice. Expand a group for paths and retained copies. Protected data stays outside the plan.
 
@@ -213,9 +215,12 @@ Stop downloads, local servers and training, quit LM Studio and rescan. [Imported
 
 1. Go to **Protection → Malware Scan**. Choose **Get ClamAV** and install the [macOS package](https://www.clamav.net/downloads), or run `brew install clamav`. Choose **Check Again** to detect `clamscan` and `freshclam` in the standard ClamAV and Homebrew locations.
 2. Open **Protection → Malware Scan → Update Signatures**. This contacts ClamAV’s database service and stores definitions in `~/Library/Application Support/DiskCove/Definitions`. Refresh manually or enable automatic updates every 12 hours while TidyBeacon is running. Failed updates retry after 1, 2, 4, 8 and then 12 hours when automation is enabled. Missing, unreadable or stale definitions prevent a scan. Files stay on this Mac.
-3. Choose **Quick Scan** for Downloads and your LaunchAgents, **Full Home Scan** for visible files in your home folder plus LaunchAgents, or **Choose File or Folder** for a selection within your home folder. The separate **Scan Options** toggle adds Quick Scan to manual Smart Scan.
-4. Optionally schedule daily, weekly or 30-day Quick Scans, watch completed files directly in Downloads or check new and updated apps in `/Applications` and `~/Applications`, including vendor folders. File events trigger a check after a short settling delay. A change inside an existing bundle can trigger a fresh scan of that app. Each item must still pass the scanner’s eligibility checks.
-5. Turn on **Open TidyBeacon at login** to resume checks after signing in. If macOS requests approval, choose **Open Login Items**. Enable notifications in **System Monitor → Health** for alerts. The menu bar shows the current status and opens Malware Scan.
+3. Choose **Run Self-Test** to scan one harmless temporary text file. This checks whether the engine returns a clean result for that exact file. It cannot measure detection effectiveness. Open **Health Settings** to check alert preferences.
+4. Choose **Quick Scan** for Downloads and your LaunchAgents, **Full Home Scan** for visible files in your home folder plus LaunchAgents, or **Choose File or Folder** for a selection within your home folder. The separate **Scan Options** toggle adds Quick Scan to manual Smart Scan.
+5. Optionally schedule daily, weekly or 30-day Quick Scans, watch completed files directly in Downloads or check new and updated apps in `/Applications` and `~/Applications`, including vendor folders. File events trigger a check after a short settling delay. A change inside an existing bundle can trigger a fresh scan of that app. Each item must still pass the scanner’s eligibility checks.
+6. Turn on **Open TidyBeacon at login** to resume checks after signing in. If macOS requests approval, choose **Open Login Items**. Enable notifications in **System Monitor → Health** for alerts. The menu bar shows the current status and opens Malware Scan.
+
+Setup distinguishes missing tools, inaccessible folders, invalid database headers and stale signatures. Choose **Retry Update** after correcting a refresh failure. **Retry Background Checks** reconnects enabled watches and checks for pending work. A recorded gap stays visible until a complete catch-up. If a manual scan was interrupted, choose **Retry** to start over or **Choose Again** for a custom selection. Only the kind of unfinished scan is saved.
 
 **Include Downloads subfolders** is a separate opt-in. Existing direct Downloads watches keep their original scope. **Add Folder** accepts up to five non-overlapping local folders in your home. Choose folders outside Downloads, Applications, Library, cloud storage, repositories, hidden locations and ignored paths. New and changed files in selected folders and their subfolders are alert-only. **Stop Watching** forgets the location without changing its contents. Replacing a selected folder at the same path requires a new selection.
 
@@ -256,6 +261,16 @@ Choose **Save Baseline** after a complete review. With complete launch coverage 
 **Editable agents** shows eligible user agents. Review the executable and property list before choosing **Disable…** or **Enable…**. The change is limited to the current account’s launch setting. It persists across reboots and leaves the original property list and running processes alone. To reverse a change, reopen Background Items and choose the opposite action. Disabling a helper may interfere with backups, updates or syncing.
 
 Shared services, protected labels, ambiguous or unverified items and managed Macs are read-only. TidyBeacon checks enrollment locally, rechecks the file, program and launch settings before changes, and verifies the result afterward. If verification fails, rescan before retrying.
+
+## Updating TidyBeacon
+
+Open **TidyBeacon → Check for TidyBeacon Updates** or **App Updates → TidyBeacon**. Local builds have no configured release channel and send no self-update requests. Build the next version from trusted source and open it to upgrade.
+
+A configured distribution build offers manual checks and optional daily checks while running. Review release notes and confirm before replacement. Installation needs a writable, user-owned TidyBeacon.app directly in Applications or ~/Applications and a private recovery folder on the same volume. TidyBeacon verifies the signed release, download, system compatibility, both architectures, bundle identity, Developer ID team and Gatekeeper assessment before exchanging the bundles. After a successful update or restore, reopen TidyBeacon from Applications.
+
+A failed post-install check attempts to reverse the exchange if both copies still match. **Restore** rechecks the most recent saved copy and asks before exchanging it back. **Show Backups** opens the retained copies under `~/Library/Application Support/DiskCove/Updates`. Older copies can use disk space. If a new build cannot launch, recovery from this folder is manual. Rollback changes the app, leaving your saved data in place.
+
+For maintainers, the distribution app must embed the HTTPS URL `TBUpdateFeed`, base64 Ed25519 public key `TBUpdateKey` and Developer ID team `TBUpdateTeam` before signing. The next app must retain all three. The [release verifier](Sources/CoveCore/BeaconRelease.swift) expects a JSON envelope of at most 64 KiB with base64 `payload` and `signature` fields. Sign the exact payload bytes. The [fixture tests](Tests/CoveCoreTests/BeaconReleaseTests.swift) show the JSON fields and generate temporary keys in memory. Use a same-host HTTPS ZIP of at most 128 MiB with no redirects, exact byte count and lowercase SHA-256. The release must expire within 30 days and increase both the three-part version and the build number. Keep private keys outside the project.
 
 ## App Updates
 

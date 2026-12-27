@@ -70,34 +70,61 @@ public struct MalwareScanner: Sendable {
         }
     }
 
-    public var definitionDate: Date? {
-        guard privateDatabase(create: false) else { return nil }
-        func database(_ base: String) -> URL? {
-            ["cld", "cvd"].map { definitions.appending(path: "\(base).\($0)") }
-                .first { (metadata($0)?.st_size ?? 0) >= 512 }
+    public enum Signatures: Equatable, Sendable {
+        case missing, inaccessible, invalid, stale(Date), current(Date)
+
+        public var date: Date? {
+            switch self {
+            case .stale(let date), .current(let date): date
+            default: nil
+            }
         }
-        guard database("main") != nil, let daily = database("daily") else { return nil }
-        let fd = open(daily.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
-        guard fd >= 0 else { return nil }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 512), header.count == 512,
-              let text = String(data: header, encoding: .ascii), text.hasPrefix("ClamAV-VDB:"),
-              let last = text.split(separator: ":").last,
-              let seconds = TimeInterval(last.trimmingCharacters(in: .whitespacesAndNewlines)), seconds > 0,
-              seconds <= Date().timeIntervalSince1970 + 3600 else { return nil }
-        return Date(timeIntervalSince1970: seconds)
+
+        public var ready: Bool {
+            if case .current = self { return true }
+            return false
+        }
     }
 
-    public var ready: Bool { installed && (definitionDate?.timeIntervalSinceNow ?? -.infinity) >= -7 * 86400 }
+    public var signatures: Signatures {
+        guard privateDatabase(create: false) else {
+            return directoryInfo(definitions) == nil && errno == ENOENT ? .missing : .inaccessible
+        }
+        func database(_ base: String) -> URL? {
+            ["cld", "cvd"].map { definitions.appending(path: "\(base).\($0)") }
+                .first { metadata($0) != nil }
+        }
+        guard let main = database("main"), let daily = database("daily") else { return .missing }
+        for database in [main, daily] {
+            let fd = open(database.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+            guard fd >= 0 else { return .inaccessible }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            guard let header = try? handle.read(upToCount: 512), header.count == 512,
+                  let text = String(data: header, encoding: .ascii), text.hasPrefix("ClamAV-VDB:"),
+                  let last = text.split(separator: ":").last,
+                  let seconds = TimeInterval(last.trimmingCharacters(in: .whitespacesAndNewlines)), seconds > 0,
+                  seconds <= Date().timeIntervalSince1970 + 3600 else { return .invalid }
+            if database == daily {
+                let date = Date(timeIntervalSince1970: seconds)
+                return date.timeIntervalSinceNow >= -7 * 86400 ? .current(date) : .stale(date)
+            }
+        }
+        return .missing
+    }
+
+    public var definitionDate: Date? { signatures.date }
+    public var ready: Bool { installed && signatures.ready }
 
     enum Failure: LocalizedError {
-        case unavailable, definitions, update, failed, busy, scope
+        case unavailable, definitions, storage, update, failed, busy, scope, selfTest
         var errorDescription: String? {
             switch self {
             case .unavailable: "ClamAV is unavailable. Install clamscan and freshclam, then choose Check Again."
             case .definitions: "Signatures are missing, unreadable or over seven days old. Update signatures before scanning."
+            case .storage: "Check access and ownership of TidyBeacon’s Definitions folder in Application Support. Links and shared writable files are blocked."
             case .update: "Couldn’t refresh signatures. Check access to Application Support, your connection and ClamAV version. Try again later."
+            case .selfTest: "ClamAV didn’t return one clean result for the test file. Refresh signatures and run the self-test again."
             case .failed: "ClamAV couldn’t finish the scan. Check signatures and access, or try a smaller selection."
             case .busy: "A ClamAV operation is still finishing. Try again shortly."
             case .scope: "Choose a visible, local file or folder inside your home folder. Library and cloud storage are excluded."
@@ -106,14 +133,24 @@ public struct MalwareScanner: Sendable {
     }
 
     public func update() throws {
-        try invoke(updating: true, files: [])
+        try invoke(.update)
         guard ready else { throw Failure.definitions }
     }
 
+    public func selfTest() throws {
+        try invoke(.selfTest)
+    }
+
+    enum Request {
+        case update, files([String]), selfTest
+    }
+
     @discardableResult
-    func invoke(updating: Bool, files: [String]) throws -> (Int32, Data) {
+    func invoke(_ request: Request) throws -> (Int32, Data) {
         guard Self.engine.try() else { throw Failure.busy }
         defer { Self.engine.unlock() }
+        let updating: Bool
+        if case .update = request { updating = true } else { updating = false }
         guard let tool = Self.executable(bin, updating ? "freshclam" : "clamscan") else { throw Failure.unavailable }
         let failure: Failure = updating ? .update : .failed
         let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -125,11 +162,24 @@ public struct MalwareScanner: Sendable {
         task.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "TMPDIR": scratch.path, "LANG": "en_US.UTF-8"]
         if let certs { task.environment?["CVD_CERTS_DIR"] = certs.path }
         let input = scratch.appending(path: "input")
-        if updating {
-            guard privateDatabase(create: true) else { throw failure }
+        let sample = scratch.appending(path: "self-test.txt")
+        var testFile: FileItem?
+        let files: [String]
+        switch request {
+        case .update:
+            guard privateDatabase(create: true) else { throw Failure.storage }
             try Data("DatabaseMirror database.clamav.net\n".utf8).write(to: input, options: .withoutOverwriting)
             task.arguments = ["--config-file=\(input.path)", "--datadir=\(definitions.path)"]
-        } else {
+            files = []
+        case .files(let paths): files = paths
+        case .selfTest:
+            guard !sample.path.contains("\n") else { throw Failure.selfTest }
+            try Data("TidyBeacon local scanner self-test.\n".utf8).write(to: sample, options: .withoutOverwriting)
+            guard let info = metadata(sample), let file = FileItem(sample, info: info) else { throw Failure.selfTest }
+            testFile = file
+            files = [sample.path]
+        }
+        if !updating {
             guard ready else { throw Failure.definitions }
             try Data((files.joined(separator: "\n") + "\n").utf8).write(to: input, options: .withoutOverwriting)
             task.arguments = ["--database=\(definitions.path)", "--tempdir=\(scratch.path)", "--stdout",
@@ -155,7 +205,7 @@ public struct MalwareScanner: Sendable {
         }
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 65536)
-        let deadline = ContinuousClock.now + .seconds(updating ? 600 : 3600)
+        let deadline = ContinuousClock.now + .seconds(updating ? 600 : (testFile == nil ? 3600 : 120))
         while true {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw failure }
@@ -171,6 +221,10 @@ public struct MalwareScanner: Sendable {
             }
         }
         guard task.terminationReason == .exit, !updating || task.terminationStatus == 0 else { throw failure }
+        if let testFile {
+            guard task.terminationStatus == 0, ready, data == Data("\(sample.path): OK\n".utf8),
+                  let info = metadata(sample), testFile.matches(info) else { throw Failure.selfTest }
+        }
         return (task.terminationStatus, data)
     }
 }

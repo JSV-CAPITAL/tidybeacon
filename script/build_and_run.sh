@@ -5,12 +5,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 build="${DISKCOVE_BUILD:-$root/.build}"
 dist="${DISKCOVE_DIST:-$root/dist}"
 case "$mode" in
-    run|--debug|--logs|--telemetry|--verify|--package) ;;
-    *) echo "Usage: $0 [run|--debug|--logs|--telemetry|--verify|--package]" >&2; exit 2 ;;
+    run|--debug|--logs|--telemetry|--verify|--package|--universal) ;;
+    *) echo "Usage: $0 [run|--debug|--logs|--telemetry|--verify|--package|--universal]" >&2; exit 2 ;;
 esac
 
 args=(--package-path "$root" --scratch-path "$build" -c release)
-swift build "${args[@]}" --product TidyBeacon
+if [[ "$mode" == --universal ]]; then
+    args+=(--arch arm64 --arch x86_64)
+fi
+swift build "${args[@]}" --product TidyBeacon -Xswiftc -warnings-as-errors
 bin="$(swift build "${args[@]}" --show-bin-path)/TidyBeacon"
 mkdir -p "$dist"
 app="$(cd "$dist" && pwd -P)/TidyBeacon.app"
@@ -34,12 +37,22 @@ extension="$contents/Resources/BrowserExtension"
 mkdir "$extension"
 cp "$root/BrowserExtension/"{manifest.json,cleanup.mjs,tabs.mjs,popup.html,popup.css,popup.js,README.md} "$extension/"
 cp "$root/LICENSE" "$extension/"
-codesign --force --sign - --timestamp=none "$stage/TidyBeacon.app"
-codesign --verify --strict "$stage/TidyBeacon.app"
+codesign --force --sign - --options runtime --timestamp=none "$stage/TidyBeacon.app"
+codesign --verify --strict --all-architectures "$stage/TidyBeacon.app"
+if [[ "$mode" == --universal ]]; then
+    [[ ! -L "$dist/TidyBeacon.zip" && ! -d "$dist/TidyBeacon.zip" ]]
+    /usr/bin/ditto -c -k --keepParent --norsrc "$stage/TidyBeacon.app" "$stage/TidyBeacon.zip"
+    /usr/bin/ditto -x -k "$stage/TidyBeacon.zip" "$stage/check"
+    codesign --verify --strict --all-architectures "$stage/check/TidyBeacon.app"
+    for arch in arm64 x86_64; do
+        /usr/bin/lipo "$stage/check/TidyBeacon.app/Contents/MacOS/TidyBeacon" -verify_arch "$arch"
+    done
+    /usr/bin/diff -qr "$stage/TidyBeacon.app" "$stage/check/TidyBeacon.app"
+fi
 if [[ -e "$app" ]]; then
     [[ ! -L "$app" && -f "$app/Contents/Info.plist" && "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == org.diskcove.app ]]
     for pid in $(running_build); do
-        if [[ "$mode" == --package ]]; then
+        if [[ "$mode" == --package || "$mode" == --universal ]]; then
             echo "Quit the running copy before replacing $app" >&2
             exit 1
         fi
@@ -66,6 +79,10 @@ fi
 mv "$stage/TidyBeacon.app" "$app" || { mv "$stage/previous.app" "$app"; exit 1; }
 echo "$app"
 case "$mode" in
+    --universal)
+        mv -f "$stage/TidyBeacon.zip" "$dist/TidyBeacon.zip"
+        (cd "$dist" && /usr/bin/shasum -a 256 TidyBeacon.zip)
+        ;;
     --package) exit 0 ;;
     --debug) lldb -- "$app/Contents/MacOS/TidyBeacon" ;;
     --verify)

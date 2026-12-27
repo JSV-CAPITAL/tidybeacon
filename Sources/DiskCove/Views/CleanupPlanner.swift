@@ -1,85 +1,11 @@
 import SwiftUI
 import CoveCore
 
-struct CleanupGoalEditor: View {
-    let workspace: Workspace
-    let metrics: Metrics
-    @Environment(\.dismiss) private var dismiss
-    @State private var amount = "10"
-    @State private var gigabytes = true
-
-    private var target: Int64? { SmartCleanup.target(amount, gigabytes: gigabytes) }
-    private var shortfall: Int64? {
-        guard let disk = metrics.disk else { return nil }
-        let desired = Int64(metrics.health.limitGB) * 1_000_000_000
-        guard desired < disk.total, desired > disk.available else { return nil }
-        return (desired - disk.available + 999_999) / 1_000_000 * 1_000_000
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("Cleanup Planner", systemImage: "target").font(.title2.bold())
-            Text("How much extra space would you like?").font(.headline)
-            HStack {
-                TextField("Amount", text: $amount).frame(width: 90).monospacedDigit()
-                Picker("Unit", selection: $gigabytes) {
-                    Text("MB").tag(false)
-                    Text("GB").tag(true)
-                }.labelsHidden().frame(width: 76)
-                Spacer()
-                ForEach([5, 10, 30, 50], id: \.self) { value in
-                    Button("\(value) GB") { gigabytes = true; amount = String(value) }
-                }
-            }
-            if target == nil {
-                Text("Enter a positive whole number.").foregroundStyle(.orange)
-            } else if let target, let disk = metrics.disk, target > disk.total - disk.available {
-                Text("That exceeds the space currently used on this volume.").foregroundStyle(.orange)
-            }
-            if let shortfall {
-                Button("Use Health shortfall · \(bytes(shortfall))") { set(shortfall) }.buttonStyle(.link)
-            }
-            Text(workspace.care == nil
-                 ? "Smart Scan will use your current scan options. Nothing moves until you review and confirm."
-                 : "Use your latest Smart Scan and keep existing selections. Rescan to refresh the findings.")
-            Text("The goal applies to this session. Files in Trash still occupy space.").foregroundStyle(.secondary)
-            Divider()
-            HStack {
-                if workspace.maintenance.cleanupGoal != nil {
-                    Button("Remove Goal") { apply(nil) }
-                }
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(workspace.care == nil ? "Scan & Plan" : "Review Plan") { apply(target) }
-                    .keyboardShortcut(.defaultAction).disabled(target == nil || workspace.locked)
-            }
-        }.fixedSize(horizontal: false, vertical: true).padding(24).frame(width: 476)
-        .onAppear { if let value = workspace.maintenance.cleanupGoal ?? shortfall { set(value) } }
-    }
-
-    private func set(_ value: Int64) {
-        gigabytes = value.isMultiple(of: 1_000_000_000)
-        amount = String(value / (gigabytes ? 1_000_000_000 : 1_000_000))
-    }
-
-    private func apply(_ goal: Int64?) {
-        guard !workspace.locked else { return }
-        workspace.maintenance.cleanupGoal = goal
-        dismiss()
-        if workspace.care != nil {
-            workspace.showingSuggestions = true
-            workspace.showResults(.overview)
-        } else if goal != nil {
-            workspace.startSmartScan(openPlanner: true)
-        }
-    }
-}
-
 struct PlannerPanel: View {
     let workspace: Workspace
     let care: CareReport
     let selected: [URL: Int64]
-    private var goal: Int64? { workspace.maintenance.cleanupGoal }
+    private var goal: Int64? { workspace.maintenance.remainingGoal }
     private var sections: [SmartCleanup.Section] { care.cleanup.ranked }
 
     var body: some View {
@@ -94,11 +20,11 @@ struct PlannerPanel: View {
                 Label("Cleanup Planner", systemImage: "target").font(.headline)
                 Spacer()
                 ScanHistoryButton(maintenance: workspace.maintenance)
-                Button(goal == nil ? "Set Goal…" : "Edit Goal…") { workspace.settingGoal = true }.disabled(workspace.locked)
+                Button(workspace.maintenance.cleanupGoal == nil ? "Set Goal…" : "Continue Goal…") { workspace.settingGoal = true }.disabled(workspace.locked)
             }
-            if let goal {
+            if let goal, goal > 0 {
                 HStack {
-                    Text("\(bytes(picked)) selected · \(bytes(goal)) goal").fontWeight(.medium)
+                    Text("\(bytes(picked)) selected · \(bytes(goal)) remaining").fontWeight(.medium)
                     Spacer()
                     Text(picked >= goal ? "Estimate covers goal" : "\(bytes(goal - picked)) to select")
                         .foregroundStyle(Color.ocean)
@@ -109,22 +35,27 @@ struct PlannerPanel: View {
             HStack(spacing: 16) {
                 Text(guidance(picked, available)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                if available > 0 && picked < (goal ?? Int64.max) {
+                if available > 0 && picked < (goal ?? Int64.max) && (workspace.maintenance.cleanupGoal == nil || goal != nil) {
                     Button(goal == nil || available + picked < (goal ?? 0) ? "Select Recommended" : "Select to Goal") {
+                        workspace.maintenance.refreshGoal()
+                        guard workspace.maintenance.cleanupGoal == nil || (goal ?? 0) > picked else { return }
                         workspace.picks[.overview] = care.cleanup.recommending(upTo: goal, keeping: selected)
                     }.disabled(workspace.locked)
                     .help("Add the largest eligible cache and log files first. Keep your current selections.")
                 }
             }
         }.font(.callout).padding(15).panel(12)
+            .onAppear { workspace.maintenance.refreshGoal() }
     }
 
     private func guidance(_ picked: Int64, _ available: Int64) -> String {
+        if goal == 0 { return "Free-space goal reached. Review any remaining selections before acting." }
+        if workspace.maintenance.cleanupGoal != nil && goal == nil { return "Goal paused. Check the original volume before continuing." }
         if let goal, picked >= goal {
             return "This is an estimate. Files in Trash still use space. Check the measured change in Activity."
         }
         if let goal, goal > care.cleanup.bytes {
-            return "Even all results fall \(bytes(goal - care.cleanup.bytes)) short. Review storage in Space Explorer or choose a smaller goal."
+            return "Even all results fall \(bytes(goal - care.cleanup.bytes)) short. Choose Continue Goal to check more locations."
         }
         if available > 0 {
             return "Start with \(bytes(available)) of old caches and logs. Selecting adds whole files, largest first."
@@ -175,29 +106,5 @@ struct ScanHistoryButton: View {
                     }
                 }.padding(18).frame(width: 382)
             }
-    }
-}
-
-struct CleanupProgress: View {
-    let run: CareOutcome
-    @State private var checked = false
-    @State private var current: Int64?
-
-    var body: some View {
-        if let goal = run.goal {
-            HStack {
-                if let delta = checked ? current : run.freeSpaceChange {
-                    let gained = max(0, delta)
-                    Text("Goal · \(bytes(gained)) of \(bytes(goal)) gained since starting. Files in Trash still use space.")
-                } else {
-                    Text("Goal · \(bytes(goal)). Comparable free-space readings unavailable.")
-                }
-                Spacer()
-                Button("Check Space Again") {
-                    current = run.change(sinceRun: Disk()?.reading)
-                    checked = true
-                }.help("Compare current free space with the start of this run. Other disk activity affects the result.")
-            }.font(.callout).monospacedDigit()
-        }
     }
 }

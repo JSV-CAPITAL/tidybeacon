@@ -13,6 +13,7 @@ struct Overview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                     banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
+                    CleanupGoalStatus(workspace: workspace)
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Recommended next").font(.headline)
@@ -22,8 +23,10 @@ struct Overview: View {
                             HStack {
                                 Text("Free space").font(.headline)
                                 Spacer()
-                                Button("Plan Cleanup…") { workspace.settingGoal = true }
-                                    .buttonStyle(.link).disabled(workspace.locked)
+                                if workspace.maintenance.cleanupGoal == nil {
+                                    Button("Plan Cleanup…") { workspace.settingGoal = true }
+                                        .buttonStyle(.link).disabled(workspace.locked)
+                                }
                             }
                             Button {
                                 workspace.monitorTab = .storage

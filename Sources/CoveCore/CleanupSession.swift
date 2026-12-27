@@ -46,6 +46,18 @@ extension TrashInventory {
         return TrashReport(bins: [bin], cleanupID: cleanupID, incompleteVolumes: false)
     }
 
+    // Limit the goal estimate to outstanding, freshly checked home Trash receipts.
+    func verifiedBytes(since start: Date, history: ActivityHistory, ignoring rules: IgnoreList) throws -> Int64? {
+        let resolved = Set(history.records.compactMap(\.resolvedReceiptID))
+        let moves = history.records.filter {
+            guard let receipt = $0.recovery, !resolved.contains(receipt.id) else { return false }
+            return $0.date >= start && $0.cleanupID != nil
+        }
+        let bin = try receiptBin(moves, history: history, ignoring: rules, checkingRestore: false)
+        guard !bin.unavailable else { return nil }
+        return bin.items.isEmpty ? 0 : CleanupOutcome.total(bin.items.map(\.bytes))
+    }
+
     /// Trigger at most on verified, day-old receipts. Missing metadata never contributes to an estimate.
     public func reminderBytes(history: ActivityHistory, ignoring rules: IgnoreList, now: Date = .now) throws -> Int64? {
         guard let amount = try pastCleanupBytes(history: history, ignoring: rules, now: now),

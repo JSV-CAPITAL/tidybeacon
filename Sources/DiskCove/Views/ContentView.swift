@@ -8,6 +8,7 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        @Bindable var beaconUpdates = workspace.beaconUpdates
         HStack(spacing: 0) {
             Sidebar(workspace: workspace)
                 .frame(width: 218)
@@ -82,6 +83,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $workspace.settingGoal) {
             CleanupGoalEditor(workspace: workspace, metrics: metrics)
+        }
+        .sheet(isPresented: $beaconUpdates.showing) {
+            BeaconUpdateView(workspace: workspace)
         }
         .sheet(isPresented: $workspace.showingGuide) {
             WelcomeGuide(workspace: workspace)

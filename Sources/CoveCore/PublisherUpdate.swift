@@ -254,16 +254,23 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
             guard let cpus = CFBundleCopyExecutableArchitecturesForURL(executable as CFURL) as? [NSNumber],
                   cpus.contains(NSNumber(value: cpu)) else { return false }
         }
-        let rule = """
-        anchor apple generic and identifier "\(signer.bundleID)" and certificate leaf[subject.OU] = "\(signer.team)"
+        return Self.validSignature(app.url, rule: Self.requirement(id: signer.bundleID, team: signer.team))
+    }
+
+    static func requirement(id: String, team: String) -> String {
+        """
+        anchor apple generic and identifier "\(id)" and certificate leaf[subject.OU] = "\(team)"
         and certificate 1[field.1.2.840.113635.100.6.2.6] exists
         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
         """
+    }
+
+    static func validSignature(_ url: URL, rule: String) -> Bool {
         var code: SecStaticCode?
         var requirement: SecRequirement?
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
             | kSecCSStrictValidate | kSecCSRestrictSymlinks)
-        guard SecStaticCodeCreateWithPath(app.url as CFURL, [], &code) == errSecSuccess, let code,
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement
         else { return false }
         return SecStaticCodeCheckValidity(code, flags.union(.noNetworkAccess), requirement) == errSecSuccess
@@ -288,16 +295,7 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
                 try? FileManager.default.removeItem(at: stage)
             }
         }
-        // Unlink the empty archive first so ditto receives only the bytes we authenticated.
-        let archive = stage.appending(path: "release.zip")
-        let fd = Darwin.open(archive.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw PublisherError.changed }
-        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? input.close() }
-        guard unlink(archive.path) == 0 else { throw PublisherError.changed }
-        try input.write(contentsOf: data)
-        try input.seek(toOffset: 0)
-        try Self.run("/usr/bin/ditto", ["-x", "-k", "-", stage.path], input: input)
+        try Self.extract(data, into: stage)
         let target = stage.appending(path: appURL.lastPathComponent, directoryHint: .isDirectory)
         guard let candidate = Applications().inspect(target), trusted(candidate, replacement: true)
         else { throw PublisherError.untrusted }
@@ -323,6 +321,19 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
             if preserve { throw PublisherError.inspect(stage.path) }
             throw error
         }
+    }
+
+    static func extract(_ data: Data, into stage: URL) throws {
+        // Unlink the empty archive first so ditto receives only the bytes we authenticated.
+        let archive = stage.appending(path: "release.zip")
+        let fd = Darwin.open(archive.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw PublisherError.changed }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        guard unlink(archive.path) == 0 else { throw PublisherError.changed }
+        try input.write(contentsOf: data)
+        try input.seek(toOffset: 0)
+        try Self.run("/usr/bin/ditto", ["-x", "-k", "-", stage.path], input: input)
     }
 
     static func run(_ path: String, _ arguments: [String], input: FileHandle = .nullDevice,

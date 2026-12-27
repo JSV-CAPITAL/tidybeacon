@@ -48,6 +48,9 @@ struct AppUpdates: View {
                     Text("Check installed versions").font(.title2.bold())
                 }
                 Spacer()
+                Button(workspace.beaconUpdates.offer == nil ? "TidyBeacon…" : "Update TidyBeacon…") {
+                    workspace.beaconUpdates.open()
+                }.disabled(workspace.locked)
                 Button("App Store ↗") { openStore() }
                 Button { showSources.toggle() } label: {
                     Label(extraSources == 0 ? "Sources" : "Sources (+\(extraSources))", systemImage: "slider.horizontal.3")

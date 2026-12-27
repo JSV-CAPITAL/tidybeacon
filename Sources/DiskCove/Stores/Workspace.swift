@@ -34,6 +34,7 @@ final class Workspace {
     var reports: [Page: Report] = [:]
     var picks: [Page: [URL: Int64]] = [:]
     let maintenance = Maintenance()
+    let beaconUpdates = BeaconUpdates()
     var reviewTool: CareTool?
     var smart: SmartReport? { care?.smart }
     var care: CareReport? {
@@ -217,7 +218,7 @@ final class Workspace {
     private var token: UUID?
     var scanning: Bool { busy != nil }
     var reviewing: Bool { plan != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
-    var locked: Bool { moving || scanning || reviewing }
+    var locked: Bool { moving || scanning || reviewing || beaconUpdates.showing || beaconUpdates.installing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
         guard !locked, rulesAreCurrent() else { return }
@@ -480,12 +481,18 @@ final class Workspace {
     }
 
     func scanMalware(_ scope: MalwareScope) {
+        guard !locked, !maintenance.protection.refreshing else { return }
         protectionNotice = nil
+        maintenance.protection.unfinished = .init(scope)
         runScan(.malware, failed: {
             self.maintenance.protection.history.record(.init(scope), failed: true)
+            self.maintenance.protection.inspect(self.malware)
         }) { [malware] scanner, progress in
             try malware.scan(scope, ignoring: scanner.ignored, progress: progress)
-        } receive: { self.acceptMalware($0) }
+        } receive: { report in
+            if !report.needsRetry { self.maintenance.protection.unfinished = nil }
+            self.acceptMalware(report)
+        }
     }
 
     func acceptMalware(_ report: MalwareReport) {
@@ -884,7 +891,9 @@ final class Workspace {
         history = await history?.adding(results, completing: journal)
         if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading
-        let after = Disk()?.reading
+        let current = Disk()
+        maintenance.goalDisk = current
+        let after = current?.reading
         if let followUpID, cleanupSession?.id == followUpID {
             cleanupSession?.measure(after)
         } else {
@@ -929,14 +938,17 @@ final class Workspace {
 struct Disk {
     let total: Int64
     let available: Int64
-    var reading: StorageTrend.Point? { StorageTrend.Point(available: available, total: total) }
+    let volume: UUID?
+    let reading: StorageTrend.Point?
 
     init?() {
         guard let values = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(
-            forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
+            forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeUUIDStringKey]),
               let total = values.volumeTotalCapacity, total > 0, let free = values.volumeAvailableCapacity else { return nil }
         self.total = Int64(total)
+        volume = values.volumeUUIDString.flatMap(UUID.init(uuidString:))
         available = Int64(max(0, min(free, total)))
+        reading = StorageTrend.Point(available: available, total: self.total)
     }
 }
 

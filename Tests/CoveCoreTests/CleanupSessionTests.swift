@@ -20,6 +20,24 @@ final class CleanupSessionTests: XCTestCase {
         return ActivityRecord(.trash, title: name, bytes: 8192, receipt: receipt, date: date)
     }
 
+    func testGoalsMeasureOnlyVerifiedReceiptsSinceStarting() async throws {
+        let home = try fixture()
+        let started = Date.now - 10
+        let old = try move("old", home: home, date: started - 100)
+        let recent = try move("current", home: home)
+        var history = await ActivityHistory.load(home: home)
+        history = await history.adding([old])
+        history = await history.adding([recent])
+        let receipt = try XCTUnwrap(recent.recovery)
+        let inventory = TrashInventory(home: home, mounts: [])
+        let bytes = try XCTUnwrap(FileItem.capture(receipt.trashed)).allocated
+        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history, ignoring: .init()), bytes)
+        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history,
+                                                  ignoring: .init(paths: [receipt.original.path])), 0)
+        try Data("replacement".utf8).write(to: receipt.trashed, options: .atomic)
+        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history, ignoring: .init()), 0)
+    }
+
     func testReviewCoversOnlyRecordedSessionAndSuccessfulDeletionRetiresReceipt() async throws {
         let home = try fixture()
         let first = try move("first.txt", home: home)

@@ -19,6 +19,7 @@ struct Activity: View {
             let restored = Set(history.records.compactMap(\.restoredID))
             let deleted = Set(history.records.compactMap(\.deletedID))
             VStack(alignment: .leading, spacing: 14) {
+                CleanupGoalStatus(workspace: workspace)
                 if let pending = history.interrupted {
                     interruption(pending)
                 }
@@ -130,7 +131,6 @@ struct Activity: View {
             Text("\(run.moved) moved to Trash\(amount) · \(apps) · \(tasks) completed")
                 .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             space(before: run.freeBefore, after: run.freeAfter, change: run.freeSpaceChange)
-            CleanupProgress(run: run)
         }.padding(14).background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 

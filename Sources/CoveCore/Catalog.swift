@@ -86,14 +86,18 @@ public struct AppCatalog: Sendable {
     }
 
     private static func downloadRelease(_ url: URL) async throws -> Data {
-        let session = session(timeout: 10)
+        try await download(url, limit: AppRelease.sizeLimit, timeout: 10)
+    }
+
+    static func download(_ url: URL, limit: Int, timeout: TimeInterval) async throws -> Data {
+        let session = session(timeout: timeout)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == url,
-              response.expectedContentLength <= AppRelease.sizeLimit else { throw URLError(.badServerResponse) }
+              response.expectedContentLength <= limit else { throw URLError(.badServerResponse) }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < AppRelease.sizeLimit else { throw URLError(.dataLengthExceedsMaximum) }
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
             data.append(byte)
         }
         return data

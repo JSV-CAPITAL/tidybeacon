@@ -16,7 +16,7 @@ public struct ProtectionHistory: Codable, Sendable {
     public enum Action: String, Codable, Sendable {
         case quick = "Quick Scan", full = "Full Home Scan", custom = "Custom Scan"
         case downloads = "New downloads", applications = "New or updated apps", watched = "Watched folder"
-        case refresh = "Signature update", quarantine = "Quarantine", restore = "Restore"
+        case refresh = "Signature update", selfTest = "Scanner self-test", quarantine = "Quarantine", restore = "Restore"
 
         public init(_ scope: MalwareScope) {
             switch scope {

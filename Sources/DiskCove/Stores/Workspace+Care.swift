@@ -32,13 +32,14 @@ extension Workspace {
 
     func reviewTasks() {
         guard !locked, let care else { return }
+        maintenance.refreshGoal()
         let files = Set((picks[.overview] ?? [:]).keys)
         let cleanup = care.cleanup.plan(selecting: files)
         let helpers = eligibleHelpers.filter { selectedHelpers.contains($0.id) }
         let upgrades = eligibleUpgrades.filter { selectedUpgrades.contains($0.id) }
         guard !refreshDefinitions || canRefreshSignatures,
               let plan = CarePlan(cleanup: cleanup, helpers: helpers, refresh: refreshDefinitions, upgrades: upgrades,
-                                  goal: maintenance.cleanupGoal),
+                                  goal: maintenance.remainingGoal),
               plan.count == selectedTaskCount else {
             error = "Some selected tasks are no longer available. Clear the selection and scan again."
             return

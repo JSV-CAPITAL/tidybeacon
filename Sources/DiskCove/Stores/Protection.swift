@@ -15,11 +15,16 @@ final class Protection {
     }
     private(set) var refreshing = false
     private(set) var updateIssue: String?
-    var updateFailed: Bool { updateIssue != nil || (automatic && refresh.retryAfter != nil) }
+    var updateFailed: Bool { updateIssue != nil || refresh.retryAfter != nil }
     private(set) var installed = false
-    private(set) var ready = false
-    private(set) var definitionDate: Date?
+    private(set) var signatures = MalwareScanner.Signatures.missing
+    var ready: Bool { installed && signatures.ready }
     private(set) var canUpdate = false
+    private(set) var testedAt: Date?
+    private(set) var testFailed = false
+    var unfinished: ProtectionHistory.Action? {
+        didSet { defaults.set(unfinished?.rawValue, forKey: "unfinishedMalwareScan") }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -30,14 +35,38 @@ final class Protection {
             try? JSONDecoder().decode(SignatureRefresh.self, from: $0)
         } ?? SignatureRefresh()
         automatic = defaults.bool(forKey: "automaticDefinitions")
+        if let saved = defaults.string(forKey: "unfinishedMalwareScan").flatMap(ProtectionHistory.Action.init(rawValue:)),
+           [.quick, .full, .custom, .selfTest].contains(saved) { unfinished = saved }
     }
 
-    func inspect(_ engine: MalwareScanner) {
+    func inspect(_ engine: MalwareScanner, redetected: Bool = false) {
         guard !refreshing else { return }
+        let current = engine.signatures
         installed = engine.installed
+        if redetected || signatures != current || !installed { testedAt = nil }
         canUpdate = engine.canUpdate
-        definitionDate = engine.definitionDate
-        ready = engine.ready
+        signatures = current
+    }
+
+    func test(workspace: Workspace) {
+        guard !workspace.locked, ready, !refreshing, !MalwareScanner.running else { return }
+        workspace.protectionNotice = nil
+        testedAt = nil
+        testFailed = false
+        if unfinished == nil { unfinished = .selfTest }
+        workspace.runScan(.malware, failed: {
+            self.testFailed = true
+            self.history.record(.selfTest, failed: true)
+            self.inspect(workspace.malware)
+        }) { [engine = workspace.malware] _, progress in
+            progress("Testing ClamAV with a temporary text file", 0)
+            try engine.selfTest()
+        } receive: { _ in
+            self.inspect(workspace.malware)
+            if self.unfinished == .selfTest { self.unfinished = nil }
+            self.testedAt = .now
+            self.history.record(.selfTest)
+        }
     }
 
     func updateIfDue(workspace: Workspace, metrics: Metrics) {
@@ -73,7 +102,7 @@ final class Protection {
         updateIssue = issue
         refresh.finished(success: issue == nil)
         history.record(.refresh, failed: issue != nil)
-        if issue == nil { workspace.maintenance.resetMalwareCheck() }
+        if issue == nil { workspace.maintenance.retryProtection(workspace: workspace) }
     }
 }
 
@@ -81,7 +110,7 @@ extension Workspace {
     var protectionWarning: Bool {
         let status = maintenance.protection
         let monitoring = maintenance.watchApps || maintenance.watchDownloads || !maintenance.watchedFolders.isEmpty || maintenance.malwareSchedule != .off
-        return !detections.isEmpty || status.updateFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
+        return !detections.isEmpty || status.updateFailed || status.testFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
             (status.automatic && !status.canUpdate) ||
             ((monitoring || status.automatic) && !status.ready && !status.refreshing)
     }
@@ -91,9 +120,17 @@ extension Workspace {
         if !detections.isEmpty { return "\(detections.count) flagged by ClamAV" }
         if status.refreshing { return "Updating signatures…" }
         if !status.installed { return "ClamAV not detected" }
-        if !status.ready { return status.definitionDate == nil ? "Signatures required" : "Signatures out of date" }
+        switch status.signatures {
+        case .missing: return "Signatures required"
+        case .invalid: return "Signatures damaged or invalid"
+        case .inaccessible: return "Check signature folder access"
+        case .stale: return "Signatures out of date"
+        case .current: break
+        }
         if status.automatic && !status.canUpdate { return "Signature updater unavailable" }
         if status.updateFailed { return "Signature update failed" }
+        if status.testFailed { return "Scanner self-test failed" }
+        if busy == .malware { return status.unfinished == .selfTest ? "Testing ClamAV…" : "Scanning for malware…" }
         if maintenance.checkingMalware { return "Checking for malware…" }
         if maintenance.malwareProblem != nil { return "Background scan needs attention" }
         if maintenance.watchWarning != nil { return "Limited event coverage" }
@@ -113,7 +150,7 @@ extension Workspace {
         maintenance.resetMalwareCheck()
         malware = MalwareScanner()
         maintenance.reconnectWatches(workspace: self)
-        maintenance.protection.inspect(malware)
+        maintenance.protection.inspect(malware, redetected: true)
         protectionNotice = malware.installed ? "ClamAV detected." : nil
         if !malware.installed { error = "Couldn’t find ClamAV in the standard locations." }
     }

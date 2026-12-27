@@ -44,6 +44,13 @@ struct TidyBeaconApp: App {
         .defaultSize(width: 1120, height: 768)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for TidyBeacon Updates…") {
+                    openWindow(id: "main", value: "dashboard")
+                    NSApp.activate()
+                    workspace.beaconUpdates.open()
+                }.disabled(workspace.locked)
+            }
             CommandMenu("Storage") {
                 Button("Smart Scan") { workspace.startSmartScan() }
                     .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(workspace.locked)
@@ -149,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace else { return .terminateNow }
-        if workspace.moving || workspace.maintenance.protection.refreshing {
+        if workspace.moving || workspace.beaconUpdates.installing || workspace.maintenance.protection.refreshing {
             workspace.error = "An operation is still running. Quit again once it finishes."
             return .terminateCancel
         }

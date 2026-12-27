@@ -40,13 +40,10 @@ struct CleanupCompletion: View {
                 metric("Free after", session.after.map { bytes($0.free) })
                 metric("Net change", session.change.map { ($0 > 0 ? "+" : $0 < 0 ? "−" : "") + bytes(abs($0)) })
                 Spacer(minLength: 0)
-                Button("Check Space Again") { workspace.cleanupSession?.measure(Disk()?.reading) }
-            }
-            if let goal = session.goal, let change = session.change {
-                ProgressView(value: Double(min(goal, max(0, change))), total: Double(goal))
-                    .accessibilityLabel("Cleanup goal")
-                Text(change >= goal ? "Reached your \(bytes(goal)) goal." :
-                        "\(bytes(goal - max(0, change))) remaining toward your \(bytes(goal)) goal.")
+                Button("Check Space Again") {
+                    workspace.maintenance.refreshGoal()
+                    workspace.cleanupSession?.measure(workspace.maintenance.goalDisk?.reading)
+                }
             }
             Text("Free space includes other disk activity. Moving files to Trash usually leaves their space in use.")
                 .font(.callout).foregroundStyle(.secondary)
