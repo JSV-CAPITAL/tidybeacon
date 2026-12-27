@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import CoveCore
 
@@ -28,12 +29,34 @@ final class Maintenance {
     }
     private var retryAfter: Date?
     let protection: Protection
+    private typealias Check = ProtectionHistory.Action
+    @ObservationIgnored private var watches: [Check: MalwareWatch] = [:]
+    @ObservationIgnored private var watchIDs: [Check: UUID] = [:]
+    @ObservationIgnored private var watchEngine: MalwareScanner?
+    @ObservationIgnored private var wake: AnyCancellable?
+    @ObservationIgnored private var settle: Task<Void, Never>?
+    @ObservationIgnored private var burstStart: Date?
+    @ObservationIgnored private var performWatch: (() -> Void)?
+    private var changes: [Check: MalwareChanges] = [:]
+    private var watchUnavailable: Set<Check> = []
+    private var eventGap: Set<Check> = []
+    var watchQueued: Bool { changes.values.contains(where: \.pending) }
+    var watchWarning: String? {
+        if !watchUnavailable.isEmpty {
+            return "File events unavailable. Periodic checks while idle can miss changes."
+        }
+        if !eventGap.isEmpty {
+            return "Some file events were unavailable this session. Periodic checks can miss changes."
+        }
+        return nil
+    }
     private var appsAnchor: Date { didSet { defaults.set(appsAnchor, forKey: "appsAnchor") } }
     var watchApps: Bool {
         didSet {
             resetMalwareCheck()
             appsAnchor = .now
             defaults.set(watchApps, forKey: "malwareApps")
+            configureWatch(.applications, enabled: watchApps)
         }
     }
     var malware: Bool { didSet { defaults.set(malware, forKey: "careMalware") } }
@@ -58,6 +81,7 @@ final class Maintenance {
             resetMalwareCheck()
             downloadsAnchor = .now
             defaults.set(watchDownloads, forKey: "malwareDownloads")
+            configureWatch(.downloads, enabled: watchDownloads)
         }
     }
     var nextMalware: Date? { malwareSchedule.next(after: malwareAnchor).map { max($0, retries[.quick]?.until ?? .distantPast) } }
@@ -175,6 +199,18 @@ final class Maintenance {
 
     func start(workspace: Workspace, metrics: Metrics) {
         guard timer == nil else { return }
+        watchEngine = workspace.malware
+        performWatch = { [weak self, weak workspace, weak metrics] in
+            guard let self, let workspace, let metrics else { return }
+            pollMalware(workspace: workspace, metrics: metrics, eventsOnly: true)
+        }
+        if watchDownloads { configureWatch(.downloads, enabled: true) }
+        if watchApps { configureWatch(.applications, enabled: true) }
+        wake = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.catchUp() }
+            }
+        catchUp()
         timer = Task { [weak self, weak workspace, weak metrics] in
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
@@ -185,17 +221,7 @@ final class Maintenance {
                     } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
                         checkVersions(workspace: workspace, metrics: metrics)
                     } else if scan == nil, !protection.refreshing {
-                        let now = Date()
-                        var scopes = [MalwareScope]()
-                        if let nextMalware, nextMalware <= now {
-                            scopes.append(.quick)
-                        } else if watchDownloads, now >= (retries[.downloads]?.until ?? .distantPast) {
-                            scopes.append(.downloads(since: downloadsAnchor))
-                        }
-                        if watchApps, now >= (retries[.applications]?.until ?? .distantPast) {
-                            scopes.append(.applications(since: appsAnchor))
-                        }
-                        if !scopes.isEmpty { checkMalware(scopes, workspace: workspace, metrics: metrics) }
+                        pollMalware(workspace: workspace, metrics: metrics, eventsOnly: false)
                     }
                     remindAboutUpdates(using: metrics.health)
                     reminderDue = reminders.due(since: reminderAnchor, now: .now)
@@ -287,6 +313,84 @@ final class Maintenance {
         }
     }
 
+    private func cursorKey(_ action: Check) -> String {
+        action == .applications ? "applicationEventCursor" : "downloadEventCursor"
+    }
+
+    private func configureWatch(_ action: Check, enabled: Bool) {
+        watchIDs[action] = nil
+        watches[action] = nil
+        changes[action] = nil
+        watchUnavailable.remove(action)
+        eventGap.remove(action)
+        let key = cursorKey(action)
+        guard enabled else { defaults.removeObject(forKey: key); return }
+        guard let watchEngine else { return }
+        let current = MalwareWatch.currentID
+        let saved = (defaults.object(forKey: key) as? NSNumber)?.uint64Value
+        let cursor = saved.flatMap { $0 > 0 && $0 <= current ? $0 : nil } ?? current
+        if saved != nil && saved != cursor { eventGap.insert(action) }
+        defaults.set(NSNumber(value: cursor), forKey: key)
+        let id = UUID()
+        watchIDs[action] = id
+        watches[action] = MalwareWatch(scanner: watchEngine, apps: action == .applications, since: cursor) { [weak self] events in
+            Task { @MainActor in
+                guard let self, self.watchIDs[action] == id else { return }
+                self.changes[action, default: .init()].merge(events)
+                if self.changes[action]?.missedEvents == true { self.eventGap.insert(action) }
+                self.scheduleWatch()
+            }
+        }
+        if watches[action] == nil { watchUnavailable.insert(action) }
+    }
+
+    private func catchUp() {
+        guard watchDownloads || watchApps else { return }
+        // Keep event hints already delivered, including changes within an existing bundle.
+        if watchDownloads, changes[.downloads] == nil { changes[.downloads] = .init() }
+        if watchApps, changes[.applications] == nil { changes[.applications] = .init() }
+        scheduleWatch()
+    }
+
+    private func scheduleWatch() {
+        // Continuous writes in one scope must not starve the other.
+        let start = burstStart ?? Date()
+        burstStart = start
+        let delay = max(0, min(3, 15 + start.timeIntervalSinceNow))
+        settle?.cancel()
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            burstStart = nil
+            settle = nil
+            performWatch?()
+        }
+    }
+
+    private func pollMalware(workspace: Workspace, metrics: Metrics, eventsOnly: Bool) {
+        guard !workspace.locked, scan == nil, !protection.refreshing, !MalwareScanner.running else { return }
+        let now = Date()
+        var scopes = [MalwareScope]()
+        if !eventsOnly, let nextMalware, nextMalware <= now {
+            scopes.append(.quick)
+        } else if watchDownloads, settle == nil, (!eventsOnly || changes[.downloads] != nil),
+                  now >= (retries[.downloads]?.until ?? .distantPast) {
+            scopes.append(.downloads(since: downloadsAnchor))
+        }
+        if watchApps, settle == nil, (!eventsOnly || changes[.applications] != nil),
+           now >= (retries[.applications]?.until ?? .distantPast) {
+            scopes.append(.applications(since: appsAnchor))
+        }
+        if !scopes.isEmpty { checkMalware(scopes, workspace: workspace, metrics: metrics) }
+    }
+
+    private func acknowledge(_ action: Check, through id: UInt64) {
+        guard var pending = changes[action] else { return }
+        if id > 0 { defaults.set(NSNumber(value: id), forKey: cursorKey(action)) }
+        pending.acknowledge(through: id)
+        changes[action] = pending.pending ? pending : nil
+    }
+
     func resetMalwareCheck() {
         if checkingMalware { interrupt() }
         retries.removeAll()
@@ -299,19 +403,22 @@ final class Maintenance {
             for scope in scopes {
                 guard !Task.isCancelled else { return }
                 let started = Date()
+                let action = ProtectionHistory.Action(scope)
+                let source: Check = action == .quick ? .downloads : action
+                let batch = changes[source] ?? .init()
                 let job = Task.detached(priority: .utility) { [engine = workspace.malware] in
-                    try engine.scan(scope, ignoring: ignored)
+                    try engine.scan(scope, ignoring: ignored, changes: batch)
                 }
                 let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
                 guard !Task.isCancelled else { return }
                 guard ignored == workspace.ignored else { break }
-                let action = ProtectionHistory.Action(scope)
                 switch result {
                 case .success(let report):
                     if report.needsRetry {
                         retries[action] = (.now + 3600, "Incomplete scan.")
                     } else {
                         retries[action] = nil
+                        acknowledge(source, through: batch.latestID)
                         switch scope {
                         case .quick:
                             malwareAnchor = started
@@ -325,8 +432,12 @@ final class Maintenance {
                     if action != .quick, report.checked == 0, !report.partial { continue }
                     workspace.acceptMalware(report)
                     if !report.findings.isEmpty {
-                        metrics.health.notify("malware", title: "ClamAV flagged files",
-                            body: "Review Malware Scan in TidyBeacon. No files were moved.", since: started)
+                        let canQuarantine = report.findings.contains {
+                            $0.file != nil && $0.id.deletingLastPathComponent().path == home.appending(path: "Downloads").path
+                        }
+                        metrics.health.notify("malware", title: "ClamAV flagged \(report.findings.count) · \(scope.title)",
+                            body: canQuarantine ? "Don’t open flagged files. Review quarantine options in Malware Scan."
+                                                 : "Don’t open flagged items. Review findings in Malware Scan.", since: started)
                     }
                 case .failure(let error):
                     protection.history.record(action, failed: true)

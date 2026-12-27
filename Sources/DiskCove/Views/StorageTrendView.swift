@@ -203,6 +203,27 @@ struct StorageTrendView: View {
                 Text("These are measured increases around the alert. Other disk changes can offset growth. Only a fresh review can estimate what’s removable.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            if growth.drop > 0, let report = metrics.health.processes {
+                Divider()
+                Text("Recent disk writers").font(.headline)
+                let writers = report.recentWriters(since: growth.since, until: end)
+                if writers.isEmpty {
+                    Text("No positive write samples from live processes in this window.")
+                }
+                ForEach(writers.prefix(4), id: \.load.id) { writer in
+                    HStack {
+                        Text(writer.load.name).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(bytes(writer.bytes)).monospacedDigit()
+                        Button("Inspect") {
+                            metrics.health.requestedWriter = writer.load
+                            workspace.monitorTab = .apps
+                        }.accessibilityLabel("Inspect writes by \(writer.load.name)")
+                    }
+                }
+                Text("Up to 10 minutes of available readings before the latest space check. Writes can overwrite files or go to other disks. These amounts don’t explain the drop on their own.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
     }
 

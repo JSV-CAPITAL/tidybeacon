@@ -81,7 +81,7 @@ extension Workspace {
     var protectionWarning: Bool {
         let status = maintenance.protection
         let monitoring = maintenance.watchApps || maintenance.watchDownloads || maintenance.malwareSchedule != .off
-        return !detections.isEmpty || status.updateFailed || maintenance.malwareProblem != nil ||
+        return !detections.isEmpty || status.updateFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
             (status.automatic && !status.canUpdate) ||
             ((monitoring || status.automatic) && !status.ready && !status.refreshing)
     }
@@ -91,15 +91,17 @@ extension Workspace {
         if !detections.isEmpty { return "\(detections.count) flagged by ClamAV" }
         if status.refreshing { return "Updating signatures…" }
         if !status.installed { return "ClamAV not detected" }
-        if !status.ready { return "Signatures required" }
+        if !status.ready { return status.definitionDate == nil ? "Signatures required" : "Signatures out of date" }
         if status.automatic && !status.canUpdate { return "Signature updater unavailable" }
         if status.updateFailed { return "Signature update failed" }
         if maintenance.checkingMalware { return "Checking for malware…" }
         if maintenance.malwareProblem != nil { return "Background scan needs attention" }
-        if !maintenance.watchApps && !maintenance.watchDownloads && maintenance.malwareSchedule == .off {
-            return "On-demand scans only"
-        }
-        return "Background checks enabled"
+        if maintenance.watchWarning != nil { return "Limited event coverage" }
+        if maintenance.watchQueued { return "Changes queued for scan" }
+        if maintenance.watchApps && maintenance.watchDownloads { return "Watching apps and downloads" }
+        if maintenance.watchApps { return "Watching apps" }
+        if maintenance.watchDownloads { return "Watching downloads" }
+        return maintenance.malwareSchedule == .off ? "On-demand scans only" : "Quick Scans scheduled"
     }
 
     func detectEngine() {

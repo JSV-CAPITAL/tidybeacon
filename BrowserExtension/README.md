@@ -8,6 +8,17 @@ Optional MIT-licensed extension for desktop Chrome 96 or newer. Use a current br
 2. In the intended Chrome profile, visit `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`. See [Chrome’s installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked).
 3. Open **TidyBeacon Privacy** from the Extensions menu. To uninstall, choose **Remove** on its card at `chrome://extensions`.
 
+## Browser Care
+
+Choose **Browser Care → Allow tab access** to enable [Chrome’s optional tabs permission](https://developer.chrome.com/docs/extensions/reference/api/tabs). Denying it leaves Privacy available. To revoke it later, choose **Remove tab access**.
+
+- Search titles and addresses in this profile. Choose **Show** to switch to a result.
+- **Duplicates** groups identical HTTP or HTTPS addresses across windows, including the query and fragment. Identical addresses can still have different drafts.
+- **Inactive 24h+** shows background tabs last accessed at least 24 hours ago, oldest first. This requires Chrome 121 or newer and a known access time.
+- Select individual tabs, save your work and acknowledge the warning before choosing **Pause**. Pausing leaves a tab on the tab strip and reloads it when you return. Unsaved changes can be lost. The extension cannot inspect forms. It never closes tabs or pauses them automatically.
+
+Active, pinned, audible, highlighted, already paused, loading, browser, local and Chrome-protected tabs are ineligible. The list is a snapshot. Changing the filter or search or choosing **Refresh** clears selections. Each selected tab is checked again just before pausing. Chrome can still change a tab between the check and the request. Keep the popup open for the result. Check Chrome before retrying anything unconfirmed.
+
 ## Review before clearing
 
 Choose a time range and categories. The range starts at the cutoff calculated when you choose **Review selection** and includes newer records up to cleanup. All time includes the entire eligible history for each selected category.
@@ -19,6 +30,6 @@ Verify the scope, acknowledge permanent deletion and choose **Clear selected dat
 
 ## Privacy and verification
 
-The only permission is [browsingData](https://developer.chrome.com/docs/extensions/reference/api/browsingData). Chrome handles the request and reports completion without an item count. The extension never reads individual records or sends data to the Mac app. No background task, network access, analytics or saved preferences. Exclusions apply to one request. TidyBeacon’s file ignore rules are separate.
+The only required permission is [browsingData](https://developer.chrome.com/docs/extensions/reference/api/browsingData). Chrome handles the request and reports completion without an item count. The extension never reads individual history records. Browser Care reads open tab metadata only when you use that pane with permission. It keeps results in popup memory, discarding them when you leave the pane. There is no background task, network access, analytics or data sharing with the Mac app. Chrome remembers your permission choice. Exclusions apply to one request. TidyBeacon’s file ignore rules are separate.
 
-From the source repository, run `node --test BrowserExtension/cleanup.test.mjs` with Node 18 or newer. The tests use a simulated browser API and never clear a profile.
+From the source repository, run `node --test BrowserExtension/*.test.mjs` with Node 18 or newer. The tests use a simulated browser API and never clear a profile or pause real tabs.

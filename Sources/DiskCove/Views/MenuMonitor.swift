@@ -85,10 +85,13 @@ struct MenuMonitor: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(workspace.locked).help("Open Malware Scan")
             if let advice = metrics.health.processAdvice {
-                Button { open(.apps) } label: {
+                Button {
+                    metrics.health.requestedIncident = metrics.health.incidents.active.first?.id
+                    open(.apps)
+                } label: {
                     Label(advice, systemImage: "cpu").font(.callout).foregroundStyle(.orange)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                }.buttonStyle(.plain).disabled(workspace.locked).help("Review sustained CPU usage")
+                }.buttonStyle(.plain).disabled(workspace.locked).help("Review this app’s performance")
             }
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()
@@ -191,7 +194,7 @@ private struct TopApps: View {
             .contentShape(Rectangle())
             .onHover { paused = $0 && !apps.isEmpty ? health.processes?.apps : nil }
             HStack {
-                let hint = metric == .cpu ? "100% = one core" : "Includes matched helpers"
+                let hint = metric == .cpu ? "100% = one core" : metric == .writes ? "Observed across all disks" : "Includes matched helpers"
                 Text(paused != nil ? "Paused while hovering" : hint)
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()

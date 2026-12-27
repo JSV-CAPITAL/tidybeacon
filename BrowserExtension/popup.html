@@ -9,28 +9,61 @@
 <body>
   <main>
     <header>TidyBeacon Privacy · Current profile</header>
-    <form id="choices" autocomplete="off">
-      <h1>Clear browsing data</h1>
-      <label>Time range <select id="range"></select></label>
-      <fieldset id="categories"><legend>Data to clear</legend></fieldset>
-      <label for="sites">Sites to keep (optional)</label>
-      <textarea id="sites" rows="2" spellcheck="false" autocapitalize="off" aria-describedby="tip"
-        placeholder="https://www.example.com"></textarea>
-      <p id="tip">One web address per line. Only cookies and cache support exclusions. Both history options cover all sites.</p>
-      <button id="review" type="submit" disabled>Review selection</button>
-    </form>
-    <section id="confirmation" hidden>
-      <h1 tabindex="-1" id="heading">Review cleanup</h1>
-      <p id="summary"></p>
-      <label><input id="ack" type="checkbox">I understand this can’t be undone.</label>
-      <div>
-        <button id="back">Go back</button>
-        <button id="clear" disabled>Clear selected data</button>
+    <nav aria-label="Tools">
+      <button id="privacy" aria-controls="cleanup" aria-pressed="true">Privacy</button>
+      <button id="browser" aria-controls="care" aria-pressed="false">Browser Care</button>
+    </nav>
+    <section id="cleanup">
+      <form id="choices" autocomplete="off">
+        <h1>Clear browsing data</h1>
+        <label>Time range <select id="range"></select></label>
+        <fieldset id="categories"><legend>Data to clear</legend></fieldset>
+        <label for="sites">Sites to keep (optional)</label>
+        <textarea id="sites" rows="2" spellcheck="false" autocapitalize="off" aria-describedby="tip"
+          placeholder="https://www.example.com"></textarea>
+        <p id="tip">One web address per line. Only cookies and cache support exclusions. Both history options cover all sites.</p>
+        <button id="review" type="submit" disabled>Review selection</button>
+      </form>
+      <section id="confirmation" hidden>
+        <h1 tabindex="-1" id="heading">Review cleanup</h1>
+        <p id="summary"></p>
+        <label><input id="ack" type="checkbox">I understand this can’t be undone.</label>
+        <div>
+          <button id="back">Go back</button>
+          <button id="clear" disabled>Clear selected data</button>
+        </div>
+      </section>
+      <p role="alert" id="error"></p>
+      <p role="status" id="status"></p>
+      <footer>TidyBeacon leaves passwords, autofill, bookmarks and downloaded files in place.</footer>
+    </section>
+    <section id="care" hidden>
+      <h1>Open tabs</h1>
+      <p role="status" id="tabStatus"></p>
+      <section id="permission" hidden>
+        <p>Search all windows in this profile and pause selected tabs. Chrome asks for access to tab titles and addresses. They stay in this popup.</p>
+        <button id="allow">Allow tab access</button>
+      </section>
+      <fieldset id="tabTools" hidden>
+        <legend hidden>Review open tabs</legend>
+        <div class="filters">
+          <input type="search" id="search" placeholder="Search tabs" aria-label="Search titles and URLs" autocomplete="off" spellcheck="false">
+          <select id="filter" aria-label="Filter tabs">
+            <option value="all">All tabs</option>
+            <option value="duplicates">Duplicates</option>
+            <option value="inactive">Inactive 24h+</option>
+          </select>
+        </div>
+        <p id="tabCount" role="status"></p>
+        <ol id="tabList" aria-label="Matching tabs"></ol>
+        <label id="warning"><input type="checkbox" id="saved" disabled>I’ve saved my work. Paused tabs reload when opened and can lose unsaved changes.</label>
+        <button id="pause" aria-describedby="warning" disabled>Pause selected tabs</button>
+      </fieldset>
+      <div id="controls" hidden>
+        <button id="refresh">Refresh</button>
+        <button id="revoke">Remove tab access</button>
       </div>
     </section>
-    <p role="alert" id="error"></p>
-    <p role="status" id="status"></p>
-    <footer>TidyBeacon leaves passwords, autofill, bookmarks and downloaded files in place.</footer>
   </main>
 </body>
 </html>

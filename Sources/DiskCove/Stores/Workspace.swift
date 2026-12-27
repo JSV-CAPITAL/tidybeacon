@@ -16,6 +16,7 @@ final class Workspace {
         }
     }
     var showingRecovery = false
+    var showingBrowserCare = false
     var showingDocker = false
     var showingEnvironments = false
     var showingAssistants = false

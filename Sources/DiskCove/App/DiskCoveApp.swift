@@ -34,9 +34,11 @@ struct TidyBeaconApp: App {
                 .frame(minWidth: 930, minHeight: 650)
                 .onAppear { [openWindow] in
                     delegate.workspace = workspace
+                    delegate.health = metrics.health
                     delegate.showDashboard = { openWindow(id: "main", value: "dashboard") }
                     delegate.openPendingMonitor()
                 }
+                .onChange(of: workspace.locked) { if !workspace.locked { delegate.openPendingMonitor() } }
         } defaultValue: { "dashboard" }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 768)
@@ -96,8 +98,8 @@ struct TidyBeaconApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var workspace: Workspace?
     var showDashboard: (() -> Void)?
-    private var requestedMonitor: MonitorTab?
-    private var requestedUpdates = false
+    weak var health: HealthMonitor?
+    private var destination: HealthDestination?
 
     func applicationDidBecomeActive(_ notification: Notification) {
         Task { await workspace?.verifyHandoffs() }
@@ -112,12 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                             didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let request = response.notification.request
-        let storage = request.identifier == "diskcove.growth" || request.identifier == "diskcove.storage"
-        let updates = request.identifier == "diskcove.versions" || request.identifier == "diskcove.updateReminder"
-        guard storage || updates || request.identifier == "diskcove.health" else { return }
+        guard let route = HealthDestination(notification: request.identifier,
+                                            incident: request.content.userInfo["incident"] as? String) else { return }
         await MainActor.run {
-            self.requestedUpdates = updates
-            self.requestedMonitor = storage ? .storage : .health
+            self.destination = route
             self.showDashboard?()
             self.openPendingMonitor()
             NSApp.unhide(nil)
@@ -126,13 +126,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func openPendingMonitor() {
-        guard let workspace, let requestedMonitor else { return }
-        self.requestedMonitor = nil
-        guard !workspace.locked else { return }
-        if requestedUpdates {
-            workspace.page = .updates
-        } else {
-            workspace.monitorTab = requestedMonitor
+        guard let workspace, let destination, !workspace.locked else { return }
+        self.destination = nil
+        switch destination {
+        case .updates: workspace.page = .updates
+        case .malware: workspace.page = .malware
+        case .app(let id):
+            health?.requestedIncident = id
+            workspace.monitorTab = .apps
+            workspace.page = .monitor
+        case .storage, .health:
+            workspace.monitorTab = destination == .storage ? .storage : .health
             workspace.page = .monitor
         }
     }

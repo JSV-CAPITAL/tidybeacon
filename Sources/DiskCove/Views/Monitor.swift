@@ -150,7 +150,10 @@ struct Monitor: View {
                             Label("Memory pressure · \(metrics.health.pressureText)", systemImage: "memorychip")
                         }
                         Spacer()
-                        Button("Review Running Apps") { tab = .apps }
+                        Button("Review Running Apps") {
+                            metrics.health.requestedIncident = metrics.health.incidents.active.first?.id
+                            tab = .apps
+                        }
                     }
                     VStack(spacing: 14) {
                         stat("Physical memory in use", "memorychip", s.memoryUsed.map(memoryBytes) ?? "Unavailable")

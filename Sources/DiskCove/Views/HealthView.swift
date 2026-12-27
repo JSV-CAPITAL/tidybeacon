@@ -48,7 +48,10 @@ struct HealthView: View {
                             HStack {
                                 Label(advice, systemImage: "cpu").foregroundStyle(.orange)
                                 Spacer()
-                                Button("Running Apps", action: reviewApps)
+                                Button("Running Apps") {
+                                    health.requestedIncident = health.incidents.active.first?.id
+                                    reviewApps()
+                                }
                             }
                             Divider()
                         }

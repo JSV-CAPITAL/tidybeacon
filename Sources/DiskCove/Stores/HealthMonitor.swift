@@ -1,5 +1,6 @@
 import CoveCore
 import SwiftUI
+import ApplicationServices
 import UserNotifications
 
 @MainActor @Observable
@@ -15,11 +16,28 @@ final class HealthMonitor {
     private(set) var active: [HealthSignal: Date] = [:]
     private(set) var checked: Date?
     private(set) var processes: ProcessReport?
-    private(set) var processAdvice: String?
+    private(set) var incidents = PerformanceIncidents()
+    var requestedIncident: UUID?
+    var requestedWriter: ProcessLoad?
+    private(set) var appAlerts: AppAlertPreferences
+    private(set) var responsePermission = false
+    var automaticResponses: Bool {
+        didSet {
+            defaults.set(automaticResponses, forKey: "automaticResponses")
+            responsePermission = automaticResponses && AXIsProcessTrusted()
+            responseHistory.removeAll()
+        }
+    }
+    @ObservationIgnored private var responseHistory = [String: (checked: Date, timeout: Bool)]()
+    @ObservationIgnored private var probing = false
+    @ObservationIgnored private var lastProbe = Date.distantPast
+    var processAdvice: String? {
+        guard let issue = incidents.active.first else { return nil }
+        return "\(issue.name) · \(issue.reason.rawValue)"
+    }
     private(set) var quitResult: String?
-    @ObservationIgnored private var quit: (app: NSRunningApplication, name: String, before: MacSample, watch: QuitObservation)?
+    @ObservationIgnored private var quit: (app: NSRunningApplication, name: String, before: MacSample, watch: QuitObservation, incident: UUID?)?
     @ObservationIgnored private var latest: MacSample?
-    @ObservationIgnored private var processSince: Date?
     @ObservationIgnored private var sampling = false
     private(set) var asking = false
     private(set) var problem: String?
@@ -40,10 +58,10 @@ final class HealthMonitor {
         }
     }
     private var growthSince: Date?
-    var alertCount: Int { active.count + (growth == nil ? 0 : 1) + (processAdvice == nil ? 0 : 1) }
+    var alertCount: Int { active.count + (growth == nil ? 0 : 1) + incidents.active.count }
     var summary: String {
         if growth != nil && alertCount == 1 { return "Rapid storage growth" }
-        if processAdvice != nil && alertCount == 1 { return "Sustained app load" }
+        if processAdvice != nil && alertCount == 1 { return "App needs review" }
         if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
         if alertCount > 1 { return "\(alertCount) active alerts" }
         return checked == nil ? "Checking…" : "No active alerts"
@@ -57,11 +75,15 @@ final class HealthMonitor {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        automaticResponses = defaults.bool(forKey: "automaticResponses")
+        appAlerts = defaults.data(forKey: "appAlertPreferences")
+            .flatMap { try? JSONDecoder().decode(AppAlertPreferences.self, from: $0) } ?? .init()
         let limit = defaults.integer(forKey: "healthStorageGB")
         limitGB = Self.limits.contains(limit) ? limit : 20
         notifications = defaults.bool(forKey: "healthNotifications")
         pausedUntil = defaults.object(forKey: "healthPausedUntil") as? Date ?? .distantPast
-        lastSent = defaults.dictionary(forKey: "lastHealthNotifications") as? [String: Date] ?? [:]
+        let saved = defaults.dictionary(forKey: "lastHealthNotifications") as? [String: Date] ?? [:]
+        lastSent = saved.filter { !$0.key.hasPrefix("appLoad.") || Date.now.timeIntervalSince($0.value) < 3600 }
         pressureSource.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -90,13 +112,14 @@ final class HealthMonitor {
         Task { await post(pending) }
     }
 
-    func trackQuit(_ app: NSRunningApplication, name: String) {
+    func trackQuit(_ app: NSRunningApplication, name: String, instance: String) {
         guard let latest, let watch = QuitObservation(requested: .now, baseline: latest.date) else {
             quit = nil
             quitResult = "Asked \(name) to quit. No recent reading for comparison."
             return
         }
-        quit = (app, name, latest, watch)
+        let incident = incidents.active.first { $0.instance == instance }
+        quit = (app, name, latest, watch, incident?.id)
         quitResult = "Waiting for \(name) to quit…"
     }
 
@@ -120,7 +143,17 @@ final class HealthMonitor {
         case .unavailable:
             quitResult = "Couldn’t compare \(attempt.name). The app stayed open or readings were interrupted."
         }
+        if let id = attempt.incident, let quitResult {
+            incidents.recordComparison(quitResult, for: id)
+        }
         quit = nil
+    }
+
+    func clearIncidents() { incidents.clearRecent() }
+
+    func setAppSilence(_ key: String, until: Date?) {
+        appAlerts.set(key, until: until)
+        defaults.set(try? JSONEncoder().encode(appAlerts), forKey: "appAlertPreferences")
     }
 
     func refreshProcesses() {
@@ -134,23 +167,48 @@ final class HealthMonitor {
             let report = await job.value
             processes = report
             sampling = false
-            let heavy = report.apps.filter(\.sustained).max { ($0.cpu ?? 0) < ($1.cpu ?? 0) }
-            if let heavy {
-                processAdvice = "\(heavy.name) has used at least 80% of one CPU core for a minute. Check for work you can pause."
-                let since = processSince ?? report.date
-                processSince = since
-                notify("appLoad", title: "Sustained app load",
-                       body: "Review CPU usage in System Monitor → Running Apps.", since: since)
-            } else {
-                processAdvice = nil
-                processSince = nil
+            checkResponses(report)
+            let timeouts = Set(responseHistory.compactMap { key, value in
+                value.timeout && (0...90).contains(report.date.timeIntervalSince(value.checked)) ? key : nil
+            })
+            incidents.observe(report, pressure: active[.memory] != nil, timeouts: timeouts)
+            guard notifications, !paused else { return }
+            for issue in incidents.active {
+                guard let app = incidents.liveApp(for: issue.id, in: report),
+                      let key = app.alertKey, !appAlerts.isSilenced(key, at: report.date) else { continue }
+                notify("appLoad." + key, title: "\(issue.name) · \(issue.reason.rawValue)",
+                       body: "Review this app’s activity and helpers in Running Apps.",
+                       since: issue.before.date, incident: issue.id)
             }
+        }
+    }
+
+    // Probe at most one app per sampling interval. A timeout already means two failed attempts.
+    private func checkResponses(_ report: ProcessReport) {
+        responsePermission = automaticResponses && AXIsProcessTrusted()
+        guard responsePermission else { responseHistory.removeAll(); return }
+        let eligible = report.apps.filter { $0.id != getpid() }
+        let live = Set(eligible.map { $0.main.instance })
+        responseHistory = responseHistory.filter { live.contains($0.key) && $0.value.checked <= report.date }
+        guard !probing, abs(report.date.timeIntervalSince(lastProbe)) >= 3 else { return }
+        func due(_ app: ProcessLoad) -> Date {
+            guard let previous = responseHistory[app.main.instance] else { return .distantPast }
+            return previous.checked.addingTimeInterval(previous.timeout ? 8 : 30)
+        }
+        guard let app = eligible.min(by: { due($0) < due($1) }), due(app) <= report.date else { return }
+        probing = true
+        lastProbe = report.date
+        Task {
+            defer { probing = false }
+            let result = await Task.detached(priority: .utility) { app.main.response() }.value
+            guard automaticResponses, app.current != nil, Date.now.timeIntervalSince(report.date) < 10 else { return }
+            responseHistory[app.main.instance] = (.now, result == .timeout)
         }
     }
 
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
 
-    func notify(_ key: String, title: String, body: String, since: Date) {
+    func notify(_ key: String, title: String, body: String, since: Date, incident: UUID? = nil) {
         guard notifications, !paused else { return }
         if let last = lastSent[key], last >= since || Date.now.timeIntervalSince(last) < 3600 { return }
         lastSent[key] = .now
@@ -158,6 +216,15 @@ final class HealthMonitor {
             await verifyPermission()
             guard notifications, !paused else { lastSent[key] = nil; return }
             let content = UNMutableNotificationContent()
+            if let incident {
+                guard incidents.active.contains(where: { $0.id == incident }),
+                      let app = incidents.liveApp(for: incident, in: processes), let id = app.alertKey,
+                      key == "appLoad." + id, !appAlerts.isSilenced(id, at: .now) else {
+                    lastSent[key] = nil
+                    return
+                }
+                content.userInfo = ["incident": incident.uuidString]
+            }
             content.title = title
             content.body = body
             do {

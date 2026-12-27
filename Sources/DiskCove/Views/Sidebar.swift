@@ -172,8 +172,12 @@ struct Sidebar: View {
                 workspace.showingDocker = query.localizedStandardContains("docker")
                 workspace.showingEnvironments = ["vm", "colima", "lima", "worktree", "environment"].contains(where: query.localizedStandardContains)
             }
+            if page == .browser {
+                workspace.showingBrowserCare = ["browser care", "tab"].contains(where: query.localizedStandardContains)
+            }
             if page == .monitor {
-                if ["storage", "trend", "growth", "history"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .storage }
+                if ["incident", "response", "unresponsive", "write", "running app"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .apps }
+                else if ["storage", "trend", "growth", "history"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .storage }
                 else if query.localizedStandardContains("network") { workspace.monitorTab = .network }
                 else if query.localizedStandardContains("health") || query.localizedStandardContains("alert") { workspace.monitorTab = .health }
                 else if query.localizedStandardContains("apps") { workspace.monitorTab = .apps }

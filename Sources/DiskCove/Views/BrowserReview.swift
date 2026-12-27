@@ -7,6 +7,7 @@ struct BrowserReview: View {
         case caches = "Profile Caches"
         case privacy = "Browser Data"
         case recent = "Recent Items"
+        case care = "Browser Care"
     }
     @State private var tab = Tab.caches
     @State private var browser = BrowserStorage.Browser.safari
@@ -40,7 +41,43 @@ struct BrowserReview: View {
             case .caches: caches
             case .privacy: BrowserData(workspace: workspace, browser: browser).id(browser)
             case .recent: RecentItems(workspace: workspace)
+            case .care: browserCare
             }
+        }
+        .onChange(of: workspace.showingBrowserCare, initial: true) {
+            if workspace.showingBrowserCare {
+                tab = .care
+                workspace.showingBrowserCare = false
+            }
+        }
+    }
+
+    private var browserCare: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Label("Browser Care for Chrome", systemImage: "square.on.square")
+                    .font(.title2.bold())
+                Text("Find duplicate tabs across windows, search by title or address and pause selected pages. Chrome 121 or later also shows tabs inactive for at least 24 hours.")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Set up the optional extension").font(.headline)
+                    Text("1. Copy the BrowserExtension folder to a permanent location. Keep the copy there while you use the extension.")
+                    if let folder = Bundle.main.url(forResource: "BrowserExtension", withExtension: nil) {
+                        Button("Show Extension in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([folder])
+                        }.buttonStyle(.borderedProminent)
+                    } else {
+                        Text("Use BrowserExtension from the TidyBeacon source archive.").foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    Text("2. In the Chrome profile you want to use, open chrome://extensions, turn on Developer mode and choose Load unpacked. Select your copy of BrowserExtension.")
+                        .textSelection(.enabled)
+                    Text("3. Open TidyBeacon Privacy → Browser Care and allow tab access. You can remove access in the same panel.")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16).panel()
+                Label("Save drafts first. Paused pages reload when you return. Active, pinned and audible tabs are protected.", systemImage: "exclamationmark.triangle")
+                Label("Tab titles and addresses stay in the extension popup. The Mac app never receives them.", systemImage: "lock")
+                    .foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true).padding(1)
         }
     }
 
@@ -152,7 +189,7 @@ private struct BrowserData: View {
                     guidance("Download history", browser.downloadControls, "arrow.down.circle")
                     if browser.name == "Google Chrome" {
                         Divider()
-                        guidance("Optional · TidyBeacon Privacy", "The Chrome extension in the source archive’s BrowserExtension folder supports time ranges and site exclusions for cookies and cache. History cleanup applies to all sites. Install it separately in each profile.", "puzzlepiece.extension")
+                        guidance("Optional · TidyBeacon Privacy", "See Browser Care to install the optional extension and review open tabs in Chrome. Site exclusions apply to cookies and cache. History cleanup applies to all sites.", "puzzlepiece.extension")
                     }
                 }.padding(16).panel()
             }.padding(1)

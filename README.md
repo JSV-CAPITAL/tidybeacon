@@ -9,9 +9,13 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 Requires macOS 14 or later and a Swift 6 toolchain with the macOS SDK. Run these commands from the source directory.
 
 ```sh
-swift test
+mkdir -p .build/fixtures
+DISKCOVE_TEST_DIR="$PWD/.build/fixtures" swift test
+node --test BrowserExtension/*.test.mjs
 ./script/build_and_run.sh
 ```
+
+Use an absolute, local fixture path without symlinks. The launch-item tests reject paths that macOS normalizes to a different location. Node 18 or later is only needed to test the Chrome extension.
 
 The script builds a release app for the current Mac, bundles its resources, signs it ad hoc and opens `dist/TidyBeacon.app`. You can drag the app to Applications. Use `--package` to build without launching, or `--verify` to check that the new executable stays open. The Codex **Run** action uses the same script.
 
@@ -21,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.23.0
+## Getting around in 0.24.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -69,7 +73,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | Similar Images | Compare folder images and screenshots, see suggested keepers and review estimated savings before moving files to Trash. |
 | Apple Photos | Compare locally available Photos previews on request. Review selected images and the effect on synced devices before requesting removal through Photos. |
 | Cloud Cleanup | Inspect storage by account, verify matching contents across cloud and local files and release eligible iCloud downloads. |
-| Browser Privacy | Measure storage by browser, review profile caches, manage site data and inspect recent items. |
+| Browser Privacy | Review profile caches, manage site data, inspect recent items and set up Browser Care for Chrome. |
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
 | AI Storage | Compare local models and review old assistant caches. Shared Ollama data, logs and temporary folders stay protected. |
 | Trash Review | Sort, preview, restore or permanently delete selected eligible files. |
@@ -84,11 +88,11 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | Developer → Docker | Inspect the local Docker Desktop build cache. Review the estimate before confirming a permanent prune. |
 | Developer → Environments | Measure local virtual disks, test runs, worktrees or build folders in one project. This view is read-only. |
 | System Monitor | Compare 1, 5 or 10 minutes of CPU, memory and swap history. Check thermal state, time awake and battery information. |
-| System Monitor → Running Apps | Find sustained CPU or memory use, inspect an app’s history and helpers, check responsiveness or request a normal quit. |
+| System Monitor → Running Apps | Review performance incidents, rank disk writers, inspect helpers, check responsiveness or request a normal quit. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
 | System Monitor → Storage | Investigate what uses space now, compare folder growth and track free space. Click the menu bar storage meter to open this view. |
-| Menu bar | Click the CPU percentage for the top apps by memory or CPU, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
+| Menu bar | Click the CPU percentage for the top apps by memory, CPU or disk writes, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review results by cleanup session, filter failures and use Recovery Center to put back eligible files and folders. |
 
 Closing the window leaves TidyBeacon running. Toggle **Show CPU load in the menu bar** in System Monitor to hide or restore the item. Use **Quit** to stop monitoring. If a cleanup or update is in progress, wait for Activity and quit again.
@@ -181,6 +185,12 @@ TidyBeacon recognizes standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefo
 
 **Browser Data → Measure Storage** checks allocated sizes of known website stores, cookies, history and download lists on request. Coverage varies by browser and profile. Some files combine data such as Firefox history and bookmarks. TidyBeacon reads metadata without querying the databases or collecting visited URLs. Use the browser’s own controls for removal, including [Safari’s website data settings](https://support.apple.com/guide/safari/manage-cookies-sfri11471/mac). Clearing cookies may sign you out. Removing synced history can affect other devices.
 
+### Browser Care for Chrome
+
+Choose **Browser Privacy → Browser Care → Show Extension in Finder**. Copy the BrowserExtension folder to a permanent location outside the app. In the intended profile, open `chrome://extensions`, enable Developer mode and use **Load unpacked** on your copy. The source archive also includes this folder.
+
+Choose **TidyBeacon Privacy → Browser Care → Allow tab access**. You can search titles and URLs across regular windows in this profile, review exact duplicate web addresses or find background tabs inactive for 24 hours or longer on Chrome 121+. Save drafts before pausing selected pages. They stay open and reload on return. Active, pinned, audible, loading and other protected tabs are skipped. Tab metadata stays in the popup. Revoke permission with **Remove tab access**.
+
 The optional [TidyBeacon Privacy extension](BrowserExtension/README.md) runs separately in a regular desktop Chrome profile. Choose a time range, review the requested categories and acknowledge permanent deletion before clearing anything. Site exclusions apply to cache and cookies. Browsing and download history affect all sites in the selected range. Downloaded files stay on disk. Installing TidyBeacon never installs the extension.
 
 **Recent Items → Check Spotlight** reviews available last-use dates for visible top-level Documents files or supported applications within 1, 7 or 30 days. These dates can be missing and differ from Apple menu → Recent Items. Use that menu to clear system shortcuts. TidyBeacon keeps no history of this review.
@@ -200,8 +210,12 @@ Stop downloads, local servers and training, quit LM Studio and rescan. [Imported
 1. Go to **Protection → Malware Scan**. Choose **Get ClamAV** and install the [macOS package](https://www.clamav.net/downloads), or run `brew install clamav`. Choose **Check Again** to detect `clamscan` and `freshclam` in the standard ClamAV and Homebrew locations.
 2. Open **Protection → Malware Scan → Update Signatures**. This contacts ClamAV’s database service and stores definitions in `~/Library/Application Support/DiskCove/Definitions`. Refresh manually or enable automatic updates every 12 hours while TidyBeacon is running. Failed updates retry after 1, 2, 4, 8 and then 12 hours when automation is enabled. Missing, unreadable or stale definitions prevent a scan. Files stay on this Mac.
 3. Choose **Quick Scan** for Downloads and your LaunchAgents, **Full Home Scan** for visible files in your home folder plus LaunchAgents, or **Choose File or Folder** for a selection within your home folder. The separate **Scan Options** toggle adds Quick Scan to manual Smart Scan.
-4. Optionally schedule daily, weekly or 30-day Quick Scans, watch new files directly in Downloads or check new and updated apps directly in `/Applications` and `~/Applications`. TidyBeacon looks for changes about once a minute while running and idle. It checks bundle installation and change times, `Contents/Info.plist` and files directly inside `Contents/MacOS`. Other in-place changes can go unnoticed. A failed or incomplete check retries independently after an hour. Ordinary exclusions are reported as skips.
+4. Optionally schedule daily, weekly or 30-day Quick Scans, watch completed files directly in Downloads or check new and updated apps in `/Applications` and `~/Applications`, including vendor folders. File events trigger a check after a short settling delay. A change inside an existing bundle can trigger a fresh scan of that app. Each item must still pass the scanner’s eligibility checks.
 5. Turn on **Open TidyBeacon at login** to resume checks after signing in. If macOS requests approval, choose **Open Login Items**. Enable notifications in **System Monitor → Health** for alerts. The menu bar shows the current status and opens Malware Scan.
+
+TidyBeacon listens while running and saves the last processed event number for each enabled watch. It checks for missed changes on relaunch and wake. About once a minute while idle, it also checks file dates, bundle dates, `Contents/Info.plist` and immediate files in `Contents/MacOS`. If events are unavailable or dropped, the menu warns about reduced coverage. Date checks alone can miss changes inside app bundles. Checks wait during other work. Failed or incomplete scans retry after an hour. Exclusions and incomplete checks are shown separately.
+
+Open a threat notification to review Malware Scan. Only eligible direct downloads can be quarantined manually. No background check moves or restores files. Scans can finish after a file has already been opened.
 
 **Protection History** keeps the last 60 scan summaries, signature updates and quarantine or restore actions locally without file names or paths. Clearing the history preserves the separate quarantine receipts, files and schedule.
 
@@ -338,12 +352,18 @@ File checks and the macOS Trash call are separate operations. Avoid changing or 
 
 ### Running Apps
 
-Open the menu bar panel to see the three highest readings by **Memory** or **CPU**. Process samples update about every four seconds while TidyBeacon is running. CPU needs two samples. Hover over the rows to pause the ranking, click another app to switch to it or choose **Running Apps** for the full list.
+Open the menu bar panel to see the three highest readings by **Memory**, **CPU** or **Writes**. Process samples update about every four seconds while TidyBeacon is running. CPU needs two samples. Hover over the rows to pause the ranking, click another app to switch to it or choose **Running Apps** for the full list.
 
 TidyBeacon groups helpers when the parent chain and executable location both match an app. Other readable processes for your account appear under **Background**. A CPU reading of 100% means one full core. Shared memory can appear in more than one process. A minute at or above 80% of a core can trigger an app recommendation. Short-lived or inaccessible processes may have incomplete readings.
 Select an app’s name to review its helpers and the last 1, 5 or 10 minutes of CPU and resident memory readings for this launch. Up to 200 samples stay in memory. **Sustained load** shows apps using at least 80% of a CPU core or 1 GiB of resident memory for a minute. Check what an app is doing before deciding to quit it.
 
-**Check response** uses existing Accessibility permission and requests only the app role. Two timeouts suggest an app may be unresponsive. Unsupported checks and missing permission are shown separately. TidyBeacon never force-quits an app.
+**Writes** ranks the latest observed bytes per second. The app detail shows the total observed during the selected window. A drop in free space under **Storage** also lists up to four recent writers with a link to inspect each one. These are partial measurements from live processes over at most ten minutes. Writes include all disks and can overwrite existing files, so the numbers cannot establish how much space an app consumed.
+
+Open **Incidents** for active issues and the last 40 ended incidents this session. Compare the first and latest readings or see when sampling stopped. A confirmed quit can add a separate whole-Mac comparison. CPU alerts require a minute of sustained use. App memory alerts also require a macOS memory pressure warning. A notification opens the matching app instance or the incident record if it has ended. **Clear ended** leaves current issues intact.
+
+With notifications enabled, an app with a bundle ID can notify at most once per hour. Use **App alerts** in its detail to snooze for one hour or mute that app. Resume notifications from **Incidents** even if the app has quit. Bundle IDs and notification preferences are local. The incident history is never saved to disk.
+
+**Automatically check app responsiveness** in Incidents is optional. TidyBeacon rotates through running apps one at a time while enabled and authorized. **Check response** uses existing Accessibility permission and requests only the app role. Two timeouts suggest an app may be unresponsive. Unsupported checks and missing permission are shown separately. TidyBeacon never force-quits an app.
 
 Save your work before requesting a quit. TidyBeacon checks the process identity again after confirmation and sends an ordinary quit request to eligible third-party apps directly in Applications. Apps can decline. After a confirmed quit, TidyBeacon compares CPU and memory across the whole Mac when it has enough recent samples. Other work can affect both readings. macOS handles login and background item changes in System Settings.
 

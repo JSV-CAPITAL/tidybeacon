@@ -45,3 +45,35 @@ p:empty { display: none; }
 #summary { white-space: pre-line; overflow-wrap: anywhere; }
 #error { font-weight: 600; }
 footer { margin-top: 12px; }
+
+[hidden] { display: none !important; }
+nav { display: flex; gap: 4px; margin: 10px 0 12px; }
+nav button { flex: 1; }
+nav [aria-pressed="true"], #allow, #pause {
+  background: var(--accent);
+  color: white;
+  border-color: transparent;
+}
+#allow, #pause { width: 100%; }
+#tabTools { min-inline-size: 0; margin: 0; padding: 0; border: none; }
+.filters { margin: 0; }
+#search {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 6px 10px;
+  font: inherit;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+}
+#tabCount, #warning, #tabList small { color: var(--muted); font-size: 13px; }
+#tabList { margin: 0; padding: 0; max-height: 192px; overflow: auto; }
+#tabList li { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--edge); padding: 6px 2px; }
+#tabList button { flex: none; padding: 4px 8px; min-height: 30px; font-size: 13px; }
+#tabList label, #tabList span { flex: 1; min-width: 0; }
+#tabList bdi, #tabList small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tabList bdi { font-weight: 600; }
+#tabList input, #warning input { flex: none; }
+#warning { margin: 10px 0; }
+#controls { margin-top: 8px; }
+#controls button { font-size: 13px; }

@@ -6,10 +6,15 @@ public struct AppUsage: Sendable {
     public enum Metric: String, CaseIterable, Sendable {
         case memory = "Memory"
         case cpu = "CPU"
+        case writes = "Writes"
 
-        public func value(for sample: AppUsage?, cpu: Double?) -> Double? {
+        public func value(for sample: AppUsage?, cpu: Double?, writesPerSecond: Int64? = nil) -> Double? {
             guard let sample else { return nil }
-            return self == .memory ? Double(sample.residentBytes) : cpu
+            switch self {
+            case .memory: return Double(sample.residentBytes)
+            case .cpu: return cpu
+            case .writes: return writesPerSecond.map(Double.init)
+            }
         }
     }
 
@@ -21,8 +26,9 @@ public struct AppUsage: Sendable {
     public let residentBytes: Int64
     var parent: pid_t = 0
     var name = ""
+    var disk: (start: UInt64, bytes: UInt64)?
 
-    public static func read(pid: pid_t) -> Self? {
+    public static func read(pid: pid_t, includeWrites: Bool = false) -> Self? {
         guard pid > 1 else { return nil }
         var info = proc_taskallinfo()
         let size = Int32(MemoryLayout.size(ofValue: info))
@@ -36,7 +42,28 @@ public struct AppUsage: Sendable {
         let name = withUnsafeBytes(of: process.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return Self(pid: pid, startSeconds: process.pbi_start_tvsec, startMicros: process.pbi_start_tvusec,
                     sampled: mach_absolute_time(), busy: busy, residentBytes: memory,
-                    parent: pid_t(exactly: process.pbi_ppid) ?? 0, name: name)
+                    parent: pid_t(exactly: process.pbi_ppid) ?? 0, name: name,
+                    disk: includeWrites ? diskCounter(pid: pid) : nil)
+    }
+
+    private static func diskCounter(pid: pid_t) -> (start: UInt64, bytes: UInt64)? {
+        var usage = rusage_info_v2()
+        // libproc declares a pointer to an opaque handle but fills the selected struct in place.
+        let result = withUnsafeMutablePointer(to: &usage) { pointer in
+            let count = MemoryLayout<rusage_info_v2>.stride / MemoryLayout<rusage_info_t?>.stride
+            return pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: count) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        guard result == 0, usage.ri_proc_start_abstime > 0, usage.ri_proc_exit_abstime == 0 else { return nil }
+        return (usage.ri_proc_start_abstime, usage.ri_diskio_byteswritten)
+    }
+
+    func writtenBytes(since old: Self?) -> Int64? {
+        // Both syscalls must refer to the same lifetime across the interval, even on PID reuse.
+        guard let old, sameProcess(as: old), sampled > old.sampled, let disk, let previous = old.disk,
+              disk.start == previous.start, disk.bytes >= previous.bytes else { return nil }
+        return Int64(exactly: disk.bytes - previous.bytes)
     }
 
     public func sameProcess(as other: Self) -> Bool {

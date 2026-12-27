@@ -31,6 +31,8 @@ public struct ProcessLoad: Identifiable, Sendable {
         public let date: Date
         public let cpu: Double?
         public let residentBytes: Int64?
+        public let writtenBytes: Int64?
+        public let writesPerSecond: Int64?
     }
 
     public struct Helper: Identifiable, Sendable {
@@ -38,6 +40,8 @@ public struct ProcessLoad: Identifiable, Sendable {
         public let name: String
         public let cpu: Double?
         public let residentBytes: Int64
+        public let writtenBytes: Int64?
+        public let writesPerSecond: Int64?
     }
 
     public var id: pid_t { main.pid }
@@ -48,13 +52,21 @@ public struct ProcessLoad: Identifiable, Sendable {
     public let history: [Reading]
     public let residentBytes: Int64?
     public let cpu: Double?
+    /// Bytes reported by macOS in the latest sample interval, across all volumes.
+    public let writtenBytes: Int64?
+    public let writesPerSecond: Int64?
+    fileprivate let writeHistory: [(start: Date, end: Date, bytes: Int64)]
     let busySince: Date?
     let largeSince: Date?
     public let sustained: Bool
     public let sustainedMemory: Bool
 
     public func reading(_ metric: AppUsage.Metric) -> Double? {
-        metric == .memory ? residentBytes.map(Double.init) : cpu
+        switch metric {
+        case .memory: return residentBytes.map(Double.init)
+        case .cpu: return cpu
+        case .writes: return writesPerSecond.map(Double.init)
+        }
     }
 }
 
@@ -64,7 +76,19 @@ public struct ProcessReport: Sendable {
     public let apps: [ProcessLoad]
     public let background: [ProcessLoad]
     public let incomplete: Bool
+    /// Some processes or helpers lack consecutive counters for the latest interval.
+    public let writesIncomplete: Bool
     private let samples: [pid_t: AppUsage]
+
+    /// Positive observed writes from complete intervals within the requested window.
+    /// Only live instances retain samples, for at most ten minutes. Writes are not net growth.
+    public func recentWriters(since: Date, until: Date = .distantFuture) -> [(load: ProcessLoad, bytes: Int64)] {
+        (apps + background).compactMap { load -> (load: ProcessLoad, bytes: Int64)? in
+            let window = load.writeHistory.lazy.filter { $0.start >= since && $0.end <= until }
+            guard let bytes = CleanupOutcome.total(window.map { Optional($0.bytes) }) else { return nil }
+            return (load, bytes)
+        }.sorted { $0.bytes == $1.bytes ? $0.load.id < $1.load.id : $0.bytes > $1.bytes }
+    }
 
     @MainActor public static func visibleApps(excluding excluded: pid_t? = nil) -> Applications {
         var apps = Applications()
@@ -83,7 +107,7 @@ public struct ProcessReport: Sendable {
         let count = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), &buffer, capacity)
         let pids = Set(buffer.prefix(max(0, Int(count)) / stride)).union(apps.keys)
         var samples = [pid_t: AppUsage]()
-        for pid in pids { samples[pid] = AppUsage.read(pid: pid) }
+        for pid in pids { samples[pid] = AppUsage.read(pid: pid, includeWrites: true) }
         return Self(apps: apps, samples: samples, previous: previous, date: .now,
                     incomplete: count <= 0 || count >= capacity || samples.count != pids.count) { pid in
             var bytes = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
@@ -100,6 +124,11 @@ public struct ProcessReport: Sendable {
         self.incomplete = incomplete
         let old = previous.flatMap { date > $0.date && date.timeIntervalSince($0.date) <= 10 ? $0 : nil }
         let loads = Dictionary(uniqueKeysWithValues: ((old?.apps ?? []) + (old?.background ?? [])).map { ($0.id, $0) })
+        var missedWrites = incomplete || old?.incomplete != false || old?.samples.count != samples.count
+        func rate(_ bytes: Int64?) -> Int64? {
+            guard let bytes, let old else { return nil }
+            return Int64(exactly: (Double(bytes) / date.timeIntervalSince(old.date)).rounded())
+        }
         // A parent relationship alone can include a shell, build or unrelated child.
         func owner(_ sample: AppUsage) -> pid_t {
             var current = sample
@@ -117,24 +146,42 @@ public struct ProcessReport: Sendable {
             guard let main = samples[pid] else { continue }
             let name = apps[pid]?.name ?? (main.name.isEmpty ? "Process \(pid)" : main.name)
             let last = loads[pid].flatMap { main.sameProcess(as: $0.main) && name == $0.name ? $0 : nil }
-            // Newly launched helpers have no interval yet. Never attribute previous PID owners' CPU.
+            // Attribute writes only if the same live helper belonged to this app at both endpoints.
+            let priorHelpers = Set(last?.helpers.map(\.id) ?? [])
             let helpers = members.compactMap { member -> ProcessLoad.Helper? in
                 guard member.pid != pid else { return nil }
+                let bytes = priorHelpers.contains(member.pid) ? member.writtenBytes(since: old?.samples[member.pid]) : nil
                 return .init(id: member.pid, name: member.name, cpu: member.cpu(since: old?.samples[member.pid]),
-                             residentBytes: member.residentBytes)
+                             residentBytes: member.residentBytes, writtenBytes: bytes, writesPerSecond: rate(bytes))
             }
             let cpu = main.cpu(since: last?.main).map { base in helpers.reduce(base) { $0 + ($1.cpu ?? 0) } }
             let memory = CleanupOutcome.total(members.lazy.map { Optional($0.residentBytes) })
+            let counters = [main.writtenBytes(since: last?.main)] + helpers.map(\.writtenBytes)
+            let partial = counters.contains(nil) || priorHelpers.count != helpers.count
+            let observed = CleanupOutcome.total(counters.lazy.filter { $0 != nil })
+            // Keep known positive writes even if another counter was unavailable. Never infer zero.
+            let writes = partial && observed == 0 ? nil : observed
+            if partial || writes == nil { missedWrites = true }
+            var writesHistory = last?.writeHistory ?? []
+            if let first = writesHistory.first, date.timeIntervalSince(first.start) > 600 {
+                writesHistory.removeAll { date.timeIntervalSince($0.start) > 600 }
+            }
+            if let old, let writes, writes > 0 {
+                if writesHistory.count == 200 { writesHistory.removeFirst() }
+                writesHistory.append((old.date, date, writes))
+            }
             let busy = (cpu ?? 0) >= 0.8 ? last?.busySince ?? date : nil
             let large = (memory ?? 0) >= 1_073_741_824 ? last?.largeSince ?? date : nil
             var history = [ProcessLoad.Reading]()
             if apps[pid] != nil {
                 // Only live app instances retain a timeline. Bound both its duration and refresh count.
                 history = Array((last?.history ?? []).suffix(199).drop { date.timeIntervalSince($0.date) > 600 })
-                history.append(.init(date: date, cpu: cpu, residentBytes: memory))
+                history.append(.init(date: date, cpu: cpu, residentBytes: memory,
+                                     writtenBytes: writes, writesPerSecond: rate(writes)))
             }
             let load = ProcessLoad(main: main, name: name, helpers: helpers, history: history,
-                                   residentBytes: memory, cpu: cpu, busySince: busy, largeSince: large,
+                                   residentBytes: memory, cpu: cpu, writtenBytes: writes, writesPerSecond: rate(writes),
+                                   writeHistory: writesHistory, busySince: busy, largeSince: large,
                                    sustained: busy.map { date.timeIntervalSince($0) >= 60 } ?? false,
                                    sustainedMemory: large.map { date.timeIntervalSince($0) >= 60 } ?? false)
             if apps[pid] != nil { foreground.append(load) }
@@ -142,5 +189,6 @@ public struct ProcessReport: Sendable {
         }
         self.apps = foreground
         background = others
+        writesIncomplete = missedWrites
     }
 }

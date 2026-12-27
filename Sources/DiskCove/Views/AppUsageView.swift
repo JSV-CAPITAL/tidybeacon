@@ -14,6 +14,7 @@ extension ProcessLoad {
 
     func formatted(_ metric: AppUsage.Metric) -> String {
         switch metric {
+        case .writes: NetworkUsage.rate(writesPerSecond)
         case .memory: residentBytes?.formatted(.byteCount(style: .memory)) ?? "—"
         case .cpu: cpu?.formatted(.percent.precision(.fractionLength(1))) ?? "—"
         }
@@ -26,6 +27,11 @@ extension ProcessLoad {
         return app
     }
 
+    var alertKey: String? {
+        guard let identifier = current?.bundleIdentifier, !identifier.isEmpty else { return nil }
+        return identifier.lowercased()
+    }
+
     func canQuit(_ app: NSRunningApplication) -> Bool {
         app != NSRunningApplication.current && AppUsage.allowsQuit(bundleID: app.bundleIdentifier, location: app.bundleURL)
     }
@@ -33,7 +39,7 @@ extension ProcessLoad {
     func requestQuit(health: HealthMonitor) -> Bool {
         guard let app = current, canQuit(app) else { return false }
         guard app.terminate() else { return false }
-        health.trackQuit(app, name: name)
+        health.trackQuit(app, name: name, instance: main.instance)
         return true
     }
 }
@@ -42,7 +48,18 @@ struct AppUsageView: View {
     let health: HealthMonitor
     @State private var background = false
     @State private var persistent = false
-    @State private var selected: ProcessLoad?
+    @State private var writer: ProcessLoad?
+    private enum Detail: Identifiable {
+        case app(ProcessLoad)
+        case incidents(UUID?)
+        var id: String {
+            switch self {
+            case .app(let app): app.main.instance
+            case .incidents(let id): id?.uuidString ?? "incidents"
+            }
+        }
+    }
+    @State private var selected: Detail?
     @State private var query = ""
     @State private var checking: pid_t?
     @State private var result: String?
@@ -50,6 +67,7 @@ struct AppUsageView: View {
         guard let report = health.processes else { return [] }
         let all = background ? report.background : report.apps
         return all.filter { row in
+            if let writer { return row.main.sameProcess(as: writer.main) }
             guard !persistent || row.sustained || row.sustainedMemory else { return false }
             return query.isEmpty || row.name.localizedCaseInsensitiveContains(query) || String(row.id).contains(query)
                 || row.helpers.contains { $0.name.localizedCaseInsensitiveContains(query) || String($0.id).contains(query) }
@@ -62,11 +80,23 @@ struct AppUsageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Picker("Processes", selection: $background) {
+                Picker("Processes", selection: Binding(get: { background }, set: {
+                    background = $0
+                    writer = nil
+                    query = ""
+                    result = nil
+                    error = nil
+                })) {
                     Text("Apps").tag(false)
                     Text("Background").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                TextField("Name or PID", text: $query).textFieldStyle(.roundedBorder)
+                if let writer {
+                    Button { self.writer = nil } label: {
+                        Label(writer.name, systemImage: "xmark.circle.fill").lineLimit(1)
+                    }.help("Show all processes").accessibilityLabel("Clear disk writer filter")
+                } else {
+                    TextField("Name or PID", text: $query).textFieldStyle(.roundedBorder)
+                }
                 Spacer()
                 Picker("Sort by", selection: $metric) {
                     ForEach(AppUsage.Metric.allCases, id: \.self) { Text($0.rawValue) }
@@ -75,25 +105,41 @@ struct AppUsageView: View {
                     .accessibilityLabel("Refresh running apps").help("Refresh running apps")
             }
             HStack {
-                Toggle("Sustained load", isOn: $persistent).toggleStyle(.checkbox)
+                Toggle("Sustained load", isOn: $persistent).toggleStyle(.checkbox).disabled(writer != nil)
                 Text(persistent ? "At least 80% of a CPU core or 1 GiB of resident memory for a minute. High usage can be normal."
                      : background ? "Other processes in your account. Matched helpers appear under their apps."
                      : "Choose an app for its history and helpers. 100% CPU equals one core. Resident memory can include shared pages.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            if let advice = health.processAdvice, !background {
-                Label(advice, systemImage: "cpu").foregroundStyle(.orange)
+            HStack {
+                if let issue = health.incidents.active.first, let advice = health.processAdvice {
+                    Button { inspect(issue.id) } label: {
+                        Label(advice, systemImage: "waveform.path.ecg").foregroundStyle(.orange).lineLimit(1)
+                    }.buttonStyle(.link).help("Inspect \(issue.name)")
+                } else {
+                    Text("Review performance alerts and automatic response checks.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { selected = .incidents(nil) } label: {
+                    Label("Incidents (\(health.incidents.active.count + health.incidents.recent.count))", systemImage: "clock.arrow.circlepath")
+                }
+            }
+            if metric == .writes {
+                Text("Observed writes across all disks can include overwrites. " +
+                     (health.processes?.writesIncomplete == true ? "Some counters are unavailable." : "Rates need two readings."))
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if health.processes == nil {
                 ProgressView("Measuring processes…")
             } else if rows.isEmpty {
-                ContentUnavailableView(query.isEmpty && !persistent ? "No readable processes found" : "No matching processes", systemImage: "macwindow")
+                ContentUnavailableView(writer != nil ? "Writer closed or unavailable" : query.isEmpty && !persistent ? "No readable processes found" : "No matching processes", systemImage: "macwindow")
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 14) {
                         Text(background ? "Process" : "Application").frame(maxWidth: .infinity, alignment: .leading)
                         Text("CPU").frame(width: 78, alignment: .trailing)
-                        Text("Resident memory").frame(width: 123, alignment: .trailing)
+                        Text(metric == .writes ? "Disk writes" : "Resident memory").frame(width: 123, alignment: .trailing)
                         if !background { Text("Actions").frame(width: 176) }
                     }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         .padding(.horizontal, 16).frame(height: 36)
@@ -134,8 +180,31 @@ struct AppUsageView: View {
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             }
         }
-        .onChange(of: background) { query = ""; result = nil; error = nil }
-        .sheet(item: $selected) { app in AppHistory(app: app, health: health) }
+        .onChange(of: health.requestedIncident, initial: true) {
+            guard let id = health.requestedIncident else { return }
+            health.requestedIncident = nil
+            inspect(id)
+        }
+        .onChange(of: health.requestedWriter?.main.instance, initial: true) {
+            guard let writer = health.requestedWriter else { return }
+            health.requestedWriter = nil
+            metric = .writes
+            if let live = health.processes?.apps.first(where: { $0.main.sameProcess(as: writer.main) }) {
+                selected = .app(live)
+            } else if health.processes?.background.contains(where: { $0.main.sameProcess(as: writer.main) }) == true {
+                background = true
+                persistent = false
+                self.writer = writer
+            } else {
+                error = "This writer closed or is no longer readable."
+            }
+        }
+        .sheet(item: $selected) { detail in
+            switch detail {
+            case .app(let app): AppHistory(app: app, health: health)
+            case .incidents(let id): IncidentReview(health: health, focus: id) { selected = .app($0) }
+            }
+        }
         .alert("Ask \(candidate?.name ?? "this app") to quit?",
                isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }),
                presenting: candidate) { app in
@@ -145,6 +214,15 @@ struct AppUsageView: View {
             }
         } message: { app in
             Text("Save your work first. This sends a normal quit request to \(app.name) (PID \(String(app.id))). The app may ask you to save changes or stay open.")
+        }
+    }
+
+    private func inspect(_ id: UUID) {
+        if health.incidents.active.contains(where: { $0.id == id }),
+           let live = health.incidents.liveApp(for: id, in: health.processes) {
+            selected = .app(live)
+        } else {
+            selected = .incidents(id)
         }
     }
 
@@ -176,7 +254,7 @@ struct AppUsageView: View {
     private func row(_ app: ProcessLoad) -> some View {
         let current = background ? nil : app.current
         let cpu = app.formatted(.cpu)
-        let memory = app.formatted(.memory)
+        let memory = app.formatted(metric == .writes ? .writes : .memory)
         return HStack(spacing: 14) {
             HStack(spacing: 10) {
                 if let icon = current?.icon {
@@ -186,7 +264,7 @@ struct AppUsageView: View {
                     if background {
                         Text(app.name).font(.headline).lineLimit(1).truncationMode(.middle)
                     } else {
-                        Button { selected = app } label: {
+                        Button { selected = .app(app) } label: {
                             HStack(spacing: 5) {
                                 Text(app.name).font(.headline).lineLimit(1).truncationMode(.middle)
                                 Image(systemName: "chart.xyaxis.line").font(.caption)
@@ -204,7 +282,7 @@ struct AppUsageView: View {
             Text(cpu).frame(width: 78, alignment: .trailing)
                 .accessibilityLabel("CPU for \(app.name), \(cpu)")
             Text(memory).frame(width: 123, alignment: .trailing)
-                .accessibilityLabel("Resident memory for \(app.name), \(memory)")
+                .accessibilityLabel(metric == .writes ? "Disk writes for \(app.name), \(memory)" : "Resident memory for \(app.name), \(memory)")
             if !background {
                 HStack {
                     Button { check(app) } label: { Image(systemName: "waveform.path.ecg") }
@@ -243,11 +321,27 @@ private struct AppHistory: View {
                let live = report.apps.first(where: { $0.main.sameProcess(as: app.main) && $0.name == app.name }) {
                 let earliest = report.date.addingTimeInterval(-Double(minutes * 60))
                 let history = live.history.filter { $0.date >= earliest }
+                HStack {
+                    if let issue = health.incidents.active.first(where: { $0.instance == live.main.instance }) {
+                        Label(issue.reason.rawValue, systemImage: "waveform.path.ecg").foregroundStyle(.orange)
+                    } else {
+                        Text("PID \(String(live.id))").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    AppAlertMenu(health: health, app: live)
+                }
                 HStack(spacing: 12) {
                     graph(history, metric: .cpu, color: .ocean)
                     graph(history, metric: .memory, color: .tide)
                 }
-                Text("\(history.count) samples for this launch · History stays in memory. CPU includes helpers with consecutive samples. Resident memory can include shared pages.")
+                let written = report.recentWriters(since: earliest).first { $0.load.main.sameProcess(as: live.main) }?.bytes
+                HStack {
+                    Label("Disk writes", systemImage: "internaldrive")
+                    Text(live.formatted(.writes)).monospacedDigit().fontWeight(.medium)
+                    Spacer()
+                    if let written { Text("\(bytes(written)) observed in this window") }
+                }
+                Text("\(history.count) local samples · Includes matched helpers. Memory can be shared. Writes span all disks, may be incomplete and can overwrite existing data.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Matched helpers · \(live.helperCount)").font(.headline)
                 if live.helpers.isEmpty {
@@ -262,6 +356,8 @@ private struct AppHistory: View {
                                     Text("PID \(String(helper.id))").foregroundStyle(.secondary)
                                     Spacer()
                                     Text(helper.cpu?.formatted(.percent.precision(.fractionLength(1))) ?? "—")
+                                    Text(NetworkUsage.rate(helper.writesPerSecond))
+                                        .help("Disk writes per second")
                                     Text(helper.residentBytes.formatted(.byteCount(style: .memory)))
                                         .frame(width: 112, alignment: .trailing)
                                 }.monospacedDigit()
@@ -274,7 +370,7 @@ private struct AppHistory: View {
                 ContentUnavailableView("App readings ended", systemImage: "pause.circle",
                     description: Text("This instance closed or is no longer readable."))
             }
-        }.padding(22).frame(width: 620, height: 480)
+        }.padding(22).frame(width: 640, height: 570)
     }
 
     private func graph(_ history: [ProcessLoad.Reading], metric: AppUsage.Metric, color: Color) -> some View {

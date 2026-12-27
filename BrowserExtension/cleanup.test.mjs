@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { review } from "./cleanup.mjs";
 
-test("the extension runs only on demand with a single permission", () => {
+test("the extension runs only on demand with a single required permission", () => {
   const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url)));
   assert.deepEqual(manifest.permissions, ["browsingData"]);
+  assert.deepEqual(manifest.optional_permissions, ["tabs"]);
   assert.equal(manifest.incognito, "not_allowed");
-  for (const key of ["host_permissions", "optional_permissions", "optional_host_permissions",
+  for (const key of ["host_permissions", "optional_host_permissions",
                      "background", "content_scripts", "externally_connectable"]) {
     assert.equal(key in manifest, false);
   }
