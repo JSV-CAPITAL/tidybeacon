@@ -30,7 +30,7 @@ struct Sidebar: View {
             case .protection: [.integrity, .privacy, .browser]
             case .performance: [.startup]
             case .applications: [.updates, .leftovers]
-            case .storage: [.downloads, .files, .duplicates, .similar, .cloud]
+            case .storage: [.downloads, .files, .duplicates, .similar, .photos, .cloud]
             case .development: [.ai]
             }
         }

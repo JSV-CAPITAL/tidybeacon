@@ -83,7 +83,7 @@ struct LeftoverReview: View {
                     ContentUnavailableView("No leftovers eligible for cleanup", systemImage: "checkmark.circle",
                         description: Text("Unknown support files and sandbox containers stay protected."))
                 } else {
-                    ToolList(workspace: workspace, items: result.items, selection: $selected)
+                    ToolList(workspace: workspace, items: result.items, tool: .leftover, selection: $selected)
                     let picked = result.items.filter { selected.contains($0.url) }
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import CoveCore
@@ -132,6 +133,19 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertEqual(Set(report.providers.keys), Set(CloudProvider.allCases))
         XCTAssertEqual(Set(report.files.map(\.url)), [local, remote, google, dropbox, personal, work])
         XCTAssertEqual(report.providers[.oneDrive]?.logical, 2 * 8192)
+        XCTAssertEqual(Set(report.accounts.keys.map(\.name)), [
+            "iCloud Drive", "GoogleDrive-me@example.com", "Dropbox (Team)", "Dropbox", "OneDrive-Personal", "OneDrive-Work"
+        ])
+        // An account whose only file is ignored remains listed with zero measured bytes.
+        let empty = try XCTUnwrap(report.accounts.first { $0.key.name == "Dropbox" }?.value)
+        XCTAssertEqual(empty.local, 0)
+        XCTAssertEqual(empty.logical, 0)
+        let oneDrive = report.accounts.keys.filter { $0.provider == .oneDrive }
+        XCTAssertEqual(Set(oneDrive.map(\.name)), ["OneDrive-Personal", "OneDrive-Work"])
+        for account in oneDrive {
+            XCTAssertEqual(report.accounts[account]?.logical, 8192)
+            XCTAssertEqual(report.accounts[account]?.local, report.files.first { $0.account == account }?.allocated)
+        }
         XCTAssertEqual(report.providers[.iCloud]?.local, FileItem.capture(local)?.allocated)
         XCTAssertEqual(report.total.eligible, FileItem.capture(local)?.allocated)
         XCTAssertEqual(report.total.online, 1)
@@ -140,6 +154,7 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertEqual(report.total.logical, 5 * 8192 + 4096)
         XCTAssertEqual(report.possibleCopies, [local, google])
         XCTAssertEqual(report.files.filter { report.matches($0, filter: .old) }.map(\.url), [work])
+        XCTAssertEqual(report.files.filter { report.matches($0, filter: .suggestions) }.map(\.url), [work])
         XCTAssertTrue(report.files.allSatisfy { !report.matches($0, filter: .large) })
         XCTAssertEqual(report.files.filter { report.matches($0, filter: .eligible) }.map(\.url), [local])
         XCTAssertEqual(storage.release(report.files).filter { $0.failure == nil }.map(\.file.url), [local])
@@ -164,6 +179,61 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertThrowsError(try storage.scan(pinned))
     }
 
+    func testCompareChecksContentAcrossAccountsAndLocalFolderWithoutChangingAnything() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Drive", directoryHint: .isDirectory)
+        let providers = home.appending(path: "Library/CloudStorage", directoryHint: .isDirectory)
+        let folder = home.appending(path: "Documents", directoryHint: .isDirectory)
+        let apple = try write(root, "Sample.pdf")
+        let remote = try write(root, "Remote.pdf")
+        let uncertain = try write(root, "Unknown.pdf")
+        let other = try write(providers, "OneDrive-Work/Sample.pdf")
+        try Data(repeating: 7, count: 8192).write(to: other)
+        let renamed = try write(providers, "OneDrive-Personal/Renamed.pdf")
+        let third = try write(providers, "Dropbox/Unrelated.png", count: 4096)
+        let partial = try write(providers, "Dropbox/Unfinished.part")
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -95 * 86_400)], ofItemAtPath: partial.path)
+        let ignored = try write(providers, "Dropbox/Excluded.pdf")
+        let local = try write(folder, "Saved.pdf")
+        let extra = try write(folder, "Copy.png", count: 4096)
+        let hidden = try write(folder, "Ignored.pdf")
+        try write(folder, "Only here.txt", count: 64)
+        try write(folder, "Local duplicate.txt", count: 64)
+        var scanner = CoveCore.Scanner(home: home)
+        scanner.ignored = IgnoreList(paths: [ignored.path, hidden.path])
+        let storage = CloudStorage(root: root, providers: providers, status: { url in
+            if url == remote { return .cloudOnly }
+            return url == uncertain ? .uncertain : .downloaded
+        }, evict: { _ in XCTFail("Comparison must never evict") })
+        let scan = try storage.scan(ignoring: scanner.ignored)
+        XCTAssertNil(scan.comparison)
+        XCTAssertEqual(scan.possibleCopies, [apple, other])
+        XCTAssertFalse(scan.matches(try XCTUnwrap(scan.files.first { $0.url == partial }), filter: .suggestions))
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let original = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
+        let report = try storage.compareCopies(in: nil, including: folder, scanner: scanner) { _, _ in
+            XCTAssertEqual(getiopolicy_np(policy, IOPOL_SCOPE_THREAD), IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        }
+        XCTAssertEqual(getiopolicy_np(policy, IOPOL_SCOPE_THREAD), original)
+        let result = try XCTUnwrap(report.comparison)
+        XCTAssertEqual(result.localFolder, folder)
+        XCTAssertEqual(result.groups.count, 2)
+        XCTAssertEqual(Set(result.groups.flatMap(\.cloud).map(\.url)), [apple, renamed, third])
+        XCTAssertEqual(Set(result.groups.flatMap(\.local).map(\.url)), [local, extra])
+        XCTAssertEqual(result.groups.flatMap(\.cloud).filter(\.canRelease).map(\.url), [apple])
+        XCTAssertGreaterThanOrEqual(result.skipped, 2)
+        XCTAssertEqual(Set(scan.files), Set(report.files))
+        let cloud = try storage.compareCopies(in: nil, including: nil, scanner: scanner)
+        XCTAssertEqual(cloud.comparison?.groups.count, 1)
+        XCTAssertTrue(try XCTUnwrap(cloud.comparison?.groups.first).local.isEmpty)
+        XCTAssertThrowsError(try storage.compareCopies(in: nil, including: root, scanner: scanner))
+        XCTAssertThrowsError(try storage.compareCopies(in: nil, including: providers, scanner: scanner))
+        XCTAssertEqual(getiopolicy_np(policy, IOPOL_SCOPE_THREAD), original)
+        try write(root, "Sample.pdf.aria2")
+        let stale = try XCTUnwrap(scan.files.first { $0.url == apple })
+        XCTAssertNotNil(storage.release([stale]).first?.failure)
+    }
+
     func testCancellationStopsScanAndRelease() async throws {
         let root = try fixture()
         try write(root, "File.txt")
@@ -173,6 +243,9 @@ final class CloudStorageTests: XCTestCase {
             withUnsafeCurrentTask { $0?.cancel() }
             XCTAssertNotNil(storage.release(files).first?.failure)
             XCTAssertThrowsError(try storage.scan(root)) { XCTAssertTrue($0 is CancellationError) }
+            XCTAssertThrowsError(try storage.compareCopies(in: root, including: nil, scanner: .init(home: root))) {
+                XCTAssertTrue($0 is CancellationError)
+            }
         }
         try await task.value
     }

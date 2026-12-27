@@ -69,7 +69,7 @@ private struct MailSelection: View {
         if matches.isEmpty {
             ContentUnavailableView.search(text: search)
         } else {
-            ToolList(workspace: workspace, items: matches, selection: $selection)
+            ToolList(workspace: workspace, items: matches, tool: .mail, selection: $selection)
         }
         HStack {
             VStack(alignment: .leading, spacing: 4) {

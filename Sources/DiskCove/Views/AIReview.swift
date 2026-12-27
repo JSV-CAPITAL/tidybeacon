@@ -83,7 +83,7 @@ struct AIReview: View {
                 ContentUnavailableView("No model folders ready for cleanup", systemImage: "brain",
                     description: Text("Custom locations and unrecognized model layouts are excluded."))
             } else {
-                AISelection(workspace: workspace, items: report.items)
+                AISelection(workspace: workspace, items: report.items, tool: .model)
             }
         }.id(revision)
     }
@@ -173,7 +173,7 @@ private struct AssistantReview: View {
                     }
                 }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
             } else {
-                AISelection(workspace: workspace, items: items)
+                AISelection(workspace: workspace, items: items, tool: .assistant)
             }
         }
     }
@@ -182,11 +182,12 @@ private struct AssistantReview: View {
 private struct AISelection: View {
     let workspace: Workspace
     let items: [ToolItem]
+    let tool: ItemInsight.Tool
     @State private var selection = Set<URL>()
 
     var body: some View {
         let selected = items.filter { selection.contains($0.url) }
-        ToolList(workspace: workspace, items: items, selection: $selection)
+        ToolList(workspace: workspace, items: items, tool: tool, selection: $selection)
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(selected.count) selected · \(bytes(selected.reduce(0) { $0 + ($1.bytes ?? 0) }))").font(.headline)

@@ -296,19 +296,19 @@ struct AppReview: View {
                     Text("Optional related files · \(bytes(size))").font(.headline)
                 }
                 ForEach(choices) { item in
-                    row(item, locked: false)
+                    row(item, app: app, locked: false)
                 }
             }
             if !app.protectedData.isEmpty {
                 let total = CleanupOutcome.total(app.protectedData.map(\.bytes)).map(bytes) ?? "Incomplete"
                 DisclosureGroup("Protected data · \(total)") {
-                    ForEach(app.protectedData) { item in row(item, locked: true) }
+                    ForEach(app.protectedData) { item in row(item, app: app, locked: true) }
                 }
             }
         }.padding(14).panel()
     }
 
-    private func row(_ item: ToolItem, locked: Bool) -> some View {
+    private func row(_ item: ToolItem, app: InstalledApp, locked: Bool) -> some View {
         HStack(spacing: 10) {
             if locked {
                 Image(systemName: "lock").accessibilityLabel("Protected")
@@ -326,6 +326,7 @@ struct AppReview: View {
             Spacer()
             Text(item.bytes.map(bytes) ?? "Unknown").monospacedDigit().fixedSize()
             if !locked { IgnoreButton(workspace: workspace, url: item.url) }
+            InsightButton(url: item.url) { .related(item, app: app, protected: locked) }
             RevealButton(url: item.url)
         }.padding(.vertical, 3)
     }

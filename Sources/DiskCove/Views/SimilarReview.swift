@@ -4,68 +4,160 @@ import CoveCore
 struct SimilarReview: View {
     let workspace: Workspace
     let report: Report
-    private struct Preview: Identifiable {
-        let group: CoveCore.Group
-        let index: Int
-        var id: URL { group.files[index].url }
-    }
-    @State private var preview: Preview?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: 14) {
             ReportLine(report: report)
             if report.groups.isEmpty {
                 ContentUnavailableView("No similar images found", systemImage: "photo.on.rectangle",
                     description: Text(report.skipped == 0 ? "Try a different folder of photos." : "Open scan details to check skipped files."))
             } else {
-                Text("Click an image to compare versions side by side. Check for differences in detail, quality and edits before selecting files for Trash.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(report.groups.indices, id: \.self) { index in
-                            gallery(report.groups[index], number: index + 1)
-                        }
-                    }.padding(2)
-                }
+                PhotoGallery(workspace: workspace, groups: report.photoGroups, library: false)
                 ReviewFooter(workspace: workspace, report: report, detail: "At least one image in each group must stay.")
             }
         }
-        .sheet(item: $preview) { item in
-            PhotoComparison(workspace: workspace, group: item.group, left: item.index, right: item.index == 0 ? 1 : 0)
+    }
+}
+
+extension Workspace {
+    fileprivate func picked(_ photo: PhotoCandidate) -> Bool {
+        switch photo.id {
+        case .file(let url): picks[.similar]?[url] != nil
+        case .asset(let id): libraryPicks.contains(id)
         }
     }
 
-    private func gallery(_ group: CoveCore.Group, number: Int) -> some View {
-        let picks = workspace.picks[.similar] ?? [:]
-        let picked = group.files.reduce(0) { $0 + (picks[$1.url] == nil ? 0 : 1) }
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Group \(number)").font(.headline)
-                Text("·  \(group.files.count) images").foregroundStyle(.secondary)
-                Spacer()
-                if picked > 0 { Text("\(picked) selected").foregroundStyle(Color.ocean) }
+    fileprivate func select(_ photo: PhotoCandidate, _ on: Bool) {
+        guard photo.protection == nil else { return }
+        switch photo.id {
+        case .file(let url): picks[.similar, default: [:]][url] = on ? photo.size : nil
+        case .asset(let id):
+            if on { libraryPicks.insert(id) } else { libraryPicks.remove(id) }
+        }
+    }
+}
+
+struct PhotoGallery: View {
+    let workspace: Workspace
+    let groups: [[PhotoCandidate]]
+    let library: Bool
+    @State private var preference = PhotoPreference.balanced
+    @State private var screenshotsOnly = false
+    @State private var preview: Preview?
+    private struct Preview: Identifiable {
+        let group: [PhotoCandidate]
+        let index: Int
+        var id: PhotoCandidate.ID { group[index].id }
+    }
+
+    var body: some View {
+        let visible = screenshotsOnly ? groups.filter { $0.first?.quality.screenshot == true } : groups
+        let picks = library ? Set(workspace.libraryPicks.map(PhotoCandidate.ID.asset))
+            : Set((workspace.picks[.similar] ?? [:]).keys.map(PhotoCandidate.ID.file))
+        let extras = preference.extras(in: visible, keeping: picks)
+        let hidden = screenshotsOnly ? picks.count - visible.reduce(0) { $0 + $1.filter { picks.contains($0.id) }.count } : 0
+        HStack {
+            Picker("Prefer", selection: $preference) {
+                ForEach(PhotoPreference.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.fixedSize()
+            Toggle("Screenshots only", isOn: $screenshotsOnly).toggleStyle(.checkbox)
+            Spacer()
+            Button("Select Extras (\(extras.count))") {
+                for item in extras { workspace.select(item, true) }
+            }.disabled(extras.isEmpty || workspace.locked)
+                .help("Select other eligible images in visible groups with no previous choices. Keep the suggested image.")
+        }
+        Text(guidance).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if hidden > 0 {
+            Label("\(hidden) selected outside this filter. Review includes them.", systemImage: "eye.slash")
+                .foregroundStyle(.orange).font(.callout)
+        }
+        if visible.isEmpty {
+            ContentUnavailableView("No matching screenshot groups", systemImage: "rectangle.dashed")
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    ForEach(visible.indices, id: \.self) { index in
+                        gallery(visible[index], number: index + 1)
+                    }
+                }.padding(2)
             }
+            .sheet(item: $preview) { item in
+                PhotoComparison(workspace: workspace, group: item.group, left: item.index, right: item.index == 0 ? 1 : 0)
+            }
+        }
+    }
+
+    private var guidance: String {
+        switch preference {
+        case .balanced: "Suggestions weigh pixel count and edge detail. Click to compare before choosing. Select Extras skips groups you’ve started."
+        case .resolution: "Suggestions favor the most pixels. Enlarged images can look blurry. Check the previews for differences and edits."
+        case .sharpest: "Suggestions favor stronger edges in comparable previews. Noise and text can look sharp. Check faces and fine detail."
+        case .oldest, .newest: library ? "Suggestions use the creation date from Photos. Check that you keep the edits you want."
+            : "Suggestions use the file’s modification date. Copying or editing a file can change its date."
+        }
+    }
+
+    private func gallery(_ group: [PhotoCandidate], number: Int) -> some View {
+        let picked = group.filter { workspace.picked($0) }
+        let suggestion = preference.keeper(in: group)
+        let others = group.filter { $0.id != suggestion?.id && $0.protection == nil }
+        let maximum = group.map(\.quality.detail).max() ?? 0
+        let minimum = group.map(\.quality.detail).min() ?? 0
+        let estimate = CleanupOutcome.total((picked.isEmpty ? others : picked).map(\.size))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(group.first?.quality.screenshot == true ? "Screenshots \(number)" : "Group \(number)").font(.headline)
+                Text("·  \(group.count) images").foregroundStyle(.secondary)
+                Spacer()
+                if !picked.isEmpty { Text("\(picked.count) selected").foregroundStyle(Color.ocean) }
+                if suggestion != nil || !picked.isEmpty {
+                    if let estimate {
+                        Text("\(bytes(estimate)) \(library ? "media" : "on disk")\(picked.isEmpty ? " in extras" : "")")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    } else if library && !others.isEmpty { Text("Size unavailable").foregroundStyle(.secondary) }
+                }
+                if !picked.isEmpty {
+                    Button("Clear Group") { for item in picked { workspace.select(item, false) } }
+                } else if suggestion != nil && !others.isEmpty {
+                    Button("Select Group Extras") { for item in others { workspace.select(item, true) } }
+                }
+            }.font(.callout)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 12)], alignment: .leading, spacing: 12) {
-                ForEach(group.files.indices, id: \.self) { index in
-                    let file = group.files[index]
-                    let selected = picks[file.url] != nil
-                    let keep = !selected && picked == group.files.count - 1
+                ForEach(group.indices, id: \.self) { index in
+                    let file = group[index]
+                    let selected = workspace.picked(file)
+                    let keep = !selected && picked.count == group.count - 1
                     VStack(spacing: 7) {
                         Button {
                             preview = Preview(group: group, index: index)
                         } label: {
                             PhotoPreview(file: file, large: false)
-                        }.buttonStyle(.plain).accessibilityLabel("Compare \(file.url.lastPathComponent)")
+                        }.buttonStyle(.plain).accessibilityLabel("Compare \(file.name)")
                         HStack(spacing: 5) {
-                            PhotoChoice(workspace: workspace, file: file, keep: keep, label: file.url.lastPathComponent)
+                            PhotoChoice(workspace: workspace, file: file, keep: keep, label: file.name)
                             Spacer(minLength: 0)
-                            IgnoreButton(workspace: workspace, url: file.url)
-                            RevealButton(url: file.url)
+                            if let local = file.file {
+                                IgnoreButton(workspace: workspace, url: local.url)
+                                RevealButton(url: local.url)
+                            }
                         }
+                        HStack {
+                            if !selected && file.id == suggestion?.id {
+                                Label("Suggested keep", systemImage: "checkmark.circle").foregroundStyle(Color.ocean)
+                            } else if let date = file.date {
+                                Text(date, style: .date).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            if file.quality.detail == maximum && maximum > minimum * 1.05 {
+                                Text("Sharper").foregroundStyle(.secondary)
+                            }
+                        }.font(.caption).frame(minHeight: 16)
                     }
                     .padding(10).panel(12)
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Color.ocean : .clear, lineWidth: 2))
-                    .help(file.url.path)
+                    .help(file.file?.url.path ?? file.name)
+                    .id(file.id)
                 }
             }
         }
@@ -74,38 +166,41 @@ struct SimilarReview: View {
 
 private struct PhotoChoice: View {
     let workspace: Workspace
-    let file: FileItem
+    let file: PhotoCandidate
     let keep: Bool
     let label: String
 
     var body: some View {
-        Toggle(label, isOn: Binding(
-            get: { workspace.picks[.similar]?[file.url] != nil },
-            set: { workspace.picks[.similar, default: [:]][file.url] = $0 ? file.allocated : nil }
-        ))
-        .toggleStyle(.checkbox).disabled(keep).lineLimit(1).truncationMode(.middle)
-        .accessibilityLabel("Select \(shortPath(file.url)) for Trash")
-        if keep {
-            Image(systemName: "lock.fill").foregroundStyle(.secondary)
-                .accessibilityLabel("Keep").help("At least one image in this group must stay.")
+        if let protection = file.protection {
+            Label(protection, systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
+                .help("\(file.name) · \(protection)")
+        } else {
+            Toggle(label, isOn: Binding(
+                get: { workspace.picked(file) }, set: { workspace.select(file, $0) }
+            ))
+            .toggleStyle(.checkbox).disabled(keep).lineLimit(1).truncationMode(.middle)
+            .accessibilityLabel("Select \(file.name) for \(file.asset == nil ? "Trash" : "removal in Apple Photos")")
+            if keep {
+                Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                    .accessibilityLabel("Keep").help("At least one image in this group must stay.")
+            }
         }
     }
 }
 
 private struct PhotoComparison: View {
     let workspace: Workspace
-    let group: CoveCore.Group
+    let group: [PhotoCandidate]
     @State var left: Int
     @State var right: Int
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let picks = workspace.picks[.similar] ?? [:]
-        let selected = group.files.filter { picks[$0.url] != nil }
+        let selected = group.filter { workspace.picked($0) }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Compare images").font(.title2.bold())
-                Text("\(selected.count) of \(group.files.count) selected · \(bytes(selected.reduce(0) { $0 + $1.allocated }))")
+                Text("\(selected.count) of \(group.count) selected")
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -121,37 +216,41 @@ private struct PhotoComparison: View {
 
     private func pane(_ index: Binding<Int>, excluding other: Int, isLeft: Bool, selected: Int) -> some View {
         let current = index.wrappedValue
-        let file = group.files[current]
+        let file = group[current]
         let side = isLeft ? "left" : "right"
-        let picked = workspace.picks[.similar]?[file.url] != nil
-        let keep = !picked && selected == group.files.count - 1
+        let picked = workspace.picked(file)
+        let keep = !picked && selected == group.count - 1
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Text(file.url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(file.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if group.files.count > 2 {
-                    let previous = group.files.indices[..<current].last { $0 != other }
-                    let next = group.files.indices[(current + 1)...].first { $0 != other }
+                if group.count > 2 {
+                    let previous = group.indices[..<current].last { $0 != other }
+                    let next = group.indices[(current + 1)...].first { $0 != other }
                     Button { if let previous { index.wrappedValue = previous } } label: { Image(systemName: "chevron.left") }
                         .disabled(previous == nil).keyboardShortcut(.leftArrow, modifiers: isLeft ? .option : [])
                         .accessibilityLabel("Previous image on the \(side)")
-                    Text("\(current + 1) of \(group.files.count)").monospacedDigit().fixedSize()
+                    Text("\(current + 1) of \(group.count)").monospacedDigit().fixedSize()
                     Button { if let next { index.wrappedValue = next } } label: { Image(systemName: "chevron.right") }
                         .disabled(next == nil).keyboardShortcut(.rightArrow, modifiers: isLeft ? .option : [])
                         .accessibilityLabel("Next image on the \(side)")
                 }
             }
             PhotoPreview(file: file, large: true).id(file.id)
-            Text("Modified \(file.modified.formatted(date: .abbreviated, time: .shortened))")
-                .font(.callout).foregroundStyle(.secondary)
-            Text(shortPath(file.url)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                .help(file.url.path)
+            if let date = file.date {
+                Text("\(file.asset == nil ? "Modified" : "Created") \(date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let local = file.file {
+                Text(shortPath(local.url)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                    .help(local.url.path)
+            }
             Divider()
             HStack {
-                PhotoChoice(workspace: workspace, file: file, keep: keep, label: "Select for Trash")
+                PhotoChoice(workspace: workspace, file: file, keep: keep, label: file.asset == nil ? "Select for Trash" : "Select for removal")
                 if keep { Text("Keep").foregroundStyle(.secondary) }
                 Spacer()
-                RevealButton(url: file.url)
+                if let local = file.file { RevealButton(url: local.url) }
             }
         }
         .frame(maxWidth: .infinity).padding(12).panel(12)
@@ -159,8 +258,8 @@ private struct PhotoComparison: View {
     }
 }
 
-private struct PhotoPreview: View {
-    let file: FileItem
+struct PhotoPreview: View {
+    let file: PhotoCandidate
     let large: Bool
     @State private var picture: PhotoLoader.Preview?
     @State private var failed = false
@@ -178,9 +277,9 @@ private struct PhotoPreview: View {
                 }
             }.frame(height: large ? 300 : 136).clipShape(RoundedRectangle(cornerRadius: 7))
             HStack {
-                if let picture { Text("\(picture.width) × \(picture.height)") }
+                Text("\(file.quality.width) × \(file.quality.height)")
                 Spacer()
-                Text(bytes(file.allocated))
+                if let size = file.size { Text(bytes(size)) }
             }.font(.callout).foregroundStyle(.secondary)
         }
         .task {
@@ -198,8 +297,12 @@ private actor PhotoLoader {
     static let shared = PhotoLoader()
     typealias Preview = (image: CGImage, width: Int, height: Int)
 
-    func load(_ file: FileItem, size: Int) -> Preview? {
+    func load(_ file: PhotoCandidate, size: Int) -> Preview? {
         guard !Task.isCancelled else { return nil }
-        return autoreleasepool { SimilarImages.preview(file, maxPixelSize: size) }
+        return autoreleasepool {
+            if let local = file.file { return SimilarImages.preview(local, maxPixelSize: size) }
+            guard let asset = file.asset, let image = PhotoLibrary.preview(asset, maxPixelSize: size) else { return nil }
+            return (image, asset.width, asset.height)
+        }
     }
 }

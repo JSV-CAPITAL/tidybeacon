@@ -256,6 +256,7 @@ struct Activity: View {
         case .privacy: "macOS accepted the reset request. The app may ask again."
         case .permanent: "Permanently deleted from Trash"
         case .definitions: "ClamAV signatures updated"
+        case .photos: "Removed in Apple Photos · Check Recently Deleted in Photos for recovery."
         case .startupOn: "Startup enabled"
         case .startupOff: "Startup disabled"
         case .upgrade: "Update verified"

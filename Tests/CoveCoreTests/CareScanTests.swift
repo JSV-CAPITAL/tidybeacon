@@ -157,6 +157,10 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(included.checks.first(where: { $0.id == .advanced })?.count, 1)
         let plan = try XCTUnwrap(included.cleanup.plan(selecting: [path]))
         XCTAssertEqual(plan.sections.map(\.id), [.advanced])
+        let section = try XCTUnwrap(plan.sections.first)
+        let insight = section.insight(for: try XCTUnwrap(section.items.first))
+        XCTAssertEqual(insight.source, AdvancedStorage.Kind.installer.rawValue)
+        XCTAssertEqual(insight.recovery, .receipt)
         XCTAssertFalse(SmartCleanup.Category.advanced.recommended)
         try Data("New download".utf8).write(to: path, options: .atomic)
         let result = plan.execute(ignoring: .init(), browsers: BrowserStorage(home: home), xcode: XcodeStorage(home: home),

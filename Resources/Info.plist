@@ -7,8 +7,10 @@
   <key>CFBundleName</key><string>TidyBeacon</string>
   <key>CFBundleDisplayName</key><string>TidyBeacon</string>
   <key>CFBundleIconFile</key><string>TidyBeacon</string>
-  <key>CFBundleShortVersionString</key><string>0.22.0</string>
-  <key>CFBundleVersion</key><string>22</string>
+  <key>CFBundleShortVersionString</key><string>0.23.0</string>
+  <key>CFBundleVersion</key><string>23</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Find similar photos and screenshots using local previews. TidyBeacon requests deletion in Photos only after you review and confirm your selections.</string>
+  <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -18,6 +20,6 @@
   <key>NSDownloadsFolderUsageDescription</key><string>Check Downloads for malware when enabled and review files, copies and installers.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Check eligible files during a requested malware scan or review large files, older files, duplicates and similar images.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Check eligible files during a requested malware scan or review large files, older files, duplicates and similar images.</string>
-  <key>NSFileProviderDomainUsageDescription</key><string>Measure local cloud storage. Remove eligible iCloud downloads only after you review and confirm.</string>
+  <key>NSFileProviderDomainUsageDescription</key><string>Measure cloud storage and compare downloaded files on request. Remove eligible iCloud downloads only after confirmation.</string>
 </dict>
 </plist>

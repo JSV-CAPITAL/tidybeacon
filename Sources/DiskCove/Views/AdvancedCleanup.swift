@@ -131,34 +131,9 @@ private struct AdvancedReview: View {
             Text(entry.bytes.map(bytes) ?? "Size unknown").monospacedDigit().fixedSize()
             if let url = entry.url {
                 if entry.selection != nil { IgnoreButton(workspace: workspace, url: url) }
+                InsightButton(url: url) { .advanced(entry.kind, selection: entry.selection) }
                 RevealButton(url: url)
             }
         }.padding(.vertical, 10)
-    }
-}
-
-extension AdvancedStorage.Kind {
-    var guidance: String {
-        switch self {
-        case .homebrew: "Cached package downloads. A later install or reinstall may need internet access."
-        case .npm: "npm rebuilds this download cache. Offline installs can fail until it refills."
-        case .yarn: "Global package downloads. Yarn may need to fetch dependencies again."
-        case .pnpm: "Registry metadata only. Later package lookups may need internet access."
-        case .pip: "pip rebuilds these cached responses. The next install may download packages again."
-        case .go: "Generated cache entries only. Finish Go builds first. The next build may be slower."
-        case .gradle: "Local build outputs. Finish Gradle tasks first. The next build may need to run more tasks."
-        case .cargo: "Downloaded crates from the default registry. Offline builds may need the cached packages."
-        case .partial: "Gradle temporary files. A later build may need to start a download again."
-        case .diagnostics: "Older crash, resource and hang reports. Keep reports you need for troubleshooting."
-        case .app: "Generated Slack, VS Code, Discord and Obsidian caches. Quit the app first. It may load more slowly next time."
-        case .installer: "Partial downloads may still be resumable. Moving one can force a fresh download."
-        case .store: "Projects can share these files. Use pnpm’s store management tools to prune unused packages."
-        case .backup: "Dates come from backup metadata when available. A backup may be the only copy. Use Manage Backups in Finder."
-        case .archive: "Keep releases and debug symbols for crash reports. Review builds in Xcode’s Organizer."
-        case .support: "Xcode may need these files to debug a connected device. Check the device version in Finder first."
-        case .simulator: "These devices are unavailable to the selected Xcode. Reinstall the runtime or review them in Devices and Simulators."
-        case .inactive: "Last boot dates come from Xcode. These stopped devices can contain unique test data. Review in Devices and Simulators."
-        case .runtime: "A newer runtime for this platform is installed. Review older test targets and disk usage in Xcode Settings."
-        }
     }
 }

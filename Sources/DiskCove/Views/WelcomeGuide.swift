@@ -32,7 +32,7 @@ struct WelcomeGuide: View {
                         tip("folder.badge.questionmark", "Choose which folders to allow", "macOS may ask for folder access. You can decline and review any skipped areas when the scan finishes.")
                     default:
                         Text("Review before you clean").font(.largeTitle.bold())
-                        tip("trash", "Check your selection", "Review the files before confirming. Moving them to Trash only frees space once you empty it.")
+                        tip("trash", "Check your selection", "Use Explain This Item for cleanup advice. Files in Trash still occupy space until you empty it.")
                         tip("clock.arrow.circlepath", "Know what you can undo", "Open Recovery Center in Activity to put back eligible files and folders. Some actions, like pruning Docker’s build cache, are permanent.")
                     }
                 }.id(step).transition(.opacity)

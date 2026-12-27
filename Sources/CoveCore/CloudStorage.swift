@@ -5,11 +5,13 @@ public struct CloudFile: Identifiable, Hashable, Sendable {
     public enum Status: Sendable { case downloaded, cloudOnly, uncertain }
     public var id: URL { url }
     public let url: URL
-    public let provider: CloudProvider
+    public let account: CloudAccount
+    public var provider: CloudProvider { account.provider }
     public let size: Int64
     public let allocated: Int64
     public let modified: Date
     public let status: Status
+    let complete: Bool
     public var canRelease: Bool { provider == .iCloud && status == .downloaded }
     fileprivate let stamp: Stamp
 }
@@ -51,13 +53,15 @@ public struct CloudStorage: Sendable {
     }
 
     private enum CloudError: LocalizedError {
-        case unavailable, unconfirmed
+        case unavailable, unconfirmed, unsafeRead
         var errorDescription: String? {
             switch self {
             case .unavailable:
                 "Choose a readable folder in iCloud Drive, Google Drive, Dropbox or OneDrive. Check Finder for access. Linked, protected and online-only folders are excluded."
             case .unconfirmed:
                 "macOS hasn’t confirmed this file is cloud-only. Check Finder and scan again."
+            case .unsafeRead:
+                "Couldn’t disable cloud downloads for this comparison. You can still scan file details."
             }
         }
     }
@@ -121,7 +125,7 @@ public struct CloudStorage: Sendable {
         }
     }
 
-    private func inspect(_ url: URL, info: stat, provider: CloudProvider) -> CloudFile? {
+    private func inspect(_ url: URL, info: stat, account: CloudAccount) -> CloudFile? {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_uid == getuid(),
               info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
               info.st_nlink == 1, info.st_flags & UInt32(UF_HIDDEN | UF_IMMUTABLE | SF_IMMUTABLE) == 0,
@@ -129,15 +133,16 @@ public struct CloudStorage: Sendable {
         // The iCloud sync API cannot establish upload or pin state for other providers.
         var state: CloudFile.Status = .uncertain
         if info.st_flags & UInt32(SF_DATALESS) != 0 { state = .cloudOnly }
-        else if provider == .iCloud { state = (try? status(url)) ?? .uncertain }
-        if state == .downloaded, !FileItem.eligible(info) || info.st_blocks == 0 || pinned(url) {
+        else if account.provider == .iCloud { state = (try? status(url)) ?? .uncertain }
+        let complete = state != .cloudOnly && FileItem(url, info: info).map(Downloads.isComplete) == true
+        if state == .downloaded, !complete || info.st_blocks == 0 || pinned(url) {
             state = .uncertain
         }
         guard let current = metadata(url), Stamp(current) == Stamp(info) else { return nil }
-        return CloudFile(url: url, provider: provider, size: info.st_size,
+        return CloudFile(url: url, account: account, size: info.st_size,
                          allocated: state == .cloudOnly ? 0 : info.st_blocks * 512,
                          modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)),
-                         status: state, stamp: Stamp(info))
+                         status: state, complete: complete, stamp: Stamp(info))
     }
 
     private func locations(_ folder: URL?, ignoring ignored: IgnoreList, skipped: inout Int) throws -> [(URL, CloudProvider)] {
@@ -176,6 +181,7 @@ public struct CloudStorage: Sendable {
         try Task.checkCancellation()
         var files = [CloudFile]()
         var totals = [CloudProvider: CloudTotals]()
+        var accounts = [CloudAccount: CloudTotals]()
         var total = CloudTotals()
         var first = [String: URL]()
         var copies = Set<URL>()
@@ -190,7 +196,8 @@ public struct CloudStorage: Sendable {
                 skipped += 1
                 continue
             }
-            let phase = "Checking \(provider.rawValue) metadata"
+            let account = CloudAccount(root: base, provider: provider)
+            let phase = "Checking \(account.name) metadata"
             progress(phase, examined)
             var stack = [start]
             while let dir = stack.popLast() {
@@ -202,6 +209,7 @@ public struct CloudStorage: Sendable {
                     continue
                 }
                 if totals[provider] == nil { totals[provider] = CloudTotals() }
+                if accounts[account] == nil { accounts[account] = CloudTotals() }
                 for url in entries {
                     try Task.checkCancellation()
                     if ignored.contains(url) { continue }
@@ -209,14 +217,15 @@ public struct CloudStorage: Sendable {
                     if examined.isMultiple(of: 128) { progress(phase, examined) }
                     guard let info = metadata(url), info.st_dev == device else { skipped += 1; continue }
                     if info.st_mode & S_IFMT == S_IFDIR { stack.append(url); continue }
-                    guard let file = inspect(url, info: info, provider: provider),
+                    guard let file = inspect(url, info: info, account: account),
                           file.allocated <= Int64.max - total.local, file.size <= Int64.max - total.logical
                     else { skipped += 1; continue }
                     files.append(file)
                     totals[provider]?.add(file)
+                    accounts[account]?.add(file)
                     total.add(file)
                     if file.allocated > 0 {
-                        // Never open a cloud file to compare contents or suggest an automatic selection.
+                        // The default metadata scan never opens file contents.
                         let key = "\(file.size)/\(url.lastPathComponent)"
                         if let other = first[key] { copies.insert(other); copies.insert(url) }
                         else { first[key] = url }
@@ -226,7 +235,66 @@ public struct CloudStorage: Sendable {
         }
         try Task.checkCancellation()
         files.sort { $0.allocated == $1.allocated ? $0.size > $1.size : $0.allocated > $1.allocated }
-        return CloudReport(folder: folder, files: files, skipped: skipped, providers: totals, total: total, possibleCopies: copies)
+        return CloudReport(folder: folder, files: files, skipped: skipped, providers: totals,
+                           accounts: accounts, total: total, possibleCopies: copies)
+    }
+
+    public func compareCopies(in folder: URL?, including local: URL?, scanner: Scanner,
+                              progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
+        try Task.checkCancellation()
+        // An item can become a placeholder between lstat and open. Keep this scope synchronous.
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let previous = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
+        guard previous >= 0, setiopolicy_np(policy, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw CloudError.unsafeRead }
+        defer { _ = setiopolicy_np(policy, IOPOL_SCOPE_THREAD, previous) }
+        guard getiopolicy_np(policy, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF else {
+            throw CloudError.unsafeRead
+        }
+        if let local {
+            guard scanner.permitsExplorerFolder(local),
+                  !local.pathComponents.starts(with: root.pathComponents),
+                  providers.map({ !local.pathComponents.starts(with: $0.pathComponents) }) ?? true
+            else { throw ScanError.unsupportedFolder }
+        }
+        var report = try scan(folder, ignoring: scanner.ignored, progress: progress)
+        let accounts = Set(report.accounts.keys.filter {
+            (try? $0.root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        })
+        var skipped = 0
+        var candidates = [FileItem]()
+        var cloud = [URL: CloudFile]()
+        for file in report.files where file.status != .cloudOnly {
+            try Task.checkCancellation()
+            guard accounts.contains(file.account), file.complete, file.allocated > 0,
+                  file.provider != .iCloud || file.canRelease,
+                  let info = metadata(file.url), Stamp(info) == file.stamp,
+                  let item = FileItem(file.url, info: info), Downloads.isComplete(item)
+            else { skipped += 1; continue }
+            candidates.append(item)
+            cloud[file.url] = file
+        }
+        if let local, !candidates.isEmpty {
+            let sizes = Set(candidates.map(\.size))
+            let files = try scanner.scan(.files(local), progress: progress)
+            skipped += files.skipped
+            for item in files.files where sizes.contains(item.size) {
+                try Task.checkCancellation()
+                guard scanner.permitsExplorerFolder(item.url.deletingLastPathComponent()),
+                      !FileManager.default.isUbiquitousItem(at: item.url)
+                else { skipped += 1; continue }
+                candidates.append(item)
+            }
+        }
+        progress("Comparing local file contents", 0)
+        let result = try Duplicates.find(in: candidates) { progress("Comparing local file contents", $0) }
+        let groups = result.groups.compactMap { group -> CloudComparison.Match? in
+            let matches = group.compactMap { cloud[$0.url] }
+            guard !matches.isEmpty else { return nil }
+            return .init(cloud: matches, local: group.filter { cloud[$0.url] == nil })
+        }
+        report.comparison = CloudComparison(groups: groups, localFolder: local, skipped: skipped + result.skipped)
+        return report
     }
 
     public func release(_ files: [CloudFile]) -> [CloudReceipt] {
@@ -236,7 +304,7 @@ public struct CloudStorage: Sendable {
                 let dir = file.url.deletingLastPathComponent()
                 guard file.canRelease, let device = safeFolder(dir, under: root),
                       let info = metadata(file.url), info.st_dev == device, Stamp(info) == file.stamp,
-                      inspect(file.url, info: info, provider: .iCloud) == file, safeFolder(dir, under: root) == device,
+                      inspect(file.url, info: info, account: file.account) == file, safeFolder(dir, under: root) == device,
                       let last = metadata(file.url), Stamp(last) == file.stamp else {
                     return CloudReceipt(file: file, failure: "The file, folder or sync status changed. Scan iCloud Drive again.")
                 }

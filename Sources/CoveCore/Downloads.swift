@@ -20,13 +20,19 @@ public enum Downloads {
                   (1...16).contains(fields[1].count),
                   fields.prefix(2).allSatisfy({ $0.allSatisfy { Unicode.Scalar($0).properties.isASCIIHexDigit } }),
                   let raw = String(bytes: fields[2], encoding: .utf8) else { return .unknown }
-            let name = raw.trimmingCharacters(in: .whitespaces)
-            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " ._+()-"))
-            guard (1...80).contains(name.utf8.count), name.unicodeScalars.allSatisfy(allowed.contains),
-                  name.rangeOfCharacter(from: .letters) != nil,
+            guard let name = appLabel(raw),
                   ![Self.unknown.title, Self.all.title].contains(where: { name.caseInsensitiveCompare($0) == .orderedSame })
             else { return .unknown }
             return .app(name)
+        }
+
+        static func appLabel(_ raw: String) -> String? {
+            guard raw.utf8.count <= 512 else { return nil }
+            let name = raw.trimmingCharacters(in: .whitespaces)
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " ._+()-"))
+            guard (1...80).contains(name.utf8.count), name.unicodeScalars.allSatisfy(allowed.contains),
+                  name.rangeOfCharacter(from: .letters) != nil else { return nil }
+            return name
         }
     }
 
@@ -36,15 +42,19 @@ public enum Downloads {
         var data = [UInt8](repeating: 0, count: 512)
         for file in report.files {
             try Task.checkCancellation()
-            // Read only the local quarantine tag. No URLs, browsing history or launch services database.
-            result[file.url] = try? Duplicates.withFile(file) { handle, _ -> Source in
-                let count = fgetxattr(handle.fileDescriptor, "com.apple.quarantine", &data, data.count, 0, 0)
-                guard count > 0 else { return .unknown }
-                return Source.reported(by: data.prefix(count))
-            }
+            result[file.url] = source(of: file, buffer: &data)
         }
         try Task.checkCancellation()
         return result
+    }
+
+    // Read only the local quarantine tag. No URLs, browsing history or launch services database.
+    static func source(of file: FileItem, buffer: inout [UInt8]) -> Source? {
+        try? Duplicates.withFile(file) { handle, _ -> Source in
+            let count = fgetxattr(handle.fileDescriptor, "com.apple.quarantine", &buffer, buffer.count, 0, 0)
+            guard count > 0 else { return .unknown }
+            return Source.reported(by: buffer.prefix(count))
+        }
     }
 
     public enum Category: String, CaseIterable, Sendable {

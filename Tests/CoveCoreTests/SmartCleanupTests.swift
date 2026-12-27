@@ -44,6 +44,10 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertNil(review.plan(selecting: []))
         XCTAssertNil(review.plan(selecting: keys.union([home.appending(path: "Downloads/image.png")])))
         let plan = try XCTUnwrap(review.plan(selecting: Set(entries.map(\.url))))
+        let insights = plan.sections.flatMap { section in section.items.map { section.insight(for: $0) } }
+        XCTAssertEqual(insights.map(\.advice), [.remove, .review, .review, .review, .review, .review, .keep])
+        XCTAssertTrue(insights.allSatisfy { $0.recovery == .receipt })
+        XCTAssertTrue(insights.contains { $0.source.contains("Google Chrome") })
         XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [home.appending(path: chrome + "/item").path])))
         XCTAssertTrue(plan.conflicts(with: IgnoreList(paths: [home.appending(path: "Downloads/image.png").path])))
     }

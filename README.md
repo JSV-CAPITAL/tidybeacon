@@ -21,7 +21,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.22.0
+## Getting around in 0.23.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -36,6 +36,12 @@ Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Do
 **Smart Scan** shows the current stage and elapsed time. A partial result identifies checks that were skipped. Scanning never moves files. TidyBeacon respects Reduce Motion for its scan animation and transitions.
 
 Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
+
+### Smart Insights
+
+Click the lightbulb **Explain This Item** in a cleanup or file review. The panel explains what TidyBeacon recognizes, what could happen if you remove the item, and whether to check Recovery Center or Finder. It gives one of three recommendations — **Keep**, **Review first** or **Consider removing**. Opening it never changes your selection.
+
+The rules use the scan category and local metadata. A matching app identifier, download label or Spotlight creator field can help identify an app, but cannot prove who created the file. Unknown and personal files get conservative advice. No file is uploaded for analysis. A suggested action is advisory. TidyBeacon checks eligibility again when you act, and only a verified receipt can enable Put Back.
 
 ### Cleanup Planner
 
@@ -60,8 +66,9 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | Space Explorer · ⌘O | Scan the startup disk, a local drive or a folder. Select files across folders, preview them and review growth in **What Grew?**. |
 | Duplicates · ⇧⌘D | Find exact copies by length, streaming SHA-256 and byte comparison. Preview a file or choose which copies to keep by modification date. |
 | Large & Old | Scan Downloads or a folder in your home directory. Combine size, age, file type and path filters. Choose modification or recorded last-use dates. |
-| Similar Images | Compare two images side by side. Check resolution, size, date and path, then choose which versions to keep. |
-| Cloud Cleanup | Compare four cloud providers, review likely local copies and release eligible iCloud downloads. |
+| Similar Images | Compare folder images and screenshots, see suggested keepers and review estimated savings before moving files to Trash. |
+| Apple Photos | Compare locally available Photos previews on request. Review selected images and the effect on synced devices before requesting removal through Photos. |
+| Cloud Cleanup | Inspect storage by account, verify matching contents across cloud and local files and release eligible iCloud downloads. |
 | Browser Privacy | Measure storage by browser, review profile caches, manage site data and inspect recent items. |
 | Mail Downloads | Review old local attachment copies after quitting Apple Mail. Only selected files move to Trash. |
 | AI Storage | Compare local models and review old assistant caches. Shared Ollama data, logs and temporary folders stay protected. |
@@ -152,9 +159,13 @@ The network path status comes from macOS. A connected path does not guarantee in
 
 ## Cloud Cleanup
 
-**Scan Cloud Storage** looks for iCloud Drive and recognized Google Drive, Dropbox and OneDrive folders in `~/Library/CloudStorage`. **Choose Folder** narrows the scan to one subtree. Accounts with the same provider are grouped. Custom locations outside these roots are excluded. macOS may request access. No account login or file download is requested by TidyBeacon.
+**Scan Cloud Storage** looks for iCloud Drive and recognized Google Drive, Dropbox and OneDrive folders in `~/Library/CloudStorage`. **Choose Folder** narrows the scan to one subtree. The **Account** picker separates each recognized sync root, including multiple accounts with the same provider. Empty or fully ignored contents contribute zero measured bytes. Custom locations outside these roots are excluded. macOS may request access. The initial scan reads metadata. TidyBeacon never asks for your cloud account credentials.
 
-Select a provider to compare **local** allocated bytes with **total** logical file sizes in this scan. Shared blocks, missing permissions and online-only folders can make these differ from actual savings or provider quota. Space Explorer also groups recognized cloud paths. Filter for local files of at least 100 MB, files last modified 90 or more days ago, or possible copies. A possible copy has the same filename and logical size as another local file. Contents can differ. No copy is selected automatically.
+Select a provider to compare **local** allocated bytes with **total** logical file sizes in this scan. Shared blocks, missing permissions and online-only folders can make these differ from actual savings or provider quota. Space Explorer also groups recognized cloud paths. Filter for local files of at least 100 MB, files last modified 90 or more days ago, or possible copies. **Possible local copies** share a name and logical size. Their contents can differ. **Online-only suggestions** highlights complete, large or old local files to review for offline access. Check upload and sync status with the provider first.
+
+**Compare Copies** rescans the current scope and clears the selection. Choose **Compare Cloud Files** or **Include Local Folder** to add an ordinary folder in your home directory. This reads eligible local contents, even when names differ. A matching SHA-256 digest is followed by a byte comparison. **Verified copies** groups include at least one cloud file. They describe the moment of comparison. Tags, permissions and later edits may differ. This scan leaves ordinary local files and third-party cloud files read-only.
+
+TidyBeacon blocks materialization of online-only files on the comparison thread. If macOS cannot apply that restriction, comparison stops. The scan skips placeholders, incomplete downloads, protected iCloud items and ineligible paths. Selecting a provider, account or filter changes the visible list only. No copy is selected automatically.
 
 For [Google Drive](https://support.google.com/drive/answer/12178485), [Dropbox](https://help.dropbox.com/sync/make-files-online-only) and [OneDrive](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-mac), reveal the file in Finder. Check that sync is complete and use the provider’s online-only control if available. Deleting a synced file can delete it everywhere. TidyBeacon has no removal action for these providers.
 
@@ -297,9 +308,23 @@ Choose **Last Used** to look up local Spotlight dates for this scan. TidyBeacon 
 
 **Select Shown** and **Deselect Shown** affect all matching files in the selected category, including rows below the fold. Changing filters preserves your choices. The footer flags hidden selections and **Review Selection** lists every selected path. Check unique originals carefully. Moving synced files can affect other devices.
 
+### Similar images and screenshots
+
 **Similar Images** searches for close visual matches such as resized and recompressed images. Click a thumbnail to compare two versions side by side. In larger groups, use the arrow keys to change the right image or hold Option while pressing an arrow key to change the left image. Each side skips the other image. **Select for Trash** updates the gallery, and **Done** returns to it. TidyBeacon locks the last remaining image in each group and rechecks both files before a move. Color, brightness and aspect ratio can match across different photos, so review the images yourself.
 
-The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supported by macOS, up to 48 MiB, 64 megapixels and 16,384 pixels per side. Low-detail photos and unreadable files can be skipped. The search limits comparisons in crowded groups. Photos libraries and cloud placeholders are excluded.
+The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supported by macOS, up to 48 MiB, 64 megapixels and 16,384 pixels per side. Low-detail photos and unreadable files can be skipped. The search limits comparisons in crowded groups. Folder scans skip Photos libraries and cloud placeholders. Use the separate **Apple Photos** tool for library images.
+
+**Prefer** chooses which image to suggest keeping in each group. **Best balance** weighs pixel count and edge detail in comparable previews. You can also prefer the most pixels, strongest edges, oldest or newest date. Edge contrast can favor text or noise. Enlargement can add pixels without real detail. Dates reflect file modification in folder scans and creation in Photos. Check the actual previews before deciding.
+
+**Screenshots only** filters similar screenshot groups. TidyBeacon uses Photos metadata, Spotlight or common screenshot filename prefixes. **Select Extras** selects the other eligible images in visible groups you haven’t started. Switching preferences won’t replace existing choices. The review includes selections hidden by a filter. Group estimates use allocated bytes for local files. Moving them to Trash leaves that space occupied.
+
+### Apple Photos
+
+Choose **Storage → Apple Photos → Scan Apple Photos**. This is a separate, manual PhotoKit request. Smart Scan and background checks never ask for Photos access. If access is denied, review **System Settings → Privacy & Security → Photos** or choose a folder in Similar Images.
+
+The scan compares up to 10,000 recent accessible images using local previews with network downloads disabled. It skips hidden photos, low-detail images and unavailable previews. Favorites, edits, bursts, Live Photos and unsupported formats cannot be selected for removal. Media sizes appear when Photos provides them and do not predict space freed on this Mac.
+
+**Review Removal** shows images to keep and remove together. You must acknowledge the sync warning before choosing **Remove from Photos**. TidyBeacon rechecks affected images, permissions and retained matches before submitting a change to Photos. It never edits the library package. With iCloud Photos, removals can affect every synced device. Check **Recently Deleted** in Photos for recovery. TidyBeacon’s Trash and Recovery Center cannot restore library photos. Successful requests record a count in Activity without photo names or library identifiers.
 
 ## Review before moving files to Trash
 
@@ -365,7 +390,7 @@ The scan estimates unused, unshared build cache older than seven days. After **R
 
 ## Contributing
 
-File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files, locally signed test bundles and simulated moves, privacy resets, cloud providers, launch settings, catalogs and Homebrew commands. They leave installed apps, privacy decisions, startup settings, iCloud files and Trash alone.
+File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Keep new cleanup rules narrow and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files, locally signed test bundles and simulated moves, photo metadata and thumbnail checks, privacy resets, cloud providers, launch settings, catalogs and Homebrew commands. They leave installed apps, privacy decisions, startup settings, iCloud files and Trash alone.
 
 ```sh
 swift test -Xswiftc -warnings-as-errors

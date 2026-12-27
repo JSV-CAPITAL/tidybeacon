@@ -48,6 +48,54 @@ final class SimilarImagesTests: XCTestCase {
         XCTAssertNil(SimilarImages.preview(original, maxPixelSize: 0))
     }
 
+    func testSuggestionsSeparateScreenshotsPreserveChoicesAndMatchTrashPlan() throws {
+        let home = try fixture()
+        let dir = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        for name in ["Original", "Screenshot 1", "Small", "Screen Shot 2"] {
+            let file = try image(dir, name + ".png", width: name == "Original" || name == "Screenshot 1" ? 320 : 128)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: name == "Small" ? 1_700_000_000 : 1_600_000_000)], ofItemAtPath: file.url.path)
+        }
+        let report = try CoveCore.Scanner(home: home).scan(.similar(dir))
+        let groups = report.photoGroups
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertTrue(groups.allSatisfy { Set($0.map(\.quality.screenshot)).count == 1 })
+        let images = try XCTUnwrap(groups.first { $0.first?.quality.screenshot == false })
+        let original = try XCTUnwrap(PhotoPreference.balanced.keeper(in: images))
+        XCTAssertEqual(original.name, "Original.png")
+        XCTAssertEqual(PhotoPreference.oldest.keeper(in: images)?.id, original.id)
+        XCTAssertEqual(PhotoPreference.newest.keeper(in: images)?.name, "Small.png")
+        let extras = PhotoPreference.resolution.extras(in: groups, keeping: [])
+        XCTAssertEqual(Set(extras.map(\.name)), ["Small.png", "Screen Shot 2.png"])
+        let plan = try XCTUnwrap(TrashPlan(report: report, selection: Set(extras.compactMap(\.file?.url))))
+        XCTAssertEqual(plan.bytes, CleanupOutcome.total(extras.map(\.size)))
+        let kept = PhotoPreference.balanced.extras(in: groups, keeping: [original.id])
+        XCTAssertEqual(kept.map(\.name), ["Screen Shot 2.png"])
+        let filtered = report.excluding(IgnoreList(paths: [try XCTUnwrap(original.file).url.path]))
+        XCTAssertEqual(filtered.photoGroups.count, 1)
+        XCTAssertTrue(filtered.photoGroups.first?.first?.quality.screenshot == true)
+    }
+
+    func testSharpnessUsesEdgesAndBulkSelectionProtectsLibraryAssets() throws {
+        let dir = try fixture()
+        func choice(_ name: String, flat: Bool, locked: Bool = false) throws -> PhotoCandidate {
+            let file = try image(dir, name + ".png", flat: flat)
+            let preview = try XCTUnwrap(SimilarImages.preview(file, maxPixelSize: 128))
+            let quality = PhotoQuality(preview.image, width: 320, height: 160, screenshot: false)
+            return PhotoCandidate(asset: .init(id: name, name: name, width: 320, height: 160,
+                                               protection: locked ? "Favorite" : nil), quality: quality)
+        }
+        let blurred = try choice("soft", flat: true)
+        let sharp = try choice("sharp", flat: false)
+        let favorite = try choice("favorite", flat: true, locked: true)
+        let group = [blurred, favorite, sharp]
+        XCTAssertGreaterThan(sharp.quality.detail, blurred.quality.detail)
+        XCTAssertEqual(PhotoPreference.sharpest.keeper(in: group)?.id, sharp.id)
+        XCTAssertEqual(PhotoPreference.balanced.extras(in: [group], keeping: []).map(\.id), [blurred.id])
+        XCTAssertTrue(PhotoPreference.oldest.extras(in: [group], keeping: []).isEmpty)
+        XCTAssertTrue(PhotoPreference.sharpest.extras(in: [group], keeping: [sharp.id]).isEmpty)
+    }
+
     func testBrokenChangedAndLinkedImagesStayOutOfResults() throws {
         let dir = try fixture()
         let original = try image(dir, "original.png")

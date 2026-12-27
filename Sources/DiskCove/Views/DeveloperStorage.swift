@@ -140,7 +140,7 @@ private struct XcodeReview: View {
 
     var body: some View {
         let picked = items.filter { selected.contains($0.url) }
-        ToolList(workspace: workspace, items: items, selection: $selected)
+        ToolList(workspace: workspace, items: items, tool: .xcode, selection: $selected)
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(picked.count) selected · \(bytes(picked.reduce(0) { $0 + ($1.bytes ?? 0) }))").font(.headline)

@@ -38,7 +38,7 @@ struct CloudReview: View {
             VStack(spacing: 16) {
                 ScanEmblem(symbol: "icloud")
                 Text("See which cloud files use local storage").font(.title.bold())
-                Text("Compare iCloud Drive, Google Drive, Dropbox and OneDrive on this Mac. TidyBeacon reads file details without opening files or requesting downloads. macOS may ask for access.")
+                Text("See storage by account in iCloud Drive, Google Drive, Dropbox and OneDrive. Scan file details first, then optionally compare local contents to verify copies. macOS may ask for access.")
                     .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
                 HStack {
@@ -63,12 +63,16 @@ private struct CloudFiles: View {
     @State private var query = ""
     @State private var selected = Set<URL>()
     @State private var provider: CloudProvider?
+    @State private var account: CloudAccount?
     @State private var filter = CloudReport.Filter.all
     @State private var showDetails = false
+    @State private var showOptions = false
+    @State private var showMatches = true
 
     private var visibleFiles: [CloudFile] {
         let files = report.files.filter {
-            (provider == nil || provider == $0.provider) && report.matches($0, filter: filter)
+            (provider == nil || provider == $0.provider) && (account == nil || account == $0.account)
+                && report.matches($0, filter: filter)
                 && (query.isEmpty || $0.url.path.localizedCaseInsensitiveContains(query))
         }
         if filter == .copies {
@@ -80,6 +84,50 @@ private struct CloudFiles: View {
     }
 
     var body: some View {
+        HStack {
+            if let comparison = report.comparison {
+                Picker("Results", selection: $showMatches) {
+                    Text("Files").tag(false)
+                    Text("Verified copies (\(comparison.groups.count))").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            } else {
+                Text("Find identical files, even with different names.").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Compare Copies…") { showOptions = true }
+                .disabled(workspace.locked)
+                .confirmationDialog("Compare files stored on this Mac?", isPresented: $showOptions, titleVisibility: .visible) {
+                    Button("Compare Cloud Files") { compare(nil) }
+                    Button("Include Local Folder…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.resolvesAliases = false
+                        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+                        panel.message = "Choose a regular local folder inside your home. Matching files here are read-only."
+                        panel.prompt = "Compare"
+                        if panel.runModal() == .OK, let local = panel.url { compare(local) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This rescans the entire current scope, clears selections and reads eligible local contents. Filters don’t limit comparison. Online-only files are skipped. No files are moved or deleted.")
+                }
+        }
+        if let comparison = report.comparison, showMatches {
+            matches(comparison)
+            if report.providers[.iCloud] != nil { selection(comparison.groups.flatMap(\.cloud)) }
+        } else {
+            files
+        }
+    }
+
+    private func compare(_ local: URL?) {
+        workspace.runScan(.cloud) { [folder = report.folder, cloud = workspace.cloud] scanner, progress in
+            try cloud.compareCopies(in: folder, including: local, scanner: scanner, progress: progress)
+        } receive: { workspace.cloudReport = $0 }
+    }
+
+    @ViewBuilder private var files: some View {
         let visible = visibleFiles
         HStack(spacing: 8) {
             if report.providers.count > 1 { card(nil, report.total) }
@@ -87,16 +135,36 @@ private struct CloudFiles: View {
                 if let totals = report.providers[client] { card(client, totals) }
             }
         }
+        let accounts = report.accounts.keys.filter { provider == nil || $0.provider == provider }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let totals = account.flatMap { report.accounts[$0] } ?? provider.flatMap { report.providers[$0] } ?? report.total
+        HStack {
+            if accounts.count > 1 {
+                Picker("Account", selection: Binding(get: { account }, set: { newValue in
+                    if filter == .eligible && newValue != nil && newValue?.provider != .iCloud { filter = .all }
+                    account = newValue
+                })) {
+                    Text("All accounts").tag(nil as CloudAccount?)
+                    ForEach(accounts, id: \.self) { item in
+                        Text(item.name).tag(Optional(item))
+                    }
+                }.frame(maxWidth: 330)
+            } else if let only = accounts.first {
+                Text(only.name).lineLimit(1).truncationMode(.middle).help(only.root.path)
+            }
+            Spacer()
+            Text("\(bytes(totals.local)) local · \(bytes(totals.logical)) total")
+                .monospacedDigit().fixedSize()
+        }.font(.callout)
         HStack {
             TextField("Search files", text: $query)
             Picker("Show", selection: $filter) {
                 ForEach(CloudReport.Filter.allCases, id: \.self) { choice in
-                    if choice != .eligible || (report.providers[.iCloud] != nil && (provider == nil || provider == .iCloud)) {
+                    if choice != .eligible || (report.providers[.iCloud] != nil && (activeProvider == nil || activeProvider == .iCloud)) {
                         Text(choice.rawValue).tag(choice)
                     }
                 }
             }.fixedSize()
-            let totals = provider.flatMap { report.providers[$0] } ?? report.total
             Text("\(totals.online.formatted()) cloud only · \(totals.protected.formatted()) protected")
                 .font(.callout).foregroundStyle(.secondary).fixedSize()
             Button { showDetails.toggle() } label: { Image(systemName: "info.circle") }
@@ -105,6 +173,10 @@ private struct CloudFiles: View {
                     Text("Local counts allocated blocks. Total adds the full file sizes visible in this scan. Actual disk savings can vary.\n\nOnly fully uploaded, current iCloud files marked removable can be selected. Shared files, detected pins, sync errors and uncertain states stay protected. Check Keep Downloaded in Finder before removing anything you need offline.")
                         .fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 330)
                 }
+        }
+        if filter == .suggestions {
+            Text("At least 100 MB on disk or unchanged for 90 days. Check sync and keep anything you need offline.")
+                .font(.callout)
         }
         Text(guidance).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if visible.isEmpty {
@@ -125,21 +197,62 @@ private struct CloudFiles: View {
         }
     }
 
+    @ViewBuilder private func matches(_ comparison: CloudComparison) -> some View {
+        if let folder = comparison.localFolder {
+            Label("Includes \(shortPath(folder))", systemImage: "folder").lineLimit(1).truncationMode(.middle).help(folder.path)
+        }
+        Text("The contents matched byte for byte at comparison time. Tags and permissions can differ. Removing an iCloud download keeps the original online. Deleting a synced file in Finder can delete it everywhere.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if comparison.skipped > 0 {
+            Text("\(comparison.skipped.formatted()) changed, protected or unreadable entries skipped during comparison.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if comparison.groups.isEmpty {
+            ContentUnavailableView("No matching local contents", systemImage: "doc.on.doc",
+                description: Text("Only groups containing a cloud file are shown. Online-only files were excluded."))
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(comparison.groups) { group in
+                        Label("\(group.cloud.count + group.local.count) identical files · \(bytes(group.cloud[0].size)) each",
+                              systemImage: "checkmark.circle")
+                            .font(.headline).foregroundStyle(Color.ocean).padding(14)
+                        ForEach(group.cloud) { file in row(file) }
+                        ForEach(group.local) { file in
+                            HStack {
+                                Label(shortPath(file.url), systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                                    .help(file.url.path)
+                                Spacer()
+                                Text("Local folder · read-only").font(.callout).foregroundStyle(.secondary)
+                                RevealButton(url: file.url)
+                            }.padding(16)
+                        }
+                        Divider()
+                    }
+                }
+            }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private var activeProvider: CloudProvider? {
+        account?.provider ?? provider ?? (report.providers.count == 1 ? report.providers.keys.first : nil)
+    }
+
     private var guidance: String {
-        if filter == .copies { return "These local files share a name and full file size with another scanned file. Contents can differ." }
-        let client = report.providers.count == 1 ? report.providers.keys.first : provider
-        switch client {
+        if filter == .copies { return "Matching names and sizes only. Choose Compare Copies to verify local contents." }
+        switch activeProvider {
         case .google: return "Check sync in Google Drive, then use Finder to review offline availability. Deleting a file can remove it everywhere."
         case .dropbox: return "After sync finishes, right-click in Finder and choose Make online-only if available. Avoid Delete."
         case .oneDrive: return "After sync finishes, right-click in Finder and choose Free up space if available. Avoid Delete."
-        case .iCloud: return "Check Keep Downloaded in Finder. Leave files you need offline unchecked."
-        case nil: return "Select a drive to review it. Only verified iCloud downloads can be removed here."
+        case .iCloud: return "Removing a download keeps the original in iCloud. Check Keep Downloaded in Finder first."
+        case nil: return "Only iCloud downloads can be removed here. Choose a provider for Finder instructions."
         }
     }
 
     private func card(_ client: CloudProvider?, _ totals: CloudTotals) -> some View {
         let active = provider == client || report.providers.count == 1
         return Button {
+            account = nil
             provider = client
             if filter == .eligible && client != nil && client != .iCloud { filter = .all }
         } label: {
@@ -199,7 +312,7 @@ private struct CloudFiles: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
                 Text(file.modified.formatted(date: .abbreviated, time: .omitted)).help("Last modified")
-                Text(file.canRelease ? "Removable" : remote ? "Cloud only" : "Check in Finder")
+                Text(file.canRelease ? "Local download" : remote ? "Cloud only" : "Check in Finder")
                     .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .trailing, spacing: 4) {

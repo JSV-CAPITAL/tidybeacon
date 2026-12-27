@@ -50,6 +50,7 @@ struct Inspection<Value: Sendable, Content: View>: View {
 struct ToolList: View {
     let workspace: Workspace
     let items: [ToolItem]
+    let tool: ItemInsight.Tool
     @Binding var selection: Set<URL>
 
     var body: some View {
@@ -70,6 +71,7 @@ struct ToolList: View {
                         Text(item.modified.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(.secondary)
                         if let size = item.bytes { Text(bytes(size)).monospacedDigit().frame(minWidth: 68, alignment: .trailing) }
                         IgnoreButton(workspace: workspace, url: item.url)
+                        InsightButton(url: item.url) { .tool(item, in: tool) }
                         RevealButton(url: item.url)
                     }.padding(.horizontal, 16).frame(height: 64)
                     Divider().padding(.leading, 16)

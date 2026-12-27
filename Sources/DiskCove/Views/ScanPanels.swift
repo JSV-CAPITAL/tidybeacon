@@ -30,6 +30,9 @@ struct StartPanel: View {
             Text(details).font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
                 .foregroundStyle(.secondary).frame(maxWidth: 430)
             HStack {
+                if page == .similar && !workspace.scanning {
+                    Button("Apple Photos…") { workspace.page = .photos }
+                }
                 if page == .files && !workspace.scanning {
                     Button("Scan Downloads") {
                         workspace.start(.files(FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)))
@@ -71,7 +74,7 @@ struct StartPanel: View {
         switch page {
         case .downloads: "See what takes up space in Downloads. Group by type or source app, filter by age, preview files and choose what to move to Trash."
         case .files: "Start with Downloads or choose a folder. Combine size, file type and age to find large files you rarely use. Switch to Last Used to check Spotlight dates."
-        case .similar: "Find resized or lightly edited versions of local photos in a folder. Compare previews before deciding what to keep. Photos libraries and cloud placeholders are skipped."
+        case .similar: "Compare photos and screenshots in a local folder. See which version looks sharper or has more pixels. Use Apple Photos for a separate library scan."
         case .cleanup: "Look for app caches and logs at least 30 days old, and installers at least a week old in Downloads. Review browser profiles separately in Browser Privacy."
         case .space: "Choose a folder inside your home directory. Explore the storage map or save a baseline in What Grew? to compare later. Your files stay in place."
         default: "Choose a folder inside your home directory. TidyBeacon compares file contents byte by byte and leaves at least one copy in each group. Tags and other metadata can differ."

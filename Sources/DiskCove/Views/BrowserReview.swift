@@ -73,7 +73,7 @@ struct BrowserReview: View {
                         Text("\(name) · \(size(report.profiles[name] ?? []))")
                     }
                 }
-                ToolList(workspace: workspace, items: visible, selection: $selected)
+                ToolList(workspace: workspace, items: visible, tool: .browser, selection: $selected)
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(picked.count) selected · \(size(picked))").font(.headline)

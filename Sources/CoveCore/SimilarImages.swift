@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreServices
 import Foundation
 import ImageIO
 
@@ -32,21 +33,25 @@ public enum SimilarImages {
         }
     }
 
-    private struct Fingerprint {
+    struct Fingerprint: Equatable, Sendable {
         let aspect: Double
         let pixels: [UInt8]
         let hash: UInt64
 
         init?(_ file: FileItem) {
-            guard let preview = SimilarImages.preview(file, maxPixelSize: 128),
-                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+            guard let preview = SimilarImages.preview(file, maxPixelSize: 128) else { return nil }
+            self.init(preview.image, width: preview.width, height: preview.height)
+        }
+
+        init?(_ image: CGImage, width: Int, height: Int) {
+            guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
                   let context = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
                       bytesPerRow: 64, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                   let buffer = context.data else { return nil }
             context.interpolationQuality = .high
             context.setBlendMode(.copy)
-            context.draw(preview.image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
-            aspect = log(Double(preview.width) / Double(preview.height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            aspect = log(Double(width) / Double(height))
             pixels = withExtendedLifetime(context) {
                 Array(UnsafeBufferPointer(start: buffer.assumingMemoryBound(to: UInt8.self), count: 1024))
             }
@@ -86,12 +91,38 @@ public enum SimilarImages {
         return left.close(to: right, radius: 2) && a.isCurrent() && b.isCurrent()
     }
 
+    struct Index<Item> {
+        private(set) var groups: [[Item]] = []
+        private var anchors: [Fingerprint] = []
+        private var index: [Int: [Int]] = [:]
+
+        mutating func insert(_ item: Item, image: Fingerprint, screenshot: Bool) {
+            // Limit work in crowded buckets. A half-radius around one anchor keeps every pair close.
+            let keys = (0..<4).map { band in
+                (screenshot ? 1 << 19 : 0) | (band << 16) | Int((image.hash >> (band * 16)) & 0xffff)
+            }
+            var match: Int?
+            for key in keys {
+                if let id = index[key]?.suffix(128).first(where: { anchors[$0].close(to: image, radius: 1) }) {
+                    match = id
+                    break
+                }
+            }
+            if let match {
+                groups[match].append(item)
+            } else {
+                for key in keys { index[key, default: []].append(groups.count) }
+                anchors.append(image)
+                groups.append([item])
+            }
+        }
+    }
+
     public static func find(
-        in files: [FileItem], progress: @Sendable (Int) -> Void = { _ in }
+        in files: [FileItem], measured: (URL, PhotoQuality) -> Void = { _, _ in },
+        progress: @Sendable (Int) -> Void = { _ in }
     ) throws -> (groups: [[FileItem]], skipped: Int) {
-        var groups: [[FileItem]] = []
-        var anchors: [Fingerprint] = []
-        var index: [Int: [Int]] = [:]
+        var index = Index<(FileItem, PhotoQuality)>()
         var seen = Set<Stamp>()
         var examined = 0
         var skipped = 0
@@ -102,35 +133,26 @@ public enum SimilarImages {
             if examined.isMultiple(of: 8) { progress(examined) }
             guard let info = metadata(file.url), file.matches(info) else { skipped += 1; continue }
             guard seen.insert(Stamp(info)).inserted else { continue }
-            guard let image = autoreleasepool(invoking: { Fingerprint(file) }) else { skipped += 1; continue }
+            guard let preview = autoreleasepool(invoking: { preview(file, maxPixelSize: 128) }),
+                  let image = Fingerprint(preview.image, width: preview.width, height: preview.height)
+            else { skipped += 1; continue }
 
-            // Limit work in crowded buckets. A half-radius around one anchor keeps every pair close.
-            let keys = (0..<4).map { band in
-                (band << 16) | Int((image.hash >> (band * 16)) & 0xffff)
-            }
-            var match: Int?
-            for key in keys {
-                if let id = index[key]?.suffix(128).first(where: { anchors[$0].close(to: image, radius: 1) }) {
-                    match = id
-                    break
-                }
-            }
-            if let match {
-                groups[match].append(file)
-            } else {
-                for key in keys { index[key, default: []].append(groups.count) }
-                anchors.append(image)
-                groups.append([file])
-            }
+            let name = file.url.deletingPathExtension().lastPathComponent.lowercased()
+            let screenshot = name.hasPrefix("screenshot") || name.hasPrefix("screen shot ")
+                || MDItemCreateWithURL(nil, file.url as CFURL).flatMap {
+                    MDItemCopyAttribute($0, "kMDItemIsScreenCapture" as CFString) as? Bool
+                } == true
+            let detail = PhotoQuality(preview.image, width: preview.width, height: preview.height, screenshot: screenshot)
+            index.insert((file, detail), image: image, screenshot: screenshot)
         }
         progress(examined)
         try Task.checkCancellation()
         var result: [[FileItem]] = []
-        for group in groups where group.count > 1 {
+        for group in index.groups where group.count > 1 {
             var current: [FileItem] = []
-            for file in group {
+            for (file, detail) in group {
                 try Task.checkCancellation()
-                if file.isCurrent() { current.append(file) } else { skipped += 1 }
+                if file.isCurrent() { current.append(file); measured(file.url, detail) } else { skipped += 1 }
             }
             if current.count > 1 { result.append(current.sorted { $0.size > $1.size }) }
         }

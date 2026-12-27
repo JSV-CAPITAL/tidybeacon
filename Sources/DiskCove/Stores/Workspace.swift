@@ -71,6 +71,9 @@ final class Workspace {
         let current = CareCheck.updates(displayedVersions(versions), enabled: true)
         return report.checks.map { $0.id == .updates ? current : $0 }
     }
+    var libraryScan: LibraryScan?
+    var libraryPicks = Set<String>()
+    var reviewingPhotos = false
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?
     var malware = MalwareScanner()
@@ -185,7 +188,7 @@ final class Workspace {
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
-    var reviewing: Bool { plan != nil || toolRequest != nil || showingGuide || pendingReview != nil }
+    var reviewing: Bool { plan != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
     var locked: Bool { moving || scanning || reviewing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
@@ -346,6 +349,35 @@ final class Workspace {
         let fromSummary = page == .overview && showingSummary
         page = destination
         if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
+    }
+
+    func scanLibrary() {
+        runScan(.photos) { _, progress in
+            try await LibraryScan.scan(progress: progress)
+        } receive: {
+            self.libraryScan = $0
+            self.libraryPicks.removeAll()
+        }
+    }
+
+    func removePhotos(_ ids: Set<String>, from scan: LibraryScan) {
+        guard reviewingPhotos, !moving, !scanning, scan.date == libraryScan?.date,
+              !ids.isEmpty, ids == libraryPicks else { return }
+        reviewingPhotos = false
+        beginOperation("Verifying images with Apple Photos")
+        Task {
+            do {
+                try await PhotoLibrary.delete(groups: scan.groups.map { $0.compactMap(\.asset) }, selected: ids)
+                libraryScan = nil
+                libraryPicks.removeAll()
+                await finish([ActivityRecord(.photos, title: "\(ids.count) \(ids.count == 1 ? "image" : "images") in Apple Photos")])
+            } catch {
+                moving = false
+                startedAt = nil
+                diskBefore = nil
+                self.error = "Photos didn’t confirm removal. Check your library before retrying. \(error.localizedDescription)"
+            }
+        }
     }
 
     func scanCloud(_ folder: URL? = nil) {

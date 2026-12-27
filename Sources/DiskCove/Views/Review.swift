@@ -174,6 +174,7 @@ struct Review: View {
                             }
                             QuickLookButton(file: file, workspace: workspace, preview: $preview)
                         }
+                        InsightButton(url: file.url) { report.insight(for: file, kind: group.kind) }
                         RevealButton(url: file.url)
                     }.padding(.horizontal, 18).padding(.leading, 20).frame(height: 54)
                 }

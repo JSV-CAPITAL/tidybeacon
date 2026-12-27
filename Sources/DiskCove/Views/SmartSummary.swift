@@ -278,6 +278,7 @@ struct SmartSummary: View {
                     Spacer()
                     Text(bytes(file.bytes)).monospacedDigit()
                     if file.keeper != nil || kind == .largeFiles, let item = file.previewFile { QuickLookButton(file: item, workspace: workspace, preview: $preview) }
+                    InsightButton(url: file.url) { section.insight(for: file) }
                     RevealButton(url: file.url)
                 }.padding(.leading, 46).padding(.trailing, 16).padding(.vertical, 4)
                 Divider()

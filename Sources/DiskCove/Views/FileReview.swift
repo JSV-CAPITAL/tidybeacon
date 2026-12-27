@@ -188,6 +188,7 @@ struct FileReview: View {
                                     .lineLimit(1).frame(width: 90, alignment: .leading).help(label)
                             }
                             QuickLookButton(file: file, workspace: workspace, preview: $preview)
+                            InsightButton(url: file.url) { report.insight(for: file) }
                             RevealButton(url: file.url)
                         }.padding(.horizontal, 14).frame(height: 58)
                         Divider().padding(.leading, 52)

@@ -65,6 +65,7 @@ public struct Report: Sendable {
     var folders: [(url: URL, stamp: Stamp)] = []
     public var roots: [URL] { folders.map(\.url) }
     public internal(set) var groups: [Group] = []
+    public internal(set) var photoDetails: [URL: PhotoQuality] = [:]
     public internal(set) var files: [FileItem] = []
     public var examined = 0
     public internal(set) var ignored = 0
@@ -86,6 +87,7 @@ public struct Report: Sendable {
             return false
         }
         result.files = files.filter(kept)
+        result.photoDetails = photoDetails.filter { !rules.contains($0.key) }
         result.groups = groups.compactMap { group in
             let remaining = group.files.filter(kept)
             let comparing = group.kind == .copies || group.kind == .similar
@@ -145,7 +147,9 @@ public struct Scanner: Sendable {
         if case .similar = report.scope {
             kind = .similar
             progress("Comparing images", 0)
-            result = try SimilarImages.find(in: files) { progress("Comparing images", $0) }
+            result = try SimilarImages.find(in: files, measured: { report.photoDetails[$0] = $1 }) {
+                progress("Comparing images", $0)
+            }
         } else {
             kind = .copies
             progress("Comparing file contents", 0)

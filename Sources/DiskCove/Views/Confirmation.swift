@@ -104,6 +104,7 @@ struct ToolConfirmation: View {
                                     }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                     Spacer()
                                     Text(bytes(item.bytes)).monospacedDigit().fixedSize()
+                                    InsightButton(url: item.url) { section.insight(for: item) }
                                     RevealButton(url: item.url)
                                 }
                                 Divider()

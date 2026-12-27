@@ -24,13 +24,15 @@ public struct SmartCleanup: Sendable {
         public let title: String
         public let previewFile: FileItem?
         public let keeper: FileItem?
-        fileprivate let tool: ToolItem?
+        let tool: ToolItem?
+        let advancedKind: AdvancedStorage.Kind?
     }
 
     public struct Section: Identifiable, Sendable {
         public let id: Category
         public let items: [Entry]
         public let bytes: Int64
+        let home: URL
     }
 
     public let sections: [Section]
@@ -38,12 +40,12 @@ public struct SmartCleanup: Sendable {
     public let bytes: Int64
     private let smart: SmartReport
 
-    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [ToolItem] = []) throws {
+    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [AdvancedStorage.Entry] = []) throws {
         self.smart = smart
         var seen = Set<String>()
         var sections = [Section]()
         // A selected cache owns the whole tree. Never offer individual files within it.
-        let roots = Set((browsers + smart.xcode + advanced).map { $0.url.path })
+        let roots = Set((browsers + smart.xcode + advanced.compactMap(\.selection)).map { $0.url.path })
         let shortestRoot = roots.map(\.utf8.count).min() ?? Int.max
         func append(_ category: Category, _ entries: [Entry]) throws {
             let items = try entries.filter { entry in
@@ -57,17 +59,16 @@ public struct SmartCleanup: Sendable {
                 return seen.insert(path).inserted
             }
             guard !items.isEmpty else { return }
-            sections.append(Section(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }))
+            sections.append(Section(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: smart.cleanup.home))
         }
         func files(_ items: [FileItem], keeping: [URL: FileItem] = [:]) -> [Entry] {
             items.map { Entry(url: $0.url, bytes: $0.allocated, title: $0.url.lastPathComponent,
-                              previewFile: $0, keeper: keeping[$0.url], tool: nil) }
+                              previewFile: $0, keeper: keeping[$0.url], tool: nil, advancedKind: nil) }
         }
-        func tools(_ items: [ToolItem]) -> [Entry] {
-            items.compactMap { item in
-                guard let bytes = item.bytes, bytes > 0 else { return nil }
-                return Entry(url: item.url, bytes: bytes, title: item.label, previewFile: nil, keeper: nil, tool: item)
-            }
+        func tool(_ item: ToolItem, _ kind: AdvancedStorage.Kind?) -> Entry? {
+            guard let bytes = item.bytes, bytes > 0 else { return nil }
+            return Entry(url: item.url, bytes: bytes, title: item.label, previewFile: nil, keeper: nil,
+                         tool: item, advancedKind: kind)
         }
         for group in smart.suggestions {
             let category: Category
@@ -79,11 +80,11 @@ public struct SmartCleanup: Sendable {
             }
             try append(category, files(group.files, keeping: group.keepers))
         }
-        try append(.advanced, tools(advanced))
-        try append(.browser, tools(browsers))
+        try append(.advanced, advanced.compactMap { entry in entry.selection.flatMap { tool($0, entry.kind) } })
+        try append(.browser, browsers.compactMap { tool($0, nil) })
         try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
-        try append(.xcode, tools(smart.xcode))
-        try append(.mail, tools(mail))
+        try append(.xcode, smart.xcode.compactMap { tool($0, nil) })
+        try append(.mail, mail.compactMap { tool($0, nil) })
         if let report = smart.files, smart.largeOrOld.count > 0 {
             // A second cleanup category must never offer a keeper from either comparison.
             var compared = Set<URL>()
@@ -119,7 +120,7 @@ public struct SmartCleanup: Sendable {
                 plans.append(plan)
             }
             if section.id == .installers { installers.formUnion(items.map(\.url)) }
-            groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }))
+            groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: section.home))
         }
         guard groups.reduce(0, { $0 + $1.items.count }) == selection.count else { return nil }
         if !files.isEmpty {

@@ -217,7 +217,7 @@ public extension Scanner {
         ]
         try Task.checkCancellation()
         let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
-                                       advanced: advanced?.entries.compactMap(\.selection) ?? [])
+                                       advanced: advanced?.entries ?? [])
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           malware: threats, startup: helpers, startupFlags: flags, heavyApps: samples.apps, updates: updates,
                           unusedApps: unused, leftovers: remnants?.items ?? [], checks: checks, date: .now)

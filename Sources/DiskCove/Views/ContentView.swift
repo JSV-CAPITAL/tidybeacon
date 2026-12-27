@@ -34,6 +34,7 @@ struct ContentView: View {
                     case .browser: BrowserReview(workspace: workspace)
                     case .startup: StartupReview(workspace: workspace)
                     case .cloud: CloudReview(workspace: workspace)
+                    case .photos: LibraryReview(workspace: workspace)
                     case .ai: AIReview(workspace: workspace)
                     case .malware: MalwareReview(workspace: workspace)
                     case .integrity: IntegrityReview(workspace: workspace)
@@ -74,6 +75,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .onChange(of: workspace.page) { workspace.scanNotice = nil }
+        .sheet(isPresented: $workspace.reviewingPhotos) {
+            if let scan = workspace.libraryScan {
+                LibraryConfirmation(workspace: workspace, scan: scan, ids: workspace.libraryPicks)
+            }
+        }
         .sheet(isPresented: $workspace.settingGoal) {
             CleanupGoalEditor(workspace: workspace, metrics: metrics)
         }

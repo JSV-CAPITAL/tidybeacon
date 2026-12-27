@@ -99,6 +99,10 @@ final class DownloadsTests: XCTestCase {
         query.order = .oldest
         let groups = await query.groupedByApp(in: report, sources: sources)
         let chrome = try XCTUnwrap(groups[.app("Google Chrome")])
+        let insight = report.insight(for: try XCTUnwrap(chrome.files.first))
+        XCTAssertTrue(insight.source.contains("Google Chrome"))
+        XCTAssertTrue(insight.source.contains("unverified"))
+        XCTAssertEqual(insight.advice, .keep)
         XCTAssertEqual(chrome.files.map(\.url), [second, first])
         XCTAssertEqual(chrome.total, chrome.files.reduce(0) { $0 + $1.allocated })
         XCTAssertEqual(groups[.unknown]?.files.map(\.url), [unknown])
