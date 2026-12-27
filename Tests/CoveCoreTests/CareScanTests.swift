@@ -29,6 +29,7 @@ final class CareScanTests: XCTestCase {
     }
 
     private static func scan(_ home: URL, options: CareOptions = .init(),
+                             retry: (report: CareReport, tool: CareTool)? = nil,
                              catalog: AppCatalog = AppCatalog { XCTFail("Unexpected catalog access"); return Data() },
                              running: Set<String> = [], ignoring: IgnoreList = .init(), advanced: AdvancedStorage? = nil,
                              progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
@@ -39,7 +40,7 @@ final class CareScanTests: XCTestCase {
             XCTAssertEqual(arguments.first, "print-disabled")
             return "disabled services = {\n}"
         }
-        return try await scanner.careScan(options: options, applications: Applications(home: home, applications: apps),
+        return try await scanner.careScan(options: options, retry: retry, applications: Applications(home: home, applications: apps),
             browsers: BrowserStorage(home: home), mail: MailDownloads(home: home),
             integrity: AppIntegrity { app in
                 XCTAssertTrue(options.includeIntegrity)
@@ -73,6 +74,24 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(care.smart.suggestedFileCount, 1)
         XCTAssertFalse(care.isPartial)
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Downloads/B").path))
+    }
+
+    func testCoverageOnlyReportsConfirmedPermissionFailures() async throws {
+        let home = try prepare()
+        let blocked = home.appending(path: "Locked", directoryHint: .isDirectory)
+        let ignored = home.appending(path: "Private", directoryHint: .isDirectory)
+        let missing = home.appending(path: "Missing", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path) }
+        try XCTSkipIf(getuid() == 0, "Root can open mode-000 folders.")
+        let options = CareOptions(fileFolders: [blocked, ignored, missing])
+        let result = try await Self.scan(home, options: options, ignoring: IgnoreList(paths: [ignored.path]))
+        let coverage = Dictionary(uniqueKeysWithValues: result.smart.coverage.map { ($0.id, $0) })
+        XCTAssertEqual(coverage[blocked]?.accessDenied, 1)
+        XCTAssertEqual(coverage[ignored]?.status, "Ignored")
+        XCTAssertEqual(coverage[ignored]?.accessDenied, 0)
+        XCTAssertEqual(coverage[missing]?.accessDenied, 0)
     }
 
     func testSelectedScopesDistinguishPartialUnavailableAndDisabled() async throws {
@@ -138,6 +157,127 @@ final class CareScanTests: XCTestCase {
             }
         }
         do { _ = try await job.value; XCTFail("Cancelled scan returned a report") }
+        catch is CancellationError {}
+    }
+
+    func testBrowserRetryPreservesUnrelatedChecksAndDropsReplacedCache() async throws {
+        let home = try prepare()
+        let options = CareOptions(includeUpdates: true)
+        let original = try await Self.scan(home, options: options, catalog: AppCatalog { throw URLError(.notConnectedToInternet) },
+                                           running: ["com.google.Chrome"])
+        XCTAssertEqual(original.checks.first { $0.id == .browser }?.status, .partial)
+        let copy = try XCTUnwrap(original.cleanup.sections.first { $0.id == .copies }?.items.first)
+        let retry = try await Self.scan(home, options: options, retry: (original, .browser)) { phase, _ in
+            XCTAssertEqual(phase, CareTool.browser.rawValue)
+        }
+        XCTAssertEqual(retry.date, original.date)
+        XCTAssertEqual(retry.smart.files?.date, original.smart.files?.date)
+        XCTAssertEqual(retry.checks.filter { $0.checkedAt != nil }.map(\.id), [.browser])
+        XCTAssertEqual(retry.checks.first { $0.id == .browser }?.status, .complete)
+        XCTAssertEqual(retry.checks.first { $0.id == .updates }?.status, .unavailable)
+        let cache = try XCTUnwrap(retry.cleanup.sections.first { $0.id == .browser }?.items.first)
+        let picks = [copy.url: copy.bytes, cache.url: cache.bytes]
+        XCTAssertEqual(retry.retainedPicks(picks, from: original), [copy.url: copy.bytes])
+
+        try Data(repeating: 49, count: 4096).write(to: cache.url.appending(path: "item"), options: .atomic)
+        let refreshed = try await Self.scan(home, options: options, retry: (retry, .browser))
+        XCTAssertEqual(refreshed.cleanup.sections.first { $0.id == .browser }?.items.first?.bytes, cache.bytes)
+        XCTAssertEqual(refreshed.retainedPicks(picks, from: retry), [copy.url: copy.bytes])
+    }
+
+    func testFileRetryRequiresSameCopyAndSameKeeperEvenAtSamePathAndSize() async throws {
+        let home = try prepare()
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)],
+                                              ofItemAtPath: home.appending(path: "Downloads/A").path)
+        let original = try await Self.scan(home)
+        let copy = try XCTUnwrap(original.cleanup.sections.first { $0.id == .copies }?.items.first)
+        let keeper = try XCTUnwrap(copy.keeper)
+        let picks = [copy.url: copy.bytes]
+        var current = try await Self.scan(home, retry: (original, .duplicates))
+        XCTAssertEqual(current.checks.filter { $0.checkedAt != nil }.map(\.id), [.files, .duplicates])
+        XCTAssertEqual(current.retainedPicks(picks, from: original), picks)
+        XCTAssertTrue(current.retainedPicks([copy.url: copy.bytes, keeper.url: keeper.allocated], from: original).isEmpty)
+
+        for file in [keeper, try XCTUnwrap(copy.previewFile)] {
+            try Data(repeating: 123, count: 4096).write(to: file.url, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: file.modified], ofItemAtPath: file.url.path)
+            let updated = try await Self.scan(home, retry: (current, .files))
+            let fresh = try XCTUnwrap(updated.cleanup.sections.first { $0.id == .copies }?.items.first)
+            XCTAssertEqual(fresh.url, copy.url)
+            XCTAssertEqual(fresh.bytes, copy.bytes)
+            XCTAssertEqual(fresh.keeper?.url, keeper.url)
+            XCTAssertTrue(updated.retainedPicks(picks, from: current).isEmpty)
+            current = updated
+        }
+    }
+
+    func testFileRetryReplacesMissingInventoryAndRefreshesDependentChecksTogether() async throws {
+        let home = try prepare()
+        let downloads = home.appending(path: "Downloads", directoryHint: .isDirectory)
+        let hidden = home.appending(path: "Other", directoryHint: .isDirectory)
+        try Data(repeating: 65, count: 4096).write(to: downloads.appending(path: "Unused.pkg.crdownload"))
+        var options = CareOptions(fileFolders: [downloads], includeSimilar: true)
+        options.includeAdvanced = true
+        let advanced = AdvancedStorage(home: home, now: { Date().addingTimeInterval(45 * 86_400) })
+        let original = try await Self.scan(home, options: options, advanced: advanced)
+        let copy = try XCTUnwrap(original.cleanup.sections.first { $0.id == .copies }?.items.first)
+        XCTAssertEqual(original.checks.first { $0.id == .advanced }?.count, 1)
+
+        try FileManager.default.moveItem(at: downloads, to: hidden)
+        let missing = try await Self.scan(home, options: options, retry: (original, .similar), advanced: advanced)
+        XCTAssertNil(missing.smart.files)
+        XCTAssertNil(missing.smart.duplicates)
+        XCTAssertNil(missing.smart.similar)
+        XCTAssertEqual(missing.smart.coverage.first?.accessDenied, 0)
+        XCTAssertNil(missing.cleanup.plan(selecting: [copy.url]))
+        XCTAssertTrue(missing.retainedPicks([copy.url: copy.bytes], from: original).isEmpty)
+        XCTAssertEqual(missing.checks.first { $0.id == .advanced }?.count, 0)
+        XCTAssertEqual(missing.checks.first { $0.id == .files }?.status, .unavailable)
+
+        try FileManager.default.moveItem(at: hidden, to: downloads)
+        let restored = try await Self.scan(home, options: options, retry: (missing, .files), advanced: advanced)
+        XCTAssertEqual(restored.checks.filter { $0.checkedAt != nil }.map(\.id), [.advanced, .files, .duplicates, .similar])
+        XCTAssertEqual(restored.checks.first { $0.id == .advanced }?.count, 1)
+        XCTAssertEqual(restored.checks.first { $0.id == .files }?.status, .complete)
+        XCTAssertEqual(restored.smart.files?.roots, [downloads])
+        XCTAssertNotNil(restored.cleanup.plan(selecting: [copy.url]))
+    }
+
+    func testAgentRetryRebuildsStartupWarningsAndPreservesEarlierRetries() async throws {
+        let home = try prepare()
+        let original = try await Self.scan(home)
+        let prior = try await Self.scan(home, retry: (original, .developer))
+        try FileManager.default.removeItem(at: home.appending(path: "Library/LaunchAgents/org.example.missing.plist"))
+        let updated = try await Self.scan(home, retry: (prior, .agents))
+        XCTAssertEqual(updated.checks.map(\.id), CareTool.allCases)
+        XCTAssertEqual(updated.checks.filter { $0.checkedAt != nil }.map(\.id), [.startup, .agents, .developer])
+        XCTAssertEqual(updated.checks.last?.checkedAt, prior.checks.last?.checkedAt)
+        XCTAssertTrue(updated.startupFlags.isEmpty)
+        XCTAssertEqual(updated.checks.first { $0.id == .startup }?.count, 0)
+        XCTAssertEqual(updated.checks.first { $0.id == .agents }?.count, 1)
+    }
+
+    func testRetryCannotEnableDisabledChecksOrChangeScopeAndHonorsCancellation() async throws {
+        let home = try prepare()
+        let original = try await Self.scan(home)
+        for tool in [CareTool.updates, .mail, .similar, .advanced, .malware, .trash] {
+            do {
+                _ = try await Self.scan(home, retry: (original, tool))
+                XCTFail("Retried a disabled check")
+            } catch CareRetryError.disabled {}
+        }
+        do {
+            _ = try await Self.scan(home, options: CareOptions(fileFolders: []), retry: (original, .files))
+            XCTFail("Changed reviewed folders")
+        } catch CareRetryError.settingsChanged {}
+        do {
+            _ = try await Self.scan(home, retry: (original, .files), ignoring: IgnoreList(paths: [home.appending(path: "Downloads").path]))
+            XCTFail("Changed exclusions")
+        } catch CareRetryError.settingsChanged {}
+        let job = Task {
+            try await Self.scan(home, retry: (original, .browser)) { _, _ in withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        do { _ = try await job.value; XCTFail("Cancelled retry returned a report") }
         catch is CancellationError {}
     }
 

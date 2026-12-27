@@ -63,7 +63,7 @@ enum Page: String, Identifiable, CaseIterable {
     var color: Color { .ocean }
     var searchTerms: String {
         switch self {
-        case .overview: "dashboard smart scan home overview cleanup planner free up goal smart insights explain this item"
+        case .overview: "dashboard smart scan coverage retry home overview cleanup planner free up goal smart insights explain this item"
         case .assistant: "recommendations schedule reminders automation maintenance background smart scan options"
         case .advanced: "device backups iphone ipad ios simulator runtime archives xcode support installer package cache npm pnpm yarn homebrew pip python go build"
         case .cleanup: "cache logs installers clutter junk smart insights explain this item"
@@ -73,7 +73,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .duplicates: "identical files copies"
         case .similar: "photos pictures screenshots quality resolution sharpness folder"
         case .photos: "photo library similar images icloud pictures screenshots"
-        case .monitor: "cpu ram swap helpers background response unresponsive incidents performance disk writes memory battery cycles health alerts network running apps trends storage growth history"
+        case .monitor: "cpu ram swap helpers background response unresponsive incidents performance disk writes memory battery cycles health alerts network running apps trends storage growth history disk health diagnostics apfs smart status snapshots purgeable time machine devices accessories external drives eject"
         case .activity: "history undo cleanup restore put back recovery center"
         case .uninstaller: "remove delete apps uninstaller reset footprint related files batch duplicate versions copies extensions"
         case .leftovers: "orphaned files app remnants"

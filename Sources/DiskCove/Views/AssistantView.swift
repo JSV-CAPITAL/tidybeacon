@@ -92,6 +92,10 @@ struct AssistantView: View {
                 }
                 healthAlerts
                 if let report = workspace.care {
+                    Button("Scan Coverage") {
+                        workspace.showingCoverage = true
+                        workspace.showResults(.overview)
+                    }.disabled(workspace.locked)
                     let checks = workspace.checks(for: report).filter {
                         $0.id != .updates && ($0.id != .malware || workspace.detections.isEmpty) && ($0.count > 0 || $0.status == .partial || $0.status == .unavailable)
                     }

@@ -268,12 +268,22 @@ final class Maintenance {
         }
     }
 
-    func completed(_ report: CareReport, background: Bool, ignoring rules: IgnoreList) {
-        let summary = CleanupSnapshot(report: report, background: background, ignoring: rules)
-        summaries = [summary] + summaries.filter { $0.date != summary.date }.prefix(7)
+    func revised(_ report: CareReport, ignoring rules: IgnoreList) {
+        guard let index = summaries.firstIndex(where: { $0.date == report.date }) else { return }
+        summaries[index] = CleanupSnapshot(report: report, background: summaries[index].background, ignoring: rules)
+        saveSummaries()
+    }
+
+    private func saveSummaries() {
         if let data = try? JSONEncoder().encode(summaries) {
             defaults.set(data, forKey: "cleanupSummaries")
         }
+    }
+
+    func completed(_ report: CareReport, background: Bool, ignoring rules: IgnoreList) {
+        let summary = CleanupSnapshot(report: report, background: background, ignoring: rules)
+        summaries = [summary] + summaries.filter { $0.date != summary.date }.prefix(7)
+        saveSummaries()
         pending = background ? report : nil
         lastScan = report.date
         scanAnchor = report.date
@@ -477,7 +487,7 @@ final class Maintenance {
     func review(in workspace: Workspace) {
         guard let pending, !workspace.locked, workspace.selectedTaskCount == 0 else { return }
         self.pending = nil
-        workspace.accept(pending)
+        workspace.accept(pending, background: true)
         workspace.showResults(.overview)
         dismissReminder()
     }

@@ -70,6 +70,7 @@ public struct Report: Sendable {
     public var examined = 0
     public internal(set) var ignored = 0
     public internal(set) var excluded = 0
+    public internal(set) var accessDenied = 0
     public var skipped = 0
     public var issues: [String] = []
     public var date = Date()
@@ -161,6 +162,11 @@ public struct Scanner: Sendable {
     }
 
     public func allowed(_ root: URL) -> Bool {
+        var denied = 0
+        return allowed(root, accessDenied: &denied)
+    }
+
+    func allowed(_ root: URL, accessDenied: inout Int) -> Bool {
         guard root.isFileURL, (root.host() ?? "").isEmpty, root.query() == nil, root.fragment() == nil,
               !root.path.contains("\0"), root.pathComponents.starts(with: home.pathComponents),
               root.pathComponents.count > home.pathComponents.count,
@@ -168,16 +174,31 @@ public struct Scanner: Sendable {
         var dir = home
         for part in root.pathComponents.dropFirst(home.pathComponents.count) {
             dir.append(path: part, directoryHint: .isDirectory)
-            guard !part.hasPrefix("."), readableDirectory(dir)?.st_dev == device, !excluded(dir) else { return false }
+            guard !part.hasPrefix(".") else { return false }
+            guard let info = readableDirectory(dir, accessDenied: &accessDenied), info.st_dev == device,
+                  !excluded(dir) else { return false }
         }
         return (try? dir.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true
             && !FileManager.default.isUbiquitousItem(at: dir)
     }
 
     private func readableDirectory(_ url: URL) -> stat? {
-        guard let info = metadata(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+        var denied = 0
+        return readableDirectory(url, accessDenied: &denied)
+    }
+
+    private func readableDirectory(_ url: URL, accessDenied: inout Int) -> stat? {
+        guard let info = metadata(url) else {
+            if errno == EACCES || errno == EPERM { accessDenied += 1 }
+            return nil
+        }
+        guard info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
               (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
-        return directoryInfo(url)
+        guard let directory = directoryInfo(url) else {
+            if errno == EACCES || errno == EPERM { accessDenied += 1 }
+            return nil
+        }
+        return directory
     }
 
     private static let storeMarkers: Set<String> = ["CURRENT", "LOCK", "LOCKFILE", "INDEX-DIR", "DATA_0", "DATA.MDB"]
@@ -230,8 +251,8 @@ public struct Scanner: Sendable {
         progress(phase, report.examined)
         guard !ignored.contains(root) else { report.ignored += 1; return [] }
         let checkTransfer = kind == nil || kind == .installers
-        guard let base = readableDirectory(root), !excluded(root) else {
-            report.skip("Couldn’t open \(root.path). Check access in System Settings.")
+        guard let base = readableDirectory(root, accessDenied: &report.accessDenied), !excluded(root) else {
+            report.skip("Couldn’t open \(root.path).")
             return []
         }
         if case .space = report.scope { report.spaceRootStamp = Stamp(base) }
@@ -240,9 +261,20 @@ public struct Scanner: Sendable {
         var found: [FileItem] = []
         while let dir = stack.popLast() {
             try Task.checkCancellation()
-            guard let parent = readableDirectory(dir), parent.st_dev == base.st_dev,
-                  let entries = try? FileManager.default.contentsOfDirectory(
-                    at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
+            guard let parent = readableDirectory(dir, accessDenied: &report.accessDenied), parent.st_dev == base.st_dev else {
+                report.skip("Couldn’t read \(dir.path).")
+                continue
+            }
+            let entries: [URL]
+            do {
+                entries = try FileManager.default.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles)
+            } catch {
+                let code = error as NSError
+                if (code.domain == NSCocoaErrorDomain && code.code == NSFileReadNoPermissionError)
+                    || (code.domain == NSPOSIXErrorDomain && [Int(EPERM), Int(EACCES)].contains(code.code)) {
+                    report.accessDenied += 1
+                }
                 report.skip("Couldn’t read \(dir.path).")
                 continue
             }
@@ -256,6 +288,7 @@ public struct Scanner: Sendable {
                 report.examined += 1
                 if report.examined.isMultiple(of: 512) { progress(phase, report.examined) }
                 guard let info = metadata(url) else {
+                    if errno == EACCES || errno == EPERM { report.accessDenied += 1 }
                     report.skip("Couldn’t inspect \(url.path).")
                     continue
                 }

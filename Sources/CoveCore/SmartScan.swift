@@ -10,6 +10,7 @@ public struct SmartReport: Sendable {
         public let ignored: Int
         public let excluded: Int
         public let skipped: Int
+        public let accessDenied: Int
 
         init(_ url: URL, _ status: String, _ report: Report) {
             id = url
@@ -19,6 +20,7 @@ public struct SmartReport: Sendable {
             ignored = report.ignored
             excluded = report.excluded
             skipped = report.skipped
+            accessDenied = report.accessDenied
         }
     }
 
@@ -73,32 +75,57 @@ public struct SmartReport: Sendable {
 extension Scanner {
     public func smartScan(fileFolders: [URL]? = nil, includeSimilar: Bool = false,
                           progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SmartReport {
+        try smartScan(fileFolders: fileFolders, includeSimilar: includeSimilar, previous: nil,
+                      tools: Set(CareTool.allCases), progress: progress)
+    }
+
+    func smartScan(fileFolders: [URL]?, includeSimilar: Bool, previous: SmartReport?, tools: Set<CareTool>,
+                   progress: @Sendable (String, Int) -> Void) throws -> SmartReport {
+        try Task.checkCancellation()
+        if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer]) { return previous }
         let roots = fileFolders ?? [downloadsRoot]
-        let installers = roots.contains {
-            $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
+        let cleanup: Report
+        if let previous, !tools.contains(.cleanup) {
+            cleanup = previous.cleanup
+        } else {
+            let installers = roots.contains {
+                $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
+            }
+            cleanup = try scan(.cleanup, includeInstallers: installers, progress: progress)
         }
-        let cleanup = try scan(.cleanup, includeInstallers: installers, progress: progress)
-        let inventory = try fileInventory(roots, progress: progress)
+        let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
         var duplicates: Report?, similar: Report?
         var count = 0
         var bytes: Int64 = 0
-        try Task.checkCancellation()
-        if let files = inventory.files, let root = files.roots.first {
-            for file in files.files {
-                try Task.checkCancellation()
-                if FileQuery.Filter.candidates.includes(file, on: files.date) {
-                    count += 1
-                    bytes += file.allocated
+        if let previous, !tools.contains(.files) {
+            inventory = (previous.files, previous.downloads, previous.coverage)
+            duplicates = previous.duplicates
+            similar = previous.similar
+            (count, bytes) = previous.largeOrOld
+        } else {
+            // A failed retry must clear the previous comparison and its suggested extra copies.
+            inventory = try fileInventory(roots, progress: progress)
+            if let files = inventory.files, let root = files.roots.first {
+                for file in files.files {
+                    try Task.checkCancellation()
+                    if FileQuery.Filter.candidates.includes(file, on: files.date) {
+                        count += 1
+                        bytes += file.allocated
+                    }
                 }
+                duplicates = try comparison(files, scope: .duplicates(root), progress: progress)
+                if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
             }
-            duplicates = try comparison(files, scope: .duplicates(root), progress: progress)
-            if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
         }
-        progress("Checking Xcode build folders", 0)
         let xcode: (items: [ToolItem], skipped: Int)
-        do { xcode = try XcodeStorage(home: home).scan(ignoring: ignored) }
-        catch is CancellationError { throw CancellationError() }
-        catch { xcode = ([], 1) }
+        if let previous, !tools.contains(.developer) {
+            xcode = (previous.xcode, previous.xcodeSkipped)
+        } else {
+            progress("Checking Xcode build folders", 0)
+            do { xcode = try XcodeStorage(home: home).scan(ignoring: ignored) }
+            catch is CancellationError { throw CancellationError() }
+            catch { xcode = ([], 1) }
+        }
         try Task.checkCancellation()
         let suggestions = try [
             SmartReport.Suggestion(.caches, groups: cleanup.groups),
@@ -108,7 +135,7 @@ extension Scanner {
         try Task.checkCancellation()
         return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,
                            files: inventory.files, downloads: inventory.downloads, duplicates: duplicates, similar: similar,
-                           xcode: xcode.items, xcodeSkipped: xcode.skipped, date: .now,
+                           xcode: xcode.items, xcodeSkipped: xcode.skipped, date: previous?.date ?? .now,
                            largeOrOld: (count, bytes))
     }
 
@@ -151,7 +178,7 @@ extension Scanner {
                 part.ignored = 1
                 part.skip("Ignored folder: \(root.path)")
                 status = "Ignored"
-            } else if !allowed(root) {
+            } else if !allowed(root, accessDenied: &part.accessDenied) {
                 part.skip("Protected or unavailable folder: \(root.path)")
                 status = "Unavailable"
             } else if covered(root, by: scanned) {
@@ -173,6 +200,7 @@ extension Scanner {
             combined.ignored += part.ignored
             combined.excluded += part.excluded
             combined.skipped += part.skipped
+            combined.accessDenied += part.accessDenied
             combined.issues += part.issues.prefix(12 - combined.issues.count)
         }
         guard let first = combined.roots.first else { return (nil, nil, coverage) }

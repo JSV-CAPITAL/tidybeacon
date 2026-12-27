@@ -85,6 +85,7 @@ struct StorageTrendView: View {
                 HStack {
                     Text("Storage history").font(.title2.bold())
                     Spacer()
+                    Button("Disk Health") { workspace.monitorTab = .diagnostics }.disabled(workspace.locked)
                     Picker("History range", selection: Binding(get: { days }, set: { trends.historyDays = $0 })) {
                         ForEach([7, 30, 90], id: \.self) { days in Text("\(days) days").tag(days) }
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 250)

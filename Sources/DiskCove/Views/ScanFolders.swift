@@ -82,6 +82,9 @@ struct FolderCoverage: View {
                                 .foregroundStyle(.secondary).font(.callout)
                         }
                         Spacer()
+                        if folder.accessDenied > 0 {
+                            Text("\(folder.accessDenied) denied").font(.callout).foregroundStyle(.orange)
+                        }
                         Text(folder.status).font(.callout.bold())
                     }
                 }

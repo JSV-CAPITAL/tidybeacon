@@ -158,7 +158,7 @@ struct ContentView: View {
                     .accessibilityLabel("TidyBeacon Guide").help("Open TidyBeacon Guide")
             } else if workspace.reviewTool != nil && workspace.care != nil && !workspace.locked && workspace.reports[workspace.page] == nil {
                 Button("Back to Smart Scan") { workspace.showResults(.overview) }
-            } else if workspace.page == .monitor {
+            } else if workspace.page == .monitor && workspace.monitorTab != .diagnostics {
                 Label("Live", systemImage: "circle.fill").font(.callout.weight(.medium)).foregroundStyle(.green)
             } else if let report = workspace.reports[workspace.page], !workspace.moving && !workspace.scanning {
                 if workspace.reviewTool != nil && workspace.care != nil {

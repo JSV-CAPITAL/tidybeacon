@@ -1,0 +1,112 @@
+import XCTest
+@testable import CoveCore
+
+final class DiskDiagnosticsTests: XCTestCase {
+    private typealias Record = [String: Any]
+
+    private struct Fixture {
+        var info: Record = ["APFSContainerReference": "disk3", "DeviceIdentifier": "disk3s1",
+                            "FreeSpace": 0, "VolumeSize": 0, "SMARTStatus": "Verified"]
+        var volumes: [Record] = [
+            ["DeviceIdentifier": "disk3s2", "Roles": ["System"], "Name": "System", "CapacityInUse": 100],
+            ["DeviceIdentifier": "disk3s1", "Roles": ["Data"], "Name": "Data", "CapacityInUse": 500]
+        ]
+        var current: Record = ["ContainerReference": "disk3", "CapacityFree": 300, "CapacityCeiling": 1000,
+                               "PhysicalStores": [["DeviceIdentifier": "disk0s2"]]]
+        var data: Record? = ["Snapshots": []]
+        var system: Record? = ["Snapshots": [["SnapshotName": "com.apple.os.update-A", "Purgeable": false]]]
+        var physical: Record? = ["DeviceIdentifier": "disk0s2", "SMARTStatus": "Verified"]
+        var whole: Record?
+
+        func read(available: Int64 = 420) throws -> DiskDiagnostics {
+            try DiskDiagnostics.read(available: available) { args in
+                let answer: Record?
+                switch args {
+                case ["info", "-plist", "/System/Volumes/Data"]: answer = info
+                case ["apfs", "list", "-plist", "disk3"]:
+                    var container = current
+                    container["Volumes"] = volumes
+                    answer = ["Containers": [["ContainerReference": "disk8"], container]]
+                case ["info", "-plist", "disk0s2"]: answer = physical
+                case ["info", "-plist", "disk0"]: answer = whole
+                case ["apfs", "listSnapshots", "-plist", "disk3s1"]: answer = data
+                case ["apfs", "listSnapshots", "-plist", "/"]: answer = system
+                default: XCTFail("Unexpected query \(args)"); return nil
+                }
+                guard let answer else { return nil }
+                return try PropertyListSerialization.data(fromPropertyList: answer, format: .xml, options: 0)
+            }
+        }
+    }
+
+    func testContainerCapacityUsesSharingAndKeepsAvailabilitySeparate() throws {
+        let disk = try Fixture().read()
+        XCTAssertEqual(disk.capacity, 1000)
+        XCTAssertEqual(disk.free, 300)
+        XCTAssertEqual(disk.allocated, 700)
+        XCTAssertEqual(disk.available, 420)
+        XCTAssertEqual(disk.volumes.map(\.id), ["disk3s1", "disk3s2"])
+        XCTAssertEqual(disk.unattributed, 100)
+        XCTAssertEqual(disk.stores.first?.status, .verified)
+        XCTAssertNil(try Fixture().read(available: 1001).available)
+    }
+
+    func testMissingOverlappingAndOverflowingVolumeCountsDoNotProduceAFabricatedRemainder() throws {
+        var fixture = Fixture()
+        for amount in [nil, -1, 500, Int64.max] as [Int64?] {
+            fixture.volumes[0]["CapacityInUse"] = amount
+            XCTAssertNil(try fixture.read().unattributed)
+        }
+    }
+
+    func testNoSnapshotIsDifferentFromUnavailableOrIncompleteInventory() throws {
+        var fixture = Fixture()
+        let first = try fixture.read()
+        XCTAssertEqual(first.dataSnapshots?.count, 0)
+        XCTAssertEqual(first.systemSnapshots?.first?.timeMachine, false)
+        XCTAssertEqual(first.systemSnapshots?.first?.purgeable, false)
+        fixture.data = ["Snapshots": [["SnapshotName": "com.apple.TimeMachine.2026-01-01-123456.local",
+                                        "Purgeable": true]]]
+        fixture.system = nil
+        let second = try fixture.read()
+        XCTAssertEqual(second.dataSnapshots?.first?.timeMachine, true)
+        XCTAssertEqual(second.dataSnapshots?.first?.purgeable, true)
+        XCTAssertNil(second.systemSnapshots)
+        fixture.data = ["Snapshots": [["XID": 100]]]
+        XCTAssertNil(try fixture.read().dataSnapshots)
+    }
+
+    func testSMARTFailureOrAbsenceCannotInheritVerifiedFromTheLogicalVolume() throws {
+        var fixture = Fixture()
+        fixture.physical = ["DeviceIdentifier": "disk0s2", "SMARTStatus": "Failing"]
+        XCTAssertEqual(try fixture.read().stores.first?.status, .failing)
+        fixture.physical = ["DeviceIdentifier": "disk0s2", "SMARTStatus": "Not Supported"]
+        XCTAssertEqual(try fixture.read().stores.first?.status, .unsupported)
+        fixture.physical = ["DeviceIdentifier": "disk0s2", "ParentWholeDisk": "disk0"]
+        fixture.whole = ["DeviceIdentifier": "disk0", "SMARTStatus": "Verified"]
+        XCTAssertEqual(try fixture.read().stores.first?.status, .verified)
+        fixture.whole = ["DeviceIdentifier": "disk1", "SMARTStatus": "Verified"]
+        XCTAssertEqual(try fixture.read().stores.first?.status, .unknown)
+        fixture.physical = nil
+        XCTAssertEqual(try fixture.read().stores.first?.status, .unknown)
+    }
+
+    func testInvalidContainerOrDeviceIdentityDoesNotIssueFollowUpCommands() throws {
+        var fixture = Fixture()
+        fixture.info["APFSContainerReference"] = "-all"
+        XCTAssertThrowsError(try fixture.read())
+        fixture = Fixture()
+        fixture.volumes.append(fixture.volumes[0])
+        XCTAssertThrowsError(try fixture.read())
+        fixture = Fixture()
+        fixture.info["DeviceIdentifier"] = "disk3s6"
+        XCTAssertThrowsError(try fixture.read())
+        fixture = Fixture()
+        fixture.current["CapacityFree"] = 1001
+        XCTAssertThrowsError(try fixture.read())
+        fixture = Fixture()
+        fixture.current["PhysicalStores"] = [["DeviceIdentifier": "/Volumes/Not a device"]]
+        XCTAssertTrue(try fixture.read().stores.isEmpty)
+        XCTAssertThrowsError(try DiskDiagnostics.read(available: nil) { _ in Data("broken".utf8) })
+    }
+}

@@ -97,6 +97,21 @@ public struct TrashInventory: Sendable {
         return TrashReport(bins: bins, incompleteVolumes: drives == nil)
     }
 
+    public func scan(drive: ConnectedDrive, ignoring ignored: IgnoreList = .init()) throws -> TrashReport {
+        try scanVolume(at: drive.url, ignoring: ignored) { !drive.isReadOnly && drive.isCurrent() }
+    }
+
+    func scanVolume(at url: URL, ignoring ignored: IgnoreList = .init(), current: () -> Bool) throws -> TrashReport {
+        try Task.checkCancellation()
+        guard current(), (mounts ?? Self.externalVolumes())?.contains(url) == true else {
+            throw ConnectedDrive.EjectError.changed
+        }
+        let bin = try inspect(url, name: url.lastPathComponent, path: ".Trashes/\(getuid())", ignoring: ignored)
+        try Task.checkCancellation()
+        guard current() else { throw ConnectedDrive.EjectError.changed }
+        return TrashReport(bins: [bin], incompleteVolumes: false)
+    }
+
     // Only look up volume properties after the kernel identifies a local, browsable mount.
     private static func externalVolumes() -> [URL]? {
         var buffer: UnsafeMutablePointer<statfs>?

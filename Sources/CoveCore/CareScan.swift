@@ -74,6 +74,8 @@ public struct CareCheck: Identifiable, Sendable {
     public let count: Int
     public let bytes: Int64?
     public let detail: String
+    /// Nil until this check has been refreshed since the full scan.
+    public internal(set) var checkedAt: Date?
 
     init(_ id: CareTool, _ status: CareStatus, _ detail: String, count: Int = 0, bytes: Int64? = nil) {
         self.id = id
@@ -100,6 +102,9 @@ public struct CareReport: Sendable {
     public let leftovers: [ToolItem]
     public let checks: [CareCheck]
     public let date: Date
+    let advanced: AdvancedStorage.Report?
+    let ignored: IgnoreList
+    let usedBrew: Bool
 
     public var isPartial: Bool { checks.contains { $0.status == .partial || $0.status == .unavailable } }
 }
@@ -131,7 +136,8 @@ public struct CareApp: Identifiable, Sendable {
 }
 
 public extension Scanner {
-    func careScan(options: CareOptions = .init(), applications: Applications = Applications(),
+    func careScan(options: CareOptions = .init(), retry: (report: CareReport, tool: CareTool)? = nil,
+                  applications: Applications = Applications(),
                   browsers: BrowserStorage = BrowserStorage(), mail: MailDownloads = MailDownloads(),
                   integrity: AppIntegrity = AppIntegrity(), startup: StartupItems = StartupItems(),
                   leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(), brew: BrewUpdates? = nil,
@@ -140,86 +146,147 @@ public extension Scanner {
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
+        try Task.checkCancellation()
+        if let retry {
+            try retry.report.validateRetry(retry.tool, options: options, home: home, ignored: ignored, usedBrew: brew != nil)
+        }
+        let previous = retry?.report
+        let tools = retry?.tool.retryGroup ?? Set(CareTool.allCases)
+        var checks = Dictionary(uniqueKeysWithValues: (previous?.checks ?? []).map { ($0.id, $0) })
+        func record(_ check: CareCheck) {
+            checks[check.id] = check
+            if previous != nil && check.status != .off { checks[check.id]?.checkedAt = .now }
+        }
+
         func begin(_ tool: CareTool) throws {
             try Task.checkCancellation()
             progress(tool.rawValue, -1)
             try Task.checkCancellation()
         }
 
-        let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar, progress: progress)
+        let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar,
+                                  previous: previous?.smart, tools: tools, progress: progress)
+        if tools.contains(.cleanup) { record(.cleanup(smart.cleanup)) }
+        if tools.contains(.files) {
+            record(.files(smart))
+            record(.duplicates(smart))
+            record(.similar(smart, enabled: options.includeSimilar))
+        }
+        if tools.contains(.developer) { record(.developer(smart)) }
+
         // Failures in an optional inventory must not discard successful reviews.
-        try begin(.browser)
-        let browserReport = try? browsers.scan(ignoring: ignored, isRunning: isRunning)
-        var mailReport: MailDownloadReport?
-        if options.includeMail {
-            try begin(.mail)
-            mailReport = try? mail.scan(ignoring: ignored, isRunning: isRunning)
+        var browserReport = previous?.browsers
+        if tools.contains(.browser) {
+            try begin(.browser)
+            browserReport = try? browsers.scan(ignoring: ignored, isRunning: isRunning)
+            record(.browser(browserReport))
         }
-        var advanced: AdvancedStorage.Report?
-        if options.includeAdvanced {
-            try begin(.advanced)
-            advanced = try? (advancedStorage ?? AdvancedStorage(home: home)).scan(ignoring: ignored, includeManaged: false,
-                includeDownloads: smart.downloads != nil, isRunning: isRunning)
+        var mailReport = previous?.mail
+        if tools.contains(.mail) {
+            if options.includeMail {
+                try begin(.mail)
+                mailReport = try? mail.scan(ignoring: ignored, isRunning: isRunning)
+            }
+            record(.mail(mailReport, enabled: options.includeMail))
         }
-        var trashReport: TrashReport?
-        if options.includeTrash {
-            try begin(.trash)
-            trashReport = try? (trash ?? TrashInventory(home: home, mounts: [])).scan(ignoring: ignored, history: history)
+        var advanced = previous?.advanced
+        if tools.contains(.advanced) {
+            if options.includeAdvanced {
+                try begin(.advanced)
+                advanced = try? (advancedStorage ?? AdvancedStorage(home: home)).scan(ignoring: ignored, includeManaged: false,
+                    includeDownloads: smart.downloads != nil, isRunning: isRunning)
+            }
+            record(.advanced(advanced, enabled: options.includeAdvanced))
         }
-        var signatures: IntegrityReport?
-        if options.includeIntegrity {
-            try begin(.integrity)
-            signatures = try? integrity.scan(applications) { _, count in progress(CareTool.integrity.rawValue, count) }
+        if tools.contains(.trash) {
+            var trashReport: TrashReport?
+            if options.includeTrash {
+                try begin(.trash)
+                trashReport = try? (trash ?? TrashInventory(home: home, mounts: [])).scan(ignoring: ignored, history: history)
+            }
+            record(.trash(trashReport, enabled: options.includeTrash))
         }
-        var threats: MalwareReport?
-        var malwareCheck = CareCheck(.malware, .off, "Optional local Quick Scan")
-        if options.includeMalware {
-            try begin(.malware)
-            do {
-                let report = try (malware ?? MalwareScanner(home: home)).scan(.quick, ignoring: ignored, progress: progress)
-                threats = report
-                malwareCheck = CareCheck(.malware, report.partial ? .partial : .complete, report.summary,
-                                         count: report.findings.count)
-            } catch {
-                try Task.checkCancellation()
-                malwareCheck = CareCheck(.malware, .unavailable, error.localizedDescription)
+        var signatures = previous?.integrity
+        if tools.contains(.integrity) {
+            if options.includeIntegrity {
+                try begin(.integrity)
+                signatures = try? integrity.scan(applications) { _, count in progress(CareTool.integrity.rawValue, count) }
+            }
+            record(.integrity(signatures, enabled: options.includeIntegrity))
+        }
+        var threats = previous?.malware
+        if tools.contains(.malware) {
+            if options.includeMalware {
+                try begin(.malware)
+                do {
+                    let report = try (malware ?? MalwareScanner(home: home)).scan(.quick, ignoring: ignored, progress: progress)
+                    threats = report
+                    record(CareCheck(.malware, report.partial ? .partial : .complete, report.summary,
+                                     count: report.findings.count))
+                } catch {
+                    try Task.checkCancellation()
+                    threats = nil
+                    record(CareCheck(.malware, .unavailable, error.localizedDescription))
+                }
+            } else {
+                record(CareCheck(.malware, .off, "Optional local Quick Scan"))
             }
         }
-        try begin(.startup)
-        let helpers = try? startup.scan()
-        let flags = helpers?.items.filter { $0.enabled == true && $0.needsReview } ?? []
-        try begin(.running)
-        let samples = try await CareApp.sample(visibleApps)
-        var updates: UpdateCheck?
-        if options.includeUpdates {
-            try begin(.updates)
-            updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew,
-                includeStore: options.includeStore, includePublishers: options.includePublishers,
-                excluding: options.ignoredUpdates) { _, count in
-                progress(CareTool.updates.rawValue, count)
-            }
+        var helpers = previous?.startup
+        var flags = previous?.startupFlags ?? []
+        if tools.contains(.startup) {
+            try begin(.startup)
+            helpers = try? startup.scan()
+            flags = helpers?.items.filter { $0.enabled == true && $0.needsReview } ?? []
+            record(.startup(helpers, flagged: flags.count))
+            record(.agents(helpers))
         }
-        try begin(.unused)
-        let triage = try? applications.triage(measure: false, ignoring: ignored)
-        let unused = triage?.matching("", order: .oldest, inactiveOnly: true, running: [])
-            .filter { !isRunning($0.bundleID) } ?? []
-        try begin(.leftovers)
-        let remnants = try? leftovers.scan(ignoring: ignored, isKnown: isKnown)
+        var heavyApps = previous?.heavyApps ?? []
+        if tools.contains(.running) {
+            try begin(.running)
+            let samples = try await CareApp.sample(visibleApps)
+            heavyApps = samples.apps
+            record(.running(heavyApps, skipped: samples.skipped, incomplete: samples.incomplete))
+        }
+        var updates = previous?.updates
+        if tools.contains(.updates) {
+            if options.includeUpdates {
+                try begin(.updates)
+                updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew,
+                    includeStore: options.includeStore, includePublishers: options.includePublishers,
+                    excluding: options.ignoredUpdates) { _, count in
+                    progress(CareTool.updates.rawValue, count)
+                }
+            }
+            record(.updates(updates, enabled: options.includeUpdates))
+        }
+        var unused = previous?.unusedApps ?? []
+        if tools.contains(.unused) {
+            try begin(.unused)
+            let triage = try? applications.triage(measure: false, ignoring: ignored)
+            unused = triage?.matching("", order: .oldest, inactiveOnly: true, running: [])
+                .filter { !isRunning($0.bundleID) } ?? []
+            record(.unused(triage, count: unused.count))
+        }
+        var remnants = previous?.leftovers ?? []
+        if tools.contains(.leftovers) {
+            try begin(.leftovers)
+            let report = try? leftovers.scan(ignoring: ignored, isKnown: isKnown)
+            remnants = report?.items ?? []
+            record(.leftovers(report))
+        }
         try Task.checkCancellation()
-        let checks: [CareCheck] = [
-            .cleanup(smart.cleanup), .browser(browserReport), .mail(mailReport, enabled: options.includeMail),
-            .advanced(advanced, enabled: options.includeAdvanced), .trash(trashReport, enabled: options.includeTrash),
-            .integrity(signatures, enabled: options.includeIntegrity), malwareCheck, .startup(helpers, flagged: flags.count),
-            .running(samples.apps, skipped: samples.skipped, incomplete: samples.incomplete), .agents(helpers),
-            .updates(updates, enabled: options.includeUpdates), .unused(triage, count: unused.count),
-            .leftovers(remnants), .files(smart), .duplicates(smart),
-            .similar(smart, enabled: options.includeSimilar), .developer(smart)
-        ]
-        try Task.checkCancellation()
-        let cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
+        let cleanup: SmartCleanup
+        if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer, .browser, .mail, .advanced]) {
+            cleanup = previous.cleanup
+        } else {
+            cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
                                        advanced: advanced?.entries ?? [])
+        }
+        try Task.checkCancellation()
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
-                          malware: threats, startup: helpers, startupFlags: flags, heavyApps: samples.apps, updates: updates,
-                          unusedApps: unused, leftovers: remnants?.items ?? [], checks: checks, date: .now)
+                          malware: threats, startup: helpers, startupFlags: flags, heavyApps: heavyApps, updates: updates,
+                          unusedApps: unused, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },
+                          date: previous?.date ?? .now, advanced: advanced, ignored: ignored, usedBrew: previous?.usedBrew ?? (brew != nil))
     }
 }

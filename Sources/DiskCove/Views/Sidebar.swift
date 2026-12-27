@@ -160,7 +160,10 @@ struct Sidebar: View {
     private func select(_ page: Page) {
         if page == .overview {
             workspace.showingSummary = false
-            if wantsPlan {
+            if workspace.care != nil && ["coverage", "retry"].contains(where: query.localizedStandardContains) {
+                workspace.showingSummary = true
+                workspace.showingCoverage = true
+            } else if wantsPlan {
                 workspace.settingGoal = !workspace.locked
             }
         }
@@ -176,7 +179,9 @@ struct Sidebar: View {
                 workspace.showingBrowserCare = ["browser care", "tab"].contains(where: query.localizedStandardContains)
             }
             if page == .monitor {
-                if ["incident", "response", "unresponsive", "write", "running app"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .apps }
+                if ["disk health", "diagnos", "apfs", "snapshot", "smart status", "purgeable", "time machine"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .diagnostics }
+                else if ["device", "accessor", "external", "eject"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .devices }
+                else if ["incident", "response", "unresponsive", "write", "running app"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .apps }
                 else if ["storage", "trend", "growth", "history"].contains(where: query.localizedStandardContains) { workspace.monitorTab = .storage }
                 else if query.localizedStandardContains("network") { workspace.monitorTab = .network }
                 else if query.localizedStandardContains("health") || query.localizedStandardContains("alert") { workspace.monitorTab = .health }

@@ -12,6 +12,7 @@ final class Workspace {
             }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
+            if page != .trash { trashDrive = nil }
             if page != .activity { showingRecovery = false }
         }
     }
@@ -34,6 +35,7 @@ final class Workspace {
     var care: CareReport? {
         didSet { clearTaskSelection() }
     }
+    var trashDrive: ConnectedDrive?
     let trashInventory = TrashInventory()
     private(set) var trashRevision = 0
     var rememberSources = UserDefaults.standard.stringArray(forKey: "manualUpdateSources") != nil {
@@ -85,7 +87,13 @@ final class Workspace {
     var privacySearch = ""
     var careCategory = CareCategory.cleanup
     var settingGoal = false
-    var showingSuggestions = false
+    var showingSuggestions = false {
+        didSet { if showingSuggestions { showingCoverage = false } }
+    }
+    var showingCoverage = false
+    var coverageNotice: String?
+    private var retrying: CareTool?
+    private var scheduledReport = false
     var confirmingRescan = false
     var showingSummary = false
     var showingGuide = !UserDefaults.standard.bool(forKey: "hasSeenGuide")
@@ -283,17 +291,21 @@ final class Workspace {
 
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
-    func careOperation(background: Bool) -> CareOperation {
+    private func scanOptions(background: Bool) -> CareOptions {
         var settings = maintenance.options(background: background)
         settings.includeStore = !background && settings.includeUpdates && includeStore
         settings.includePublishers = !background && settings.includeUpdates && includePublishers
         settings.ignoredUpdates = maintenance.ignoredUpdates
         settings.includeTrash = !background && maintenance.trash
         settings.includeAdvanced = !background && maintenance.deep
-        let options = settings
+        return settings
+    }
+
+    func careOperation(background: Bool, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
+        let options = scanOptions(background: background)
         let source = options.includeUpdates && includeBrew ? brew : nil
         return { [applications, browsers, mail, integrity, startup, leftovers, catalog, malware, trashInventory, history, advanced] scanner, progress in
-            try await scanner.careScan(options: options, applications: applications, browsers: browsers,
+            try await scanner.careScan(options: options, retry: retry, applications: applications, browsers: browsers,
                 mail: mail, integrity: integrity, startup: startup, leftovers: leftovers, catalog: catalog, brew: source,
                 malware: malware, trash: trashInventory, history: history, advancedStorage: advanced, isRunning: appIsRunning, isKnown: appIsKnown, progress: progress)
         }
@@ -316,18 +328,69 @@ final class Workspace {
         }
     }
 
-    func accept(_ result: CareReport) {
+    func retryCheck(_ tool: CareTool) {
+        guard !locked, rulesAreCurrent(), let original = care,
+              original.checks.contains(where: { $0.id == tool && $0.status != .off }) else { return }
+        if tool == .malware && maintenance.protection.refreshing {
+            error = "Wait for the signature update to finish before retrying."
+            return
+        }
+        let operation = careOperation(background: scheduledReport, retry: (original, tool))
+        let selected = picks[.overview] ?? [:]
+        let brewEnabled = includeBrew
+        retrying = tool
+        coverageNotice = nil
+        runScan(.overview, operation: { scanner, progress in
+            let refreshed = try await operation(scanner, progress)
+            return (refreshed, refreshed.retainedPicks(selected, from: original))
+        }) { result, retained in
+            guard self.rulesAreCurrent(), self.care?.date == original.date else { return }
+            guard self.scanOptions(background: self.scheduledReport) == result.options,
+                  tool != .updates || self.includeBrew == brewEnabled else {
+                self.error = "Scan settings changed. Start a new Smart Scan."
+                return
+            }
+            let count = self.selectedTaskCount
+            let helpers = self.selectedHelpers
+            let upgrades = self.selectedUpgrades
+            let refresh = self.refreshDefinitions
+            self.care = result
+            self.picks[.overview] = retained
+            if !tool.retryGroup.contains(.startup) { self.selectedHelpers = helpers }
+            if tool != .updates { self.selectedUpgrades = upgrades }
+            self.refreshDefinitions = refresh && self.canRefreshSignatures
+            self.acceptChecks(result, tool: tool)
+            self.maintenance.revised(result, ignoring: self.ignored)
+            let dropped = count - self.selectedTaskCount
+            let status = result.checks.first { $0.id == tool }?.status
+            let note = (status == .complete ? "Check completed" : "Still incomplete") + " · " + tool.rawValue
+            let removed = dropped == 1 ? "1 selection" : "\(dropped) selections"
+            self.coverageNotice = dropped > 0 ? "\(note). Cleared \(removed) for review." : note
+        }
+    }
+
+    func accept(_ result: CareReport, background: Bool = false) {
+        scheduledReport = background
+        showingCoverage = false
+        coverageNotice = nil
         care = result
         careCategory = .cleanup
         showingSuggestions = false
-        if let check = result.updates, check.date > (updates?.date ?? .distantPast) {
+        showingSummary = true
+        acceptChecks(result)
+    }
+
+    private func acceptChecks(_ result: CareReport, tool: CareTool? = nil) {
+        if tool == nil || tool == .updates, let check = result.updates, check.date > (updates?.date ?? .distantPast) {
             updates = check
             maintenance.checkedVersions(check)
         }
-        if let report = result.malware { acceptMalware(report) }
-        else if result.options.includeMalware { maintenance.protection.history.record(.quick, failed: true) }
-        if let report = result.integrity, report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
-        showingSummary = true
+        if tool == nil || tool == .malware {
+            if let report = result.malware { acceptMalware(report) }
+            else if result.options.includeMalware { maintenance.protection.history.record(.quick, failed: true) }
+        }
+        if tool == nil || tool == .integrity, let report = result.integrity,
+           report.date > (integrityReport?.date ?? .distantPast) { integrityReport = report }
     }
 
     func showResults(_ page: Page) {
@@ -500,6 +563,7 @@ final class Workspace {
                 if page != destination { scanNotice = ScanNotice(page: destination, cancelled: false) }
             }
             catch { if !(error is CancellationError) { failed?(); self.error = error.localizedDescription } }
+            retrying = nil
             scanTask = nil
             busy = nil
             startedAt = nil
@@ -510,6 +574,10 @@ final class Workspace {
     func cancel() {
         guard let busy = self.busy else { return }
         scanTask?.cancel()
+        if let retrying {
+            coverageNotice = "\(retrying.rawValue) retry cancelled. Previous results and selections kept."
+            self.retrying = nil
+        }
         scanTask = nil
         self.busy = nil
         startedAt = nil
@@ -816,6 +884,7 @@ struct Disk {
 @MainActor @Observable
 final class Metrics {
     private var source = MacVitals()
+    let devices = DeviceMonitor()
     let health = HealthMonitor()
     let trends = StorageTrends()
     var disk = Disk()
@@ -833,6 +902,7 @@ final class Metrics {
 
     func start() {
         guard sampler == nil else { return }
+        devices.start(health: health)
         refresh()
         sampler = Task { await run() }
     }

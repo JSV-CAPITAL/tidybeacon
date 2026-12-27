@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.24.0
+## Getting around in 0.25.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -62,6 +62,8 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | Tool | How it works |
 | --- | --- |
 | Smart Scan · ⇧⌘R | Review 17 checks across Cleanup, Protection, Performance, Applications and Storage. Use Review Tasks to combine cleanup, maintenance and eligible updates. |
+| Disk Health | Inspect APFS volumes, drive status and local snapshots. Investigate differences between free space and file totals. |
+| Devices | Monitor local external drives and supported accessory batteries. Explore a volume, review its Trash or request ejection. |
 | Assistant | Review recommendations and schedule local checks and maintenance reminders. |
 | Advanced Cleanup | Inspect package caches and incomplete installers. Review protected device backups, shared package stores, simulators and Xcode data separately. |
 | Downloads · ⌘J | Browse downloads by file type or source app. Filter by size, age or name. Preview files with Quick Look before deciding which to keep. |
@@ -294,6 +296,16 @@ Choose **Investigate Now** even if history or folder tracking is off. This one-t
 
 Local history in `~/Library/Application Support/DiskCove/StorageTrends.json` contains timestamps, capacities and optional folder identifiers, custom folder paths relative to your home directory, identity metadata and allocated totals. It does not store lists of files or their contents. Turn off **Record history** to pause. **Clear History** removes these readings, forgets folder choices and pauses recording. Activity history is separate.
 
+## Disk Health and Devices
+
+Open **System Monitor → Disk Health** for a read-only snapshot of the startup APFS container. **Refresh** reads the current volumes, shared free space, allocation and physical drive SMART status using macOS disk tools. Available space for important files is a separate estimate that may include purgeable data. Volume totals and file sizes can differ because of shared blocks, protected data, metadata and snapshots. Scan the startup disk in **Space Explorer** for a file-level comparison, or check **Storage** for recent changes.
+
+Expand **Local snapshots** entries for Time Machine and other snapshots on Data and System. A purgeable flag describes eligibility, not a number of recoverable bytes. TidyBeacon never deletes snapshots or repairs volumes. Unsupported or unavailable SMART readings provide no health verdict.
+
+Open **System Monitor → Devices** or the Devices row in the menu bar. Local external volumes refresh on mount changes, wake and every 30 seconds. Use **Explore** for a read-only map or **Review Trash** to inspect only your own bin on a writable drive. Reconnect a missing volume and select it again. **Eject** asks for confirmation before macOS attempts to unmount all partitions on the disk. Save your work and wait for transfers and backups to finish. Busy disks are never forcibly unmounted.
+
+Accessory readings come from the macOS input-device registry for supported USB and Bluetooth devices. Battery readings may be unavailable. Both device alerts default to off and require Health notifications. The space alert applies to writable volumes with less than 10% free and less than 20 GB available. The battery alert triggers at 20% or below.
+
 ## Advanced Cleanup
 
 Start **Scan Advanced Storage** manually. TidyBeacon checks known user locations for Homebrew downloads, npm, Yarn, pnpm metadata, pip HTTP caches, Go build caches, Cargo crates, Gradle builds and temporary downloads, dated diagnostic reports and unfinished DMG, PKG and XIP downloads. It also checks generated caches for Slack, Visual Studio Code, Discord and Obsidian while those apps are closed. Only recognized data unchanged for at least 30 days is offered. Files may need downloading again. Close package managers, stop builds and finish downloads first. TidyBeacon rechecks ownership, age, open files, the Ignore List and selected contents before moving anything to Trash. Restore hidden caches through Finder.
@@ -303,6 +315,10 @@ To include eligible items in a manual Smart Scan, choose **Scan Options → Othe
 **Protected** lists local iPhone and iPad backups, Xcode archives, device support, shared pnpm stores, unavailable simulators and older simulator runtimes when detected. These can contain the only copy of important data or be shared across projects. They cannot be selected for cleanup. Use Finder’s Manage Backups or Xcode’s Organizer, Devices and Simulators or Settings as indicated. Simulator inventory depends on the selected Xcode installation.
 
 ## Smart Scan and file review
+
+Open **Scan Coverage** from the Smart Scan results or Assistant. Incomplete checks come first. Expand **Folder coverage** to distinguish confirmed denials from ignored, unavailable and excluded content. Review permissions in System Settings only if needed. You can also finish without granting access. The guide links to the same settings.
+
+**Retry** refreshes one check and lists any related checks that share its inventory. Folder comparisons run together and refresh Advanced Cleanup when enabled. Startup checks and enabled helpers share one scan. **Retry Online** uses the same enabled update sources. A retry keeps the full scan date and marks the time of each refreshed check. Cancelling a retry keeps the previous report. File selections carry over only when the item, its category and any retained copy still match. Refreshing helpers or app updates clears those task selections for review. Use a fresh Smart Scan to apply changed options or include a disabled check.
 
 Open **Scan Options → File locations** to choose Downloads (the default), Desktop, Documents, Movies, Pictures or additional local home folders. The choices are saved on this Mac. Manual scans compare exact copies across the selected folders and apply the Large & Old thresholds. Enable **Also compare similar images** for visual groups. Open **Storage → Folder coverage** in the results to see what was scanned, excluded, ignored or skipped. Overlapping folders are counted once. Deselecting Downloads also skips its installer check in Smart Scan. An independently enabled ClamAV Quick Scan still checks Downloads and LaunchAgents.
 

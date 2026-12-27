@@ -32,6 +32,22 @@ final class TrashInventoryTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: large.path))
     }
 
+    func testSingleDriveNeverFallsBackToOtherBinsOrAcceptsRemount() throws {
+        let home = try fixture()
+        let drive = home.appending(path: "Drive", directoryHint: .isDirectory)
+        let other = home.appending(path: "Other", directoryHint: .isDirectory)
+        let file = try write(drive, ".Trashes/\(getuid())/selected")
+        try write(other, ".Trashes/\(getuid())/other")
+        try write(home, ".Trash/home")
+        let inventory = TrashInventory(home: home, mounts: [drive, other])
+        let report = try inventory.scanVolume(at: drive) { true }
+        XCTAssertEqual(report.bins.flatMap(\.items).map(\.id), [file])
+        XCTAssertThrowsError(try inventory.scanVolume(at: home) { true })
+        var calls = 0
+        XCTAssertThrowsError(try inventory.scanVolume(at: drive) { calls += 1; return calls == 1 })
+        XCTAssertEqual(calls, 2)
+    }
+
     func testIgnoresProtectedTreesAndNeverFollowsLinks() throws {
         let home = try fixture()
         let hidden = try write(home, ".Trash/Hold/Keep.txt")

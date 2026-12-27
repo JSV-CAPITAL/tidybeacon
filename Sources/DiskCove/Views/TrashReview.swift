@@ -7,12 +7,20 @@ struct TrashReview: View {
     @State private var revision = 0
 
     var body: some View {
-        let started = revision > 0 || workspace.reviewTool == .trash
+        let drive = workspace.trashDrive
+        let started = drive != nil || revision > 0 || workspace.reviewTool == .trash
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Trash by volume").font(.title2.bold())
+                if let drive {
+                    Text("Trash · \(drive.name)").font(.title2.bold()).lineLimit(1).truncationMode(.middle)
+                    Button("Devices") { workspace.monitorTab = .devices; workspace.page = .monitor }
+                    Button("All Volumes") { workspace.trashDrive = nil; revision += 1 }
+                        .disabled(workspace.locked)
+                } else {
+                    Text("Trash by volume").font(.title2.bold())
+                }
                 Spacer()
-                if workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
+                if drive == nil, workspace.history?.records.contains(where: { $0.recovery != nil }) == true {
                     Button("Recovery Center") {
                         workspace.page = .activity
                         workspace.showingRecovery = true
@@ -34,10 +42,11 @@ struct TrashReview: View {
                 }
             } else if let history = workspace.history {
                 Inspection(title: "Measuring Trash…", load: { [inventory = workspace.trashInventory, ignored = workspace.ignored] in
-                    try inventory.scan(ignoring: ignored, history: history)
+                    if let drive { return try inventory.scan(drive: drive, ignoring: ignored) }
+                    return try inventory.scan(ignoring: ignored, history: history)
                 }) { report in
                     TrashResults(workspace: workspace, report: report)
-                }.id(revision).id(workspace.trashRevision)
+                }.id(drive?.id).id(revision).id(workspace.trashRevision)
             } else {
                 ProgressView("Reading activity…")
             }

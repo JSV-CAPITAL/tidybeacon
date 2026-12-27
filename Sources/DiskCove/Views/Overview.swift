@@ -64,7 +64,11 @@ struct Overview: View {
                         workspace.monitorTab = metrics.trends.alert != nil || metrics.health.active[.storage] != nil
                             ? .storage : .health
                     }
-                    if item.page == .overview { workspace.showingSuggestions = workspace.care?.cleanup.count ?? 0 > 0 }
+                    if item.page == .overview {
+                        let hasTasks = workspace.selectedTaskCount > 0 || (workspace.care?.cleanup.count ?? 0) > 0
+                        workspace.showingSuggestions = hasTasks
+                        workspace.showingCoverage = !hasTasks && workspace.care?.isPartial == true
+                    }
                     if let report = item.report { workspace.review(report) }
                     else { workspace.showResults(item.page) }
                 } label: {
@@ -140,7 +144,7 @@ struct Overview: View {
             if cleanup.count > 0 {
                 add(.overview, "Review Smart Scan tasks", "Review cleanup, app updates and maintenance together",
                     amount: cleanup.bytes)
-            } else if scan.isPartial {
+            } else if workspace.care?.isPartial == true {
                 add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")
             }
             if scan.largeOrOld.count > 0, workspace.reports[.files] == nil, let report = scan.files {

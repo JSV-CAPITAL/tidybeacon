@@ -101,6 +101,8 @@ enum MonitorTab: String, CaseIterable {
     case network = "Network"
     case health = "Health"
     case storage = "Storage"
+    case diagnostics = "Disk Health"
+    case devices = "Devices"
 }
 
 struct Monitor: View {
@@ -113,13 +115,15 @@ struct Monitor: View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("System Monitor", selection: $tab) {
                 ForEach(MonitorTab.allCases, id: \.self) { Text($0.rawValue) }
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 500)
+            }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(maxWidth: 720)
             switch tab {
             case .system: system
             case .apps: AppUsageView(health: metrics.health)
             case .network: NetworkView(metrics: metrics)
             case .health: HealthView(metrics: metrics) { tab = .apps }
             case .storage: StorageTrendView(metrics: metrics)
+            case .diagnostics: DiskDiagnosticsView(metrics: metrics).tint(.ocean)
+            case .devices: ConnectedDevicesView(metrics: metrics).tint(.ocean)
             }
         }
     }

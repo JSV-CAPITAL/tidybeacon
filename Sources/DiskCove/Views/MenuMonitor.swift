@@ -93,6 +93,7 @@ struct MenuMonitor: View {
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }.buttonStyle(.plain).disabled(workspace.locked).help("Review this app’s performance")
             }
+            DeviceSummary(monitor: metrics.devices, locked: workspace.locked) { open(.devices) }
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()
             HStack {

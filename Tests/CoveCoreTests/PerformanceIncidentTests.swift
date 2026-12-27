@@ -103,6 +103,9 @@ final class PerformanceIncidentTests: XCTestCase {
         }
         XCTAssertEqual(HealthDestination(notification: "diskcove.growth", incident: nil), .storage)
         XCTAssertEqual(HealthDestination(notification: "diskcove.versions", incident: nil), .updates)
+        for key in ["deviceSpace", "deviceBattery"] {
+            XCTAssertEqual(HealthDestination(notification: "diskcove." + key, incident: nil), .devices)
+        }
         XCTAssertNil(HealthDestination(notification: "other.malware", incident: nil))
     }
 }

@@ -28,6 +28,7 @@ struct Explorer: View {
                         Label(report.name, systemImage: report.wholeVolume ? "internaldrive" : "folder")
                             .font(.headline).lineLimit(1).truncationMode(.middle).help(report.root.path)
                         Spacer()
+                        if report.root == SpaceInventory.startup { diagnostics }
                         Menu("Scan Drive") { driveChoices }.fixedSize().disabled(workspace.locked)
                         choose
                         Button { workspace.explore(report.root) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
@@ -43,6 +44,7 @@ struct Explorer: View {
                         .font(.system(size: 14)).lineSpacing(3).multilineTextAlignment(.center)
                         .foregroundStyle(.secondary).frame(maxWidth: 430)
                     HStack {
+                        diagnostics
                         Button("Scan Startup Disk") { workspace.explore(SpaceInventory.startup) }
                             .buttonStyle(.borderedProminent).disabled(workspace.locked)
                         choose
@@ -61,6 +63,13 @@ struct Explorer: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in revision += 1 }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in revision += 1 }
+    }
+
+    private var diagnostics: some View {
+        Button("Disk Health") {
+            workspace.monitorTab = .diagnostics
+            workspace.page = .monitor
+        }.disabled(workspace.locked)
     }
 
     private var choose: some View {

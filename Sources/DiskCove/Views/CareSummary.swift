@@ -61,7 +61,9 @@ struct CareSummary: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if workspace.showingSuggestions {
+        if workspace.showingCoverage {
+            ScanCoverageView(workspace: workspace, report: report)
+        } else if workspace.showingSuggestions {
             VStack(alignment: .leading, spacing: 12) {
                 Button { workspace.showingSuggestions = false } label: {
                     Label("All five categories", systemImage: "chevron.left")
@@ -112,6 +114,7 @@ struct CareSummary: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Scan Coverage") { workspace.showingCoverage = true }.tint(.ocean)
             Button(selected > 0 ? "Continue (\(selected))" : "Review Tasks") {
                 workspace.showingSuggestions = true
             }.buttonStyle(BeaconButton())
@@ -150,6 +153,7 @@ struct CareSummary: View {
 struct CheckRow: View {
     let workspace: Workspace
     let check: CareCheck
+    var coverage: CareReport?
     private var status: String {
         switch check.status {
         case .off: "Off"
@@ -187,22 +191,32 @@ struct CheckRow: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(.secondary.opacity(0.12), in: Capsule())
                     }
-                    if check.status != .complete || check.count == 0 {
+                    if coverage != nil || check.status != .complete || check.count == 0 {
                         Text(status).font(.caption.weight(.medium))
                             .foregroundStyle(check.status == .partial || check.status == .unavailable ? Color.orange : .secondary)
                     }
                 }
                 Text(check.detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let sample { Text(sample).font(.callout).lineLimit(3).truncationMode(.middle) }
+                if let coverage {
+                    CheckGuidance(workspace: workspace, report: coverage, check: check)
+                } else if let sample { Text(sample).font(.callout).lineLimit(3).truncationMode(.middle) }
             }
             Spacer(minLength: 4)
-            if let size = check.bytes, size > 0 { Text(bytes(size)).monospacedDigit().fixedSize() }
+            if coverage == nil, let size = check.bytes, size > 0 { Text(bytes(size)).monospacedDigit().fixedSize() }
             if check.status == .off {
                 ScanOptions(workspace: workspace, title: "Options")
             } else {
-                Button(check.count > 0 ? "Review" : "Open") { workspace.openCheck(check.id) }
-                    .disabled(workspace.locked).accessibilityLabel("Open \(check.title)")
+                VStack(alignment: .trailing, spacing: 8) {
+                    if coverage != nil {
+                        let title = check.id == .updates ? "Retry Online" : "Retry"
+                        Button(title) { workspace.retryCheck(check.id) }
+                            .disabled(check.id == .malware && workspace.maintenance.protection.refreshing)
+                            .accessibilityLabel("\(title) · \(check.title)")
+                    }
+                    Button(check.count > 0 ? "Review" : "Open") { workspace.openCheck(check.id) }
+                        .accessibilityLabel("Open \(check.title)")
+                }.disabled(workspace.locked)
             }
         }.padding(15).panel(12)
     }
