@@ -56,6 +56,7 @@ public struct BackgroundItems: Sendable {
         }
     }
 
+    let installedApps: [InstalledApp]
     public let launch: StartupReport
     public let entries: [Entry]
     public let skippedApps: Int
@@ -76,7 +77,8 @@ public struct BackgroundItems: Sendable {
         var rows = [Entry]()
         var verified = Set<String>()
         var skipped = issues.count
-        for app in inventory.apps where !ignored.overlaps(app.url) {
+        let included = inventory.apps.filter { !ignored.overlaps($0.url) }
+        for app in included {
             try Task.checkCancellation()
             let components: AppComponents
             do {
@@ -140,6 +142,7 @@ public struct BackgroundItems: Sendable {
                               agent: item, missing: missing, binary: owner == nil ? nil : item.program))
         }
         try Task.checkCancellation()
+        installedApps = included
         launch = report
         entries = rows
         skippedApps = skipped

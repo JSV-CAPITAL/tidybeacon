@@ -255,8 +255,12 @@ public extension Scanner {
         if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer, .browser, .mail, .advanced]) {
             cleanup = previous.cleanup
         } else {
+            let xcodeBusy = !smart.xcode.isEmpty && (tools.contains(.developer) ? XcodeStorage.isBusy() : checks[.developer]?.status == .unavailable)
+            if xcodeBusy && tools.contains(.developer) {
+                record(CareCheck(.developer, .unavailable, "Quit Xcode and finish builds, then retry to include build data."))
+            }
             cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
-                                       advanced: advanced?.entries ?? [])
+                                       advanced: advanced?.entries ?? [], xcodeBusy: xcodeBusy)
         }
         try Task.checkCancellation()
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,

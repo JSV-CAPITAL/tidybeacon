@@ -7,6 +7,10 @@ import UserNotifications
 enum TidyBeaconMain {
     static func main() {
         do {
+            if CommandLine.arguments.dropFirst().first == BeaconUpdate.relaunchArgument {
+                do { try BeaconUpdate.finishRelaunch(CommandLine.arguments) } catch { exit(1) }
+                return
+            }
             // Acquire ownership before SwiftUI constructs Workspace and reads saved activity.
             guard let lock = try SingleInstance.claim() else { return }
             withExtendedLifetime(lock) { TidyBeaconApp.main() }
@@ -34,6 +38,7 @@ struct TidyBeaconApp: App {
                 .frame(minWidth: 930, minHeight: 650)
                 .onAppear { [openWindow] in
                     delegate.workspace = workspace
+                    workspace.beaconUpdates.dashboardReady()
                     delegate.health = metrics.health
                     delegate.showDashboard = { openWindow(id: "main", value: "dashboard") }
                     delegate.openPendingMonitor()
@@ -138,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         switch destination {
         case .updates: workspace.page = .updates
         case .malware: workspace.page = .malware
+        case .integrity: workspace.page = .integrity
         case .app(let id):
             health?.requestedIncident = id
             workspace.monitorTab = .apps
@@ -192,7 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     // Older releases can be launched after this one and do not check the lock.
     @objc private func checkLaunch(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard workspace?.beaconUpdates.installing != true,
+              let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               SingleInstance.isOlder(app) == true else { return }
         _ = app.terminate()
         showMain(notification)

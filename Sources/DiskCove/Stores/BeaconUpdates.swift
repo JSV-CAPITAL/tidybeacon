@@ -9,6 +9,39 @@ final class BeaconUpdates {
     private(set) var installing = false
     private(set) var offer: BeaconUpdate.Offer?
     private(set) var previous: String?
+    private(set) var events: [BeaconUpdate.Event] = []
+    private var didOpen = false
+
+    // Only the first dashboard can confirm the launch, after this process owns the session.
+    func dashboardReady() {
+        guard !didOpen, !localBuild else { return }
+        didOpen = true
+        Task {
+            do {
+                let engine = try await Task.detached(priority: .utility) {
+                    try BeaconUpdate.installed()
+                }.value
+                guard let engine else { return }
+                let deadline = ContinuousClock.now + .seconds(30)
+                while !NSRunningApplication.current.isFinishedLaunching {
+                    guard ContinuousClock.now < deadline else { return }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                if let token = ProcessInfo.processInfo.environment["TIDYBEACON_LAUNCH"],
+                   UUID(uuidString: token) != nil,
+                   let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                    let line = "READY \(token) \(build)\n"
+                    // A slow launch may outlive the one-shot supervisor.
+                    _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
+                    try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+                } else {
+                    try await Task.detached(priority: .utility) { try engine.acknowledgeLaunch() }.value
+                }
+                events = engine.history
+            } catch { self.recoveryIssue = error.localizedDescription }
+        }
+    }
+
     private(set) var error: String?
     private(set) var recoveryIssue: String?
     private(set) var source: BeaconUpdate?
@@ -28,6 +61,7 @@ final class BeaconUpdates {
 
     func open() {
         showing = true
+        if let source { events = source.history }
         if offer == nil { check() }
     }
 
@@ -50,6 +84,7 @@ final class BeaconUpdates {
                     try BeaconUpdate.installed()
                 }).value else { throw BeaconRelease.Failure.configuration }
                 source = engine
+                events = engine.history
                 do {
                     previous = try await Task.detached(priority: .utility) { try engine.rollbackVersion() }.value
                 } catch { recoveryIssue = error.localizedDescription }
@@ -69,13 +104,22 @@ final class BeaconUpdates {
         let selected = offer
         Task {
             do {
-                try await Task.detached(priority: .userInitiated) {
+                let scheduled = try await Task.detached(priority: .userInitiated) {
                     if rollback { try engine.rollback() }
                     else if let selected { try await engine.install(selected) }
                     else { throw BeaconRelease.Failure.configuration }
+                    do { try engine.scheduleRelaunch(); return true }
+                    catch { return false }
                 }.value
                 installing = false
-                NSApp.terminate(nil)
+                if scheduled {
+                    NSApp.terminate(nil)
+                } else {
+                    offer = nil
+                    previous = nil
+                    source = nil
+                    error = "The app was exchanged, but automatic reopening couldn’t start. Quit and reopen TidyBeacon from Applications. Both copies are preserved."
+                }
             } catch {
                 installing = false
                 self.error = error.localizedDescription

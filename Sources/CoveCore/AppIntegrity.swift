@@ -9,7 +9,7 @@ public struct IntegrityReport: Sendable {
 }
 
 public struct IntegrityRow: Identifiable, Sendable {
-    public enum Status: Sendable {
+    public enum Status: String, Codable, Sendable {
         case verified, adHoc, untrusted, unsigned, invalid, unavailable
     }
 
@@ -52,22 +52,25 @@ public struct AppIntegrity: Sendable {
         for app in inventory.apps {
             try Task.checkCancellation()
             progress("Checking \(app.name)", rows.count)
-            let row = try autoreleasepool {
-                try Task.checkCancellation()
-                guard let before = executable(app, applications) else {
-                    return IntegrityRow(app: app, status: .unavailable)
-                }
-                let result = verify(app)
-                try Task.checkCancellation()
-                guard executable(app, applications) == before else {
-                    return IntegrityRow(app: app, status: .unavailable)
-                }
-                return result
-            }
-            rows.append(row)
+            rows.append(try check(app, in: applications))
         }
         try Task.checkCancellation()
         return IntegrityReport(rows: rows, skipped: inventory.skipped, date: .now)
+    }
+
+    func check(_ app: InstalledApp, in applications: Applications) throws -> IntegrityRow {
+        try autoreleasepool {
+            try Task.checkCancellation()
+            guard let before = executable(app, applications) else {
+                return IntegrityRow(app: app, status: .unavailable)
+            }
+            let result = verify(app)
+            try Task.checkCancellation()
+            guard executable(app, applications) == before else {
+                return IntegrityRow(app: app, status: .unavailable)
+            }
+            return result
+        }
     }
 
     // An updater can replace the bundle or executable while the scan is running.

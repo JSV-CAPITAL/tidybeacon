@@ -6,31 +6,40 @@ struct PlannerPanel: View {
     let care: CareReport
     let selected: [URL: Int64]
     private var goal: Int64? { workspace.maintenance.remainingGoal }
-    private var sections: [SmartCleanup.Section] { care.cleanup.ranked }
+    let review: SmartCleanup.GoalReview
+    @State private var receiptCheck = 0
 
     var body: some View {
-        let picked = selected.values.reduce(0, +)
-        let available = sections.filter(\.id.recommended).reduce(Int64(0)) { sum, section in
-            sum + (selected.isEmpty ? section.bytes : section.items.reduce(Int64(0)) {
-                $0 + (selected[$1.url] == nil ? $1.bytes : 0)
-            })
-        }
+        let picked = review.selected
+        let available = review.recommended
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Cleanup Planner", systemImage: "target").font(.headline)
+                Label("Unified Cleanup", systemImage: "target").font(.headline)
                 Spacer()
+                if goal != nil {
+                    Button("Check Space") {
+                        workspace.maintenance.refreshGoal()
+                        if receiptCheck > 0 || care.options.includeTrash { receiptCheck += 1 }
+                    }.disabled(workspace.locked)
+                }
                 ScanHistoryButton(maintenance: workspace.maintenance)
                 Button(workspace.maintenance.cleanupGoal == nil ? "Set Goal…" : "Continue Goal…") { workspace.settingGoal = true }.disabled(workspace.locked)
             }
             if let goal, goal > 0 {
                 HStack {
-                    Text("\(bytes(picked)) selected · \(bytes(goal)) remaining").fontWeight(.medium)
+                    Text("\(bytes(goal)) still needed · \(bytes(picked)) selected").fontWeight(.medium)
                     Spacer()
-                    Text(picked >= goal ? "Estimate covers goal" : "\(bytes(goal - picked)) to select")
+                    Text(picked >= goal ? "Estimate covers goal" : "\(bytes(goal - picked)) estimate gap")
                         .foregroundStyle(Color.ocean)
                 }.monospacedDigit()
                 ProgressView(value: Double(min(picked, goal)), total: Double(goal))
-                    .accessibilityLabel("Selected toward cleanup goal")
+                    .accessibilityLabel("Estimated selection toward remaining goal")
+                Text("Unselected · \(bytes(available)) recommended · \(bytes(review.manual)) for manual review")
+                if review.shortfall > 0 {
+                    Text("Even all candidates fall \(bytes(review.shortfall)) short. Use Continue Goal to adjust Scan Options and scan again.")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                receipts
             }
             HStack(spacing: 16) {
                 Text(guidance(picked, available)).foregroundStyle(.secondary)
@@ -48,22 +57,42 @@ struct PlannerPanel: View {
             .onAppear { workspace.maintenance.refreshGoal() }
     }
 
+    @ViewBuilder private var receipts: some View {
+        if let saved = workspace.maintenance.cleanupGoal, let history = workspace.history {
+            HStack {
+                if receiptCheck > 0 || care.options.includeTrash {
+                    Inspection(title: "Checking receipts…", load: { [inventory = workspace.trashInventory, ignored = workspace.ignored] in
+                        try inventory.verifiedBytes(since: saved.start.date, history: history, ignoring: ignored)
+                    }) { result in
+                        Text(result.map { "\(bytes($0)) verified in Trash since goal start" } ?? "Trash estimate unavailable")
+                        if let held = result, held > 0 {
+                            Button("Review Receipts") {
+                                workspace.page = .activity
+                                workspace.showingRecovery = true
+                            }.buttonStyle(.link).disabled(workspace.locked)
+                        }
+                    }.id(receiptCheck)
+                } else {
+                    Button("Check Trash Receipts") { receiptCheck += 1 }
+                        .buttonStyle(.link).disabled(workspace.locked)
+                }
+                Spacer()
+                Text("Trash still occupies space.").foregroundStyle(.secondary)
+            }.id(saved.start.date)
+        }
+    }
+
     private func guidance(_ picked: Int64, _ available: Int64) -> String {
         if goal == 0 { return "Free-space goal reached. Review any remaining selections before acting." }
         if workspace.maintenance.cleanupGoal != nil && goal == nil { return "Goal paused. Check the original volume before continuing." }
         if let goal, picked >= goal {
             return "This is an estimate. Files in Trash still use space. Check the measured change in Activity."
         }
-        if let goal, goal > care.cleanup.bytes {
-            return "Even all results fall \(bytes(goal - care.cleanup.bytes)) short. Choose Continue Goal to check more locations."
-        }
         if available > 0 {
             return "Start with \(bytes(available)) of old caches and logs. Selecting adds whole files, largest first."
         }
-        if let next = sections.first(where: { section in
-            !section.id.recommended && section.items.contains { selected[$0.url] == nil }
-        }) {
-            return "Review \(next.id.rawValue) next. Expand the group below and choose only what you no longer need."
+        if let next = review.next {
+            return "Review \(next.rawValue) next. Expand the group below and choose only what you no longer need."
         }
         return picked == 0 ? "No eligible cleanup items in this scan." : "All eligible items selected. Check the paths before continuing."
     }

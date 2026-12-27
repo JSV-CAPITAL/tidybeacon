@@ -47,6 +47,12 @@ struct CleanupCompletion: View {
             }
             Text("Free space includes other disk activity. Moving files to Trash usually leaves their space in use.")
                 .font(.callout).foregroundStyle(.secondary)
+            if let needed = workspace.maintenance.remainingGoal, needed > 0 {
+                Text(receipts > 0
+                     ? "Next, review this cleanup’s Trash receipts and check space again. Deletion needs a separate confirmation."
+                     : "Choose Continue Goal above to look for additional candidates in a new scan.")
+                    .font(.callout).foregroundStyle(Color.ocean).fixedSize(horizontal: false, vertical: true)
+            }
             if unverified > 0 {
                 Text("\(unverified) without a receipt. Check Finder for these items.").font(.callout).foregroundStyle(.secondary)
             }

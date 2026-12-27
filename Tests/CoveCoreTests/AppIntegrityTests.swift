@@ -82,6 +82,84 @@ final class AppIntegrityTests: XCTestCase {
         XCTAssertEqual(report.rows.map(\.status), [.unavailable, .unavailable])
     }
 
+    private func update(_ history: IntegrityHistory, _ root: URL, status: IntegrityRow.Status = .verified,
+                        team: String = "EXAMPLE001", ignoring rules: IgnoreList = .init(),
+                        full: Bool = true, changes: MalwareChanges = .init()) throws -> IntegrityHistory {
+        try history.refreshing(applications: inventory(root),
+            startup: StartupItems(home: root, library: root.appending(path: "Shared")) { _ in "disabled services = {\n}" },
+            verifier: AppIntegrity { app in IntegrityRow(app: app, status: status, signer: "Example", teamID: team) },
+            ignoring: rules, changes: changes, full: full)
+    }
+
+    func testIntegrityHistoryChecksChangesAndPersistsIndependentOfMalwareScanning() throws {
+        let root = try fixture()
+        let app = try install(root)
+        let initial = try update(.init(), root)
+        XCTAssertEqual(initial.checked, 1)
+        XCTAssertTrue(initial.notices.isEmpty)
+        let idle = try update(initial, root, full: false)
+        XCTAssertEqual(idle.checked, 0)
+        var hints = MalwareChanges()
+        hints.receive(app.path + "/Contents/Resources/note.txt", under: [root.appending(path: "Apps").path],
+                      apps: true, id: 2, flags: 0)
+        let signer = try update(idle, root, team: "EXAMPLE002", full: false, changes: hints)
+        XCTAssertEqual(signer.checked, 1)
+        XCTAssertTrue(signer.notices.first?.detail.contains("EXAMPLE001 →") == true)
+        let saved = try JSONEncoder().encode(signer)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(root.lastPathComponent))
+        let restored = try IntegrityHistory.load(saved)
+        let gap = try update(restored, root, status: .unavailable)
+        XCTAssertEqual(gap.unavailable, 1)
+        XCTAssertEqual(gap.notices.count, 1)
+        let invalid = try update(gap, root, status: .invalid, full: false)
+        XCTAssertEqual(invalid.unavailable, 0)
+        XCTAssertTrue(invalid.notices.first?.detail.contains("failed validation") == true)
+        XCTAssertEqual(try update(invalid, root, status: .invalid).notices.count, 2)
+        XCTAssertThrowsError(try IntegrityHistory.load(Data("invalid".utf8)))
+        XCTAssertEqual(HealthDestination(notification: "diskcove.integrity", incident: nil), .integrity)
+    }
+
+    func testIntegrityMonitorFirstSeenAndNewHelpersWithIgnoreAndGapHandling() throws {
+        let root = try fixture()
+        let app = try install(root)
+        let initial = try update(.init(), root)
+        let folder = app.appending(path: "Contents/Library/LaunchAgents")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: folder.appending(path: "Example.plist"))
+        try install(root, id: "org.example.Other")
+        let ignored = try install(root, id: "org.example.Ignored")
+        let rules = IgnoreList(paths: [ignored.path])
+        let edited = try update(initial, root, ignoring: rules, full: false)
+        XCTAssertEqual(edited.notices.count, 2)
+        XCTAssertTrue(edited.notices.contains { $0.detail.contains("Example.plist") })
+        XCTAssertTrue(edited.notices.contains { $0.app == "org.example.Other" })
+        let malformed = root.appending(path: "Apps/Gap.app")
+        try fm.createDirectory(at: malformed, withIntermediateDirectories: true)
+        let gap = try update(edited, root, ignoring: rules)
+        XCTAssertTrue(gap.incompleteHelpers)
+        XCTAssertGreaterThan(gap.unavailable, 0)
+        XCTAssertEqual(gap.notices.count, 2)
+        try fm.removeItem(at: malformed)
+        let restored = try update(gap, root, ignoring: rules)
+        XCTAssertFalse(restored.incompleteHelpers)
+        XCTAssertEqual(restored.notices.count, 2)
+    }
+
+    func testNativeWatchRechecksChangesInsideDisposableAppWithoutEngine() throws {
+        let root = try fixture()
+        let app = try install(root)
+        try fm.createDirectory(at: root.appending(path: "Applications"), withIntermediateDirectories: true)
+        let observed = expectation(description: "Received app change")
+        observed.assertForOverFulfill = false
+        let watch = try XCTUnwrap(MalwareWatch(applications: inventory(root)) { batch in
+            if batch.contains(app) { observed.fulfill() }
+        })
+        try withExtendedLifetime(watch) {
+            try Data("harmless".utf8).write(to: app.appending(path: "Contents/sample.txt"))
+            wait(for: [observed], timeout: 8)
+        }
+    }
+
     func testCancellationDuringLastCheckDoesNotReturnAReport() async throws {
         let root = try fixture()
         try install(root)

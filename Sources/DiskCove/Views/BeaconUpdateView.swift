@@ -45,6 +45,19 @@ struct BeaconUpdateView: View {
                 Toggle("Check daily while TidyBeacon is running", isOn: $updates.automatic)
                 Text("Checks contact the publisher. Installation and rollback always require confirmation.")
                     .font(.callout).foregroundStyle(.secondary)
+                if !updates.events.isEmpty {
+                    DisclosureGroup("Update History") {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(updates.events.indices, id: \.self) { index in
+                                    let event = updates.events[index]
+                                    Text("\(event.date.formatted()) · Build \(event.build) · \(event.outcome)")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }.font(.callout)
+                        }.frame(height: 100)
+                    }
+                }
                 if let message = updates.recoveryIssue {
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -65,11 +78,11 @@ struct BeaconUpdateView: View {
         .padding(22).frame(width: 520).interactiveDismissDisabled(updates.installing)
         .alert(rollback ? "Restore the previous TidyBeacon?" : "Install the verified update?", isPresented: $confirm) {
             Button("Cancel", role: .cancel) {}
-            Button(rollback ? "Restore and Quit" : "Install and Quit") {
+            Button(rollback ? "Restore and Reopen" : "Install and Reopen") {
                 updates.apply(rollback: rollback, workspace: workspace)
             }
         } message: {
-            Text("TidyBeacon will exchange the app bundles, keep the displaced copy in Application Support and quit. Reopen TidyBeacon from Applications. Unsaved selections will close. Your saved data stays in place.")
+            Text("TidyBeacon will reopen and check startup. If an update fails to start, it will try to restore and reopen the verified previous copy once. A slow launch is left alone. Both copies are kept. Unsaved selections will close. Your saved data stays in place.")
         }
     }
 }

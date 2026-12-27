@@ -40,17 +40,34 @@ public struct SmartCleanup: Sendable {
     public let bytes: Int64
     private let smart: SmartReport
 
-    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [AdvancedStorage.Entry] = []) throws {
+    init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [AdvancedStorage.Entry] = [],
+         xcodeBusy: Bool = false) throws {
         self.smart = smart
         var seen = Set<String>()
         var sections = [Section]()
         // A selected cache owns the whole tree. Never offer individual files within it.
-        let roots = Set((browsers + smart.xcode + advanced.compactMap(\.selection)).map { $0.url.path })
+        func key(_ url: URL) -> String { url.path.folding(options: .caseInsensitive, locale: nil) }
+        let roots = Set((browsers + smart.xcode + advanced.compactMap(\.selection)).map { key($0.url) })
+        // Retain the promised copy even if a second inventory offers its enclosing folder.
+        var protected = Set<String>()
+        for group in smart.suggestions where group.id == .copies {
+            for file in group.keepers.values {
+                try Task.checkCancellation()
+                let path = key(file.url)
+                guard protected.insert(path).inserted else { continue }
+                var parent = path[...]
+                while let slash = parent.lastIndex(of: "/") {
+                    parent = parent[..<slash]
+                    if roots.contains(String(parent)) { protected.insert(String(parent)) }
+                }
+            }
+        }
         let shortestRoot = roots.map(\.utf8.count).min() ?? Int.max
         func append(_ category: Category, _ entries: [Entry]) throws {
             let items = try entries.filter { entry in
                 try Task.checkCancellation()
-                let path = entry.url.path
+                let path = key(entry.url)
+                guard !protected.contains(path) else { return false }
                 var parent = path[...]
                 while parent.utf8.count > shortestRoot, let slash = parent.lastIndex(of: "/") {
                     parent = parent[..<slash]
@@ -83,7 +100,7 @@ public struct SmartCleanup: Sendable {
         try append(.advanced, advanced.compactMap { entry in entry.selection.flatMap { tool($0, entry.kind) } })
         try append(.browser, browsers.compactMap { tool($0, nil) })
         try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
-        try append(.xcode, smart.xcode.compactMap { tool($0, nil) })
+        if !xcodeBusy { try append(.xcode, smart.xcode.compactMap { tool($0, nil) }) }
         try append(.mail, mail.compactMap { tool($0, nil) })
         if let report = smart.files, smart.largeOrOld.count > 0 {
             // A second cleanup category must never offer a keeper from either comparison.

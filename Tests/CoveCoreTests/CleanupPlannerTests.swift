@@ -34,6 +34,72 @@ final class CleanupPlannerTests: XCTestCase {
         XCTAssertEqual(cleanup.plan(selecting: Set(all.keys))?.bytes, cleanup.bytes)
     }
 
+    func testUnifiedPlanCountsOneInventoryAndSuggestsOnlyGeneratedFiles() throws {
+        let home = try fixture()
+        let fm = FileManager.default
+        let old = Date(timeIntervalSinceNow: -120 * 86_400)
+        let modules = "Library/Developer/Xcode/DerivedData/ModuleCache.noindex"
+        let files = ["Library/Caches/Example/cached", "Library/Logs/test.log", "Downloads/Setup.pkg",
+                     "Downloads/source.txt", "Documents/copy.txt", "Documents/memo.txt",
+                     "Downloads/Old.pkg.crdownload", modules + "/object"]
+        for (i, path) in files.enumerated() {
+            let url = home.appending(path: path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let index = i == 4 ? 3 : i
+            try Data(repeating: UInt8(index), count: 8192 * (index + 1)).write(to: url)
+            try fm.setAttributes([.modificationDate: old + Double(i)], ofItemAtPath: url.path)
+        }
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: home.appending(path: modules).path)
+        let roots = ["Downloads", "Documents", "Documents"].map { home.appending(path: $0, directoryHint: .isDirectory) }
+        let report = try CoveCore.Scanner(home: home).smartScan(fileFolders: roots)
+        let advanced = try AdvancedStorage(home: home, now: { Date() + 45 * 86_400 }).scan(includeManaged: false)
+        let cleanup = try SmartCleanup(smart: report, browsers: [], mail: [], advanced: advanced.entries + advanced.entries)
+        let all = cleanup.sections.flatMap(\.items)
+        XCTAssertEqual(Set(all.map(\.url)).count, 7)
+        XCTAssertEqual(all.count, 7)
+        let keeper = try XCTUnwrap(all.compactMap(\.keeper).first)
+        XCTAssertEqual(keeper.url.lastPathComponent, "source.txt")
+        XCTAssertNil(cleanup.plan(selecting: [keeper.url]))
+        let expected = try XCTUnwrap(cleanup.plan(selecting: Set(all.map(\.url))))
+        let selected = cleanup.recommending(upTo: Int64.max, keeping: [:])
+        XCTAssertEqual(Set(selected.keys.map(\.lastPathComponent)), ["cached", "test.log"])
+        let review = cleanup.review(remaining: expected.bytes + 100, selecting: selected)
+        XCTAssertEqual(review.selected, selected.values.reduce(0, +))
+        XCTAssertEqual(review.recommended, 0)
+        XCTAssertEqual(review.shortfall, 100)
+        XCTAssertEqual(review.manual + review.selected, expected.bytes)
+        XCTAssertEqual(review.next, .xcode)
+        XCTAssertEqual(review.ranked.map(\.id), [.logs, .caches, .xcode, .advanced, .installers, .largeFiles, .personalCopies])
+        let busy = try SmartCleanup(smart: report, browsers: [], mail: [], xcodeBusy: true)
+        XCTAssertFalse(busy.sections.contains { $0.id == .xcode || $0.id == .advanced })
+    }
+
+    func testReviewIgnoresForeignSelectionsAndRanksByRemainingContribution() throws {
+        let cleanup = try example()
+        let selected = [URL(filePath: "/unrelated"): Int64.max]
+        let review = cleanup.review(remaining: 1, selecting: selected)
+        XCTAssertEqual(review.selected, 0)
+        XCTAssertEqual(review.recommended + review.manual, cleanup.bytes)
+        XCTAssertEqual(review.next, .logs)
+        XCTAssertEqual(cleanup.review(remaining: cleanup.bytes, selecting: [:]).next, .caches)
+        XCTAssertNil(cleanup.review(remaining: 0, selecting: [:]).next)
+    }
+
+    func testCrossToolFolderCannotIncludeADuplicateKeeper() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Downloads/Archive", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = root.appending(path: "item")
+        let copy = home.appending(path: "Downloads/copy")
+        for url in [original, copy] { try Data(repeating: 17, count: 16_384).write(to: url) }
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 100)], ofItemAtPath: original.path)
+        let scan = try CoveCore.Scanner(home: home).smartScan()
+        let folder = ToolItem(url: root, bytes: 8192, label: "Conflicting folder")
+        let cleanup = try SmartCleanup(smart: scan, browsers: [folder], mail: [])
+        XCTAssertEqual(cleanup.sections.map(\.id), [.copies])
+        XCTAssertNil(cleanup.plan(selecting: [root, copy]))
+    }
+
     func testSavedGoalCountsOnlyObservedSpaceAcrossReviewsAndRestarts() throws {
         let volume = UUID()
         let start = StorageTrend.Point(available: 100, total: 1_000)

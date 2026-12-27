@@ -29,6 +29,11 @@ enum SingleInstance {
             if lock == nil { lock = try InstanceLock(at: url) }
             var older = [NSRunningApplication]()
             for app in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) {
+                // A headless relaunch supervisor can still be registered as our bundle by macOS.
+                // It never owns the session lock. Only skip our direct parent after acquiring it.
+                if lock != nil, app.processIdentifier == getppid(),
+                   ProcessInfo.processInfo.environment["TIDYBEACON_LAUNCH"].flatMap(UUID.init(uuidString:)) != nil,
+                   Bundle.main.object(forInfoDictionaryKey: "TBUpdateTeam") != nil { continue }
                 guard app.isFinishedLaunching, let retire = isOlder(app) else { continue }
                 if !retire {
                     activate(app)

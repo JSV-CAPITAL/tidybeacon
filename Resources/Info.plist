@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>TidyBeacon</string>
   <key>CFBundleDisplayName</key><string>TidyBeacon</string>
   <key>CFBundleIconFile</key><string>TidyBeacon</string>
-  <key>CFBundleShortVersionString</key><string>0.30.0</string>
-  <key>CFBundleVersion</key><string>30</string>
+  <key>CFBundleShortVersionString</key><string>0.31.0</string>
+  <key>CFBundleVersion</key><string>31</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Find similar photos and screenshots using local previews. TidyBeacon requests deletion in Photos only after you review and confirm your selections.</string>
   <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
   <key>CFBundlePackageType</key><string>APPL</string>

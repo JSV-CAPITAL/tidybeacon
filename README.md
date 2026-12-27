@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.30.0
+## Getting around in 0.31.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -49,7 +49,11 @@ The rules use the scan category and local metadata. A matching app identifier, d
 
 ### Cleanup Planner
 
-Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. Choose **Save & Find Options** to check app caches, Xcode build data and old installers. Estimates open the corresponding tool for review. You can also use **Scan & Plan** or review the latest Smart Scan.
+Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. Use **Scan Options** to choose locations and optional checks, including Advanced Cleanup, Mail and online version checks. **Build Unified Plan** runs a fresh Smart Scan and opens a combined review. If tasks are already selected, confirm before replacing them. **Review Last Scan** uses existing results and keeps the selections. **Quick Options** checks common caches, Xcode build data, installers and Trash receipts separately.
+
+**Unified Cleanup** ranks old app caches and logs first, then browser caches and Xcode build data, then Advanced Cleanup and installers, then personal files including extra copies, Mail downloads and large or old files. Only eligible results from enabled checks appear. A busy Xcode build can prevent coverage. Review the scan gaps before relying on the estimate. Each path contributes once, a whole folder covers its descendants and retained duplicate copies are protected.
+
+The review shows what you selected, what remains recommended, what needs a manual decision and any estimated shortfall. **Check Trash Receipts** verifies outstanding home Trash receipts since the goal began. This runs automatically if Trash was included. **Check Space** refreshes measured progress and any requested receipt check. Trash contents still use storage. APFS sharing and other disk activity can affect the final change. After a cleanup, review the receipts in Activity or continue the goal with a fresh plan.
 
 **Continue Goal** in Smart Care or Activity compares the original free space with a fresh reading on the same volume. The amount, starting reading, time and volume identity survive relaunch. File selections and removal approvals do not. A changed volume or capacity pauses the comparison. Changing the amount starts a fresh goal. **Remove Goal** or **Finish Goal** clears the goal without touching files or history. The goal is separate from your Health threshold. Verified Trash receipts since the start are shown separately. Only measured free space counts. Unrelated writes can increase the shortfall. To plan without a goal, use **Review Tasks → Cleanup** after scanning.
 
@@ -82,7 +86,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | AI Storage | Compare local models and review old assistant caches. Shared Ollama data, logs and temporary folders stay protected. |
 | Trash Review | Sort, preview, restore or permanently delete selected eligible files. |
 | Malware Scan | Set up optional ClamAV, update signatures, schedule checks, review protection history and restore quarantined downloads. |
-| App Integrity | Check installed apps for broken signatures or changed files. Expand an app to see signing details and review its privacy declarations. |
+| App Integrity | Check installed apps or opt into local signature and helper change alerts. Expand an app to see signing details and review its privacy declarations. |
 | App Privacy | Search by app or permission, open Privacy & Security or reset one eligible permission for one app. |
 | Background Items | Trace services and extensions to their apps, inspect CPU and memory use, and manage eligible user agents. |
 | App Updates | Check app and macOS versions, read release notes, set reminders and review eligible updates together. |
@@ -242,6 +246,12 @@ Choose **Check Signatures** to run an offline macOS signature check on third-par
 
 **Verified** means the signature passed validation, matched the bundle identifier and chained to an Apple certificate. This check cannot establish notarization or detect malware. A local build may have an ad hoc signature. An interrupted update can also leave a broken signature. Check again after updates finish and confirm unexpected results with the publisher. TidyBeacon never launches, repairs or removes apps during this check.
 
+**Monitor app integrity** is a separate opt-in. It works without ClamAV. The initial check records a local comparison and flags invalid signatures. While TidyBeacon runs, file events queue affected apps for the next idle check, normally within a minute. The monitor revisits the inventory and eligible background components every 15 minutes and performs full signature checks on launch and daily. Use **Refresh Monitor** to request a full pass. Some checks may wait for other work. Missing permissions, updates in progress or unavailable events can limit coverage.
+
+**History** shows newly observed apps, app identifier and signer changes, signature status changes and new or changed associated helpers. Updates and moves can explain a change. Review unexpected findings with the publisher. This is a read-only integrity check. It cannot identify malware or prevent an app from opening. Optional alerts use Health notification settings. Monitoring never launches, quarantines or removes an app.
+
+Comparison fingerprints, bundle and signing information, and the last 60 notices including app names and helper labels are kept in local preferences. Turning monitoring off keeps the history. **Forget History** asks for confirmation, stops monitoring and clears its comparison and notices. Your separate Background Items baseline stays in place.
+
 ## App Privacy
 
 Search the same Applications folders for reasons developers give for requesting access, across 17 categories. The main `Info.plist` can omit access requests. Open **Privacy & Security** in System Settings to see your actual decisions. Location and Local Network are managed there.
@@ -266,9 +276,11 @@ Shared services, protected labels, ambiguous or unverified items and managed Mac
 
 Open **TidyBeacon → Check for TidyBeacon Updates** or **App Updates → TidyBeacon**. Local builds have no configured release channel and send no self-update requests. Build the next version from trusted source and open it to upgrade.
 
-A configured distribution build offers manual checks and optional daily checks while running. Review release notes and confirm before replacement. Installation needs a writable, user-owned TidyBeacon.app directly in Applications or ~/Applications and a private recovery folder on the same volume. TidyBeacon verifies the signed release, download, system compatibility, both architectures, bundle identity, Developer ID team and Gatekeeper assessment before exchanging the bundles. After a successful update or restore, reopen TidyBeacon from Applications.
+A configured distribution build offers manual checks and optional daily checks while running. Review release notes and confirm before replacement. Installation needs a writable, user-owned TidyBeacon.app directly in Applications or ~/Applications and a private recovery folder on the same volume. TidyBeacon verifies the signed release, download, system compatibility, both architectures, bundle identity, Developer ID team and Gatekeeper assessment before exchanging the bundles. **Install and Reopen** and **Restore and Reopen** require confirmation. Unsaved selections close during restart. A temporary process from the displaced, verified bundle checks the saved identities before the current app quits. It waits for the old session to end and starts the exact replacement. No service or login item is installed.
 
-A failed post-install check attempts to reverse the exchange if both copies still match. **Restore** rechecks the most recent saved copy and asks before exchanging it back. **Show Backups** opens the retained copies under `~/Library/Application Support/DiskCove/Updates`. Older copies can use disk space. If a new build cannot launch, recovery from this folder is manual. Rollback changes the app, leaving your saved data in place.
+A failed post-install check attempts to reverse the exchange if both copies still match. **Restore** rechecks the most recent saved copy and asks before exchanging it back. **Show Backups** opens the retained copies under `~/Library/Application Support/DiskCove/Updates`. Older copies can use disk space. Rollback changes the app, leaving your saved data in place.
+
+Startup confirmation requires a response from the expected build when its dashboard opens and the session lock is held. A failed start or abnormal early exit can trigger one verified return to the previous copy. A failed manual restore never automatically switches back to the newer build. If another session owns the lock, the app is slow or verification is inconclusive, TidyBeacon leaves both copies in place. It does not force quit the process. An interrupted exchange can be reconciled when you next open the installed copy. Check **Update History** for the last 12 events. If a restart cannot be arranged or the next build cannot open after an interruption, manual recovery may be necessary. Check the saved copies in Finder before changing anything.
 
 For maintainers, the distribution app must embed the HTTPS URL `TBUpdateFeed`, base64 Ed25519 public key `TBUpdateKey` and Developer ID team `TBUpdateTeam` before signing. The next app must retain all three. The [release verifier](Sources/CoveCore/BeaconRelease.swift) expects a JSON envelope of at most 64 KiB with base64 `payload` and `signature` fields. Sign the exact payload bytes. The [fixture tests](Tests/CoveCoreTests/BeaconReleaseTests.swift) show the JSON fields and generate temporary keys in memory. Use a same-host HTTPS ZIP of at most 128 MiB with no redirects, exact byte count and lowercase SHA-256. The release must expire within 30 days and increase both the three-part version and the build number. Keep private keys outside the project.
 

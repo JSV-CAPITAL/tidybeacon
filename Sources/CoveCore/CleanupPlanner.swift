@@ -1,6 +1,17 @@
 import CryptoKit
 import Foundation
 
+private extension SmartCleanup.Category {
+    var priority: Int {
+        switch self {
+        case .caches, .logs: 0
+        case .browser, .xcode: 1
+        case .advanced, .installers: 2
+        case .mail, .copies, .personalCopies, .largeFiles: 3
+        }
+    }
+}
+
 public extension SmartCleanup {
     static func target(_ text: String, gigabytes: Bool) -> Int64? {
         guard let number = Int64(text.trimmingCharacters(in: .whitespaces)), number > 0 else { return nil }
@@ -8,13 +19,47 @@ public extension SmartCleanup {
         return overflow ? nil : target
     }
 
-    /// Retain the scanner's non-overlapping entries. Build products and personal files always need review.
-    var ranked: [Section] {
-        sections.sorted {
-            if $0.id.recommended != $1.id.recommended { return $0.id.recommended }
-            return $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.id.rawValue < $1.id.rawValue
-        }
+    struct GoalReview: Sendable {
+        public let ranked: [Section]
+        public let selected: Int64
+        public let recommended: Int64
+        public let manual: Int64
+        public let shortfall: Int64
+        public let next: Category?
     }
+
+    /// Only count the unified inventory. Individual tool estimates and outstanding Trash
+    /// receipts can overlap other reviews and never reduce the measured goal.
+    func review(remaining: Int64?, selecting picks: [URL: Int64]) -> GoalReview {
+        var selected: Int64 = 0
+        var recommended: Int64 = 0
+        var available = [Category: Int64]()
+        for section in sections {
+            let picked = picks.isEmpty ? 0 : section.items.reduce(Int64(0)) { total, item in
+                total + (picks[item.url] == item.bytes ? item.bytes : 0)
+            }
+            selected += picked
+            available[section.id] = section.bytes - picked
+            if section.id.recommended { recommended += section.bytes - picked }
+        }
+        let gap = max(0, (remaining ?? Int64.max) - selected)
+        let ranked = sections.sorted { left, right in
+            if left.id.priority != right.id.priority { return left.id.priority < right.id.priority }
+            let a = left.bytes, b = right.bytes
+            return a == b ? left.id.rawValue < right.id.rawValue : a > b
+        }
+        // Prefer a smaller review that could close the gap within the same risk tier.
+        let next = ranked.filter { available[$0.id, default: 0] > 0 }.min { left, right in
+            if left.id.priority != right.id.priority { return left.id.priority < right.id.priority }
+            let a = available[left.id, default: 0], b = available[right.id, default: 0]
+            return min(a, b) >= gap ? a < b : a > b
+        }
+        return GoalReview(ranked: ranked, selected: selected, recommended: recommended,
+                          manual: bytes - selected - recommended, shortfall: max(0, (remaining ?? 0) - bytes),
+                          next: gap == 0 ? nil : next?.id)
+    }
+
+    var ranked: [Section] { review(remaining: nil, selecting: [:]).ranked }
 
     /// Selections are additive. Cap suggestions at the first whole file that reaches the goal.
     func recommending(upTo goal: Int64?, keeping selected: [URL: Int64]) -> [URL: Int64] {

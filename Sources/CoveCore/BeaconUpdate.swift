@@ -22,6 +22,14 @@ public struct BeaconUpdate: Sendable {
         }
     }
 
+    public enum LaunchResult: Equatable, Sendable { case ready, restored, busy, unconfirmed }
+
+    public struct Event: Codable, Sendable {
+        public let date: Date
+        public let build: Int
+        public let outcome: String
+    }
+
     private struct Receipt: Codable {
         struct Copy: Codable {
             let directory: Stamp
@@ -46,6 +54,13 @@ public struct BeaconUpdate: Sendable {
         let slot: UUID
         let old: Copy
         let new: Copy
+        // Optional for receipts written by 0.30. An exchange is pending only at its exact destination.
+        var awaiting: Int?
+        var events: [Event]?
+
+        mutating func note(_ outcome: String, build: Int) {
+            events = [Event(date: .now, build: build, outcome: outcome)] + Array((events ?? []).prefix(11))
+        }
     }
 
     private let home: URL
@@ -59,6 +74,10 @@ public struct BeaconUpdate: Sendable {
     public var backups: URL { home.appending(path: "Library/Application Support/DiskCove/Updates", directoryHint: .isDirectory) }
 
     public static func installed() throws -> Self? {
+        try configured(target: nil)
+    }
+
+    private static func configured(target: URL?) throws -> Self? {
         let bundle = Bundle.main
         guard let info = bundle.infoDictionary else { throw Failure.identity }
         guard info["TBUpdateFeed"] != nil || info["TBUpdateKey"] != nil || info["TBUpdateTeam"] != nil else { return nil }
@@ -72,8 +91,9 @@ public struct BeaconUpdate: Sendable {
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
               SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { throw Failure.identity }
-        let engine = try Self(home: FileManager.default.homeDirectoryForCurrentUser, url: bundle.bundleURL,
+        let engine = try Self(home: FileManager.default.homeDirectoryForCurrentUser, url: target ?? bundle.bundleURL,
                               feed: feed, publicKey: key, team: team)
+        if target != nil { return engine }
         guard info["CFBundleVersion"] as? String == String(engine.build),
               info["CFBundleShortVersionString"] as? String == engine.current.version else { throw Failure.changed }
         return engine
@@ -203,7 +223,11 @@ public struct BeaconUpdate: Sendable {
         guard TrashRecovery.sameObject(Stamp(created), try privateDirectory(stage)),
               let fresh = Applications().inspect(url), fresh.directoryStamp == candidate.directoryStamp,
               fresh.plistStamp == candidate.plistStamp, trusted(fresh), target.expires > Date() else { throw Failure.changed }
-        let receipt = Receipt(slot: slot, old: .init(current, build: build), new: .init(candidate, build: target.build))
+        let prior = try previous.data.map { try JSONDecoder().decode(Receipt.self, from: $0) }
+        guard previous.stamp == nil || prior != nil else { throw Failure.recovery }
+        var receipt = Receipt(slot: slot, old: .init(current, build: build), new: .init(candidate, build: target.build),
+                              awaiting: target.build, events: prior?.events)
+        receipt.note("Update prepared", build: target.build)
         // Record both identities before the atomic exchange. Never dispose of a slot that could contain the original.
         let stamp = try record.write(JSONEncoder().encode(receipt), replacing: previous.stamp)
         preserve = true
@@ -221,10 +245,10 @@ public struct BeaconUpdate: Sendable {
         }
     }
 
-    private func savedCopy() throws -> (app: InstalledApp, receipt: Receipt)? {
+    private func savedCopy() throws -> (app: InstalledApp, receipt: Receipt, stamp: Stamp)? {
         try validateCurrent()
         let saved = try record.read()
-        guard saved.stamp != nil else { return nil }
+        guard let stamp = saved.stamp else { return nil }
         guard let data = saved.data, let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else {
             throw Failure.recovery
         }
@@ -237,18 +261,219 @@ public struct BeaconUpdate: Sendable {
               let app = Applications().inspect(directory.appending(path: "TidyBeacon.app", directoryHint: .isDirectory)),
               let number = Self.number(app), receipt.old.matches(app, build: number), trusted(app)
         else { throw Failure.recovery }
-        return (app, receipt)
+        return (app, receipt, stamp)
     }
 
     public func rollbackVersion() throws -> String? { try savedCopy()?.app.version }
 
-    public func rollback() throws {
+    public func rollback() throws { try rollback(failedSlot: nil) }
+
+    private func rollback(failedSlot: UUID?) throws {
         guard let saved = try savedCopy() else { throw Failure.recovery }
+        if let failedSlot, failedSlot != saved.receipt.slot || saved.receipt.awaiting != build { throw Failure.recovery }
         try assess(saved.app)
         try validateCurrent()
         try Task.checkCancellation()
-        try PublisherUpdate.swap(current, saved.app) { restored in
-            saved.receipt.old.matches(restored, build: saved.receipt.old.build) && trusted(restored)
+        var receipt = saved.receipt
+        receipt.awaiting = receipt.old.build
+        receipt.note(failedSlot == nil ? "Restore prepared" : "Automatic recovery prepared", build: receipt.old.build)
+        let stamp = try record.write(JSONEncoder().encode(receipt), replacing: saved.stamp)
+        do {
+            try PublisherUpdate.swap(current, saved.app) { restored in
+                receipt.old.matches(restored, build: receipt.old.build) && trusted(restored)
+            }
+        } catch {
+            if (try? validateCurrent()) != nil {
+                _ = try? record.write(JSONEncoder().encode(saved.receipt), replacing: stamp)
+            }
+            throw error
         }
+    }
+}
+
+
+extension BeaconUpdate {
+    public var history: [Event] {
+        guard let data = try? record.read().data,
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else { return [] }
+        return Array((receipt.events ?? []).prefix(12))
+    }
+
+    private func matchingReceipt() throws -> (receipt: Receipt, stamp: Stamp)? {
+        try validateCurrent()
+        let saved = try record.read()
+        guard let stamp = saved.stamp else { return nil }
+        guard let data = saved.data, let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+              receipt.old.build < receipt.new.build,
+              receipt.new.matches(current, build: build) || receipt.old.matches(current, build: build)
+        else { throw Failure.recovery }
+        return (receipt, stamp)
+    }
+
+    var pendingLaunch: Bool {
+        get throws { try matchingReceipt()?.receipt.awaiting == build }
+    }
+
+    private func saveOutcome(_ message: String, slot: UUID, completed: Bool) throws {
+        guard var saved = try matchingReceipt(), saved.receipt.slot == slot, saved.receipt.awaiting == build
+        else { throw Failure.changed }
+        if completed { saved.receipt.awaiting = nil }
+        saved.receipt.note(message, build: build)
+        _ = try record.write(JSONEncoder().encode(saved.receipt), replacing: saved.stamp)
+    }
+
+    // A normal launch can finish an interrupted exchange. Never replay a pending swap on startup.
+    public func acknowledgeLaunch() throws {
+        guard var saved = try matchingReceipt(), let awaiting = saved.receipt.awaiting else { return }
+        saved.receipt.awaiting = nil
+        saved.receipt.note(awaiting == build ? "Launch confirmed after interruption" : "Exchange interrupted before replacement", build: build)
+        _ = try record.write(JSONEncoder().encode(saved.receipt), replacing: saved.stamp)
+    }
+
+    private func refreshed() throws -> Self {
+        try Self(home: home, url: current.url, feed: feed, publicKey: publicKey, team: team)
+    }
+
+    private var session: URL {
+        home.appending(path: "Library/Application Support/org.diskcove.app.instance.lock")
+    }
+
+    private func displaced(_ receipt: Receipt) throws -> InstalledApp {
+        let directory = backups.appending(path: receipt.slot.uuidString, directoryHint: .isDirectory)
+        _ = try privateDirectory(backups)
+        _ = try privateDirectory(directory)
+        let copy = receipt.new.build == build ? receipt.old : receipt.new
+        guard let app = Applications().inspect(directory.appending(path: "TidyBeacon.app", directoryHint: .isDirectory)),
+              let number = Self.number(app), copy.matches(app, build: number), trusted(app)
+        else { throw Failure.recovery }
+        return app
+    }
+
+    // Start the already verified, displaced executable in headless mode. No login item or privileged helper.
+    public func scheduleRelaunch() throws {
+        let target = try refreshed()
+        guard team != nil, let receipt = try target.matchingReceipt()?.receipt,
+              receipt.awaiting == target.build else { throw Failure.changed }
+        let worker = try target.displaced(receipt)
+        guard worker.plistStamp == current.plistStamp, Self.number(worker) == build else { throw Failure.changed }
+        try assess(worker)
+        let process = Process()
+        process.executableURL = worker.url.appending(path: "Contents/MacOS/TidyBeacon")
+        process.arguments = [Self.relaunchArgument, String(getpid()), current.url.path, receipt.slot.uuidString]
+        try Self.authorize(process, slot: receipt.slot)
+    }
+
+    // The parent stays open if the displaced process cannot validate the receipt.
+    static func authorize(_ process: Process, slot: UUID) throws {
+        let pipe = Pipe()
+        let authorization = Pipe()
+        process.standardInput = authorization
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        defer { try? authorization.fileHandleForWriting.close() }
+        try process.run()
+        guard try Self.receive("ARMED \(slot.uuidString)\n", from: process, pipe: pipe, timeout: 15)
+        else { throw Failure.recovery }
+        _ = fcntl(authorization.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try authorization.fileHandleForWriting.write(contentsOf: Data([1]))
+    }
+
+    public static let relaunchArgument = "--tidybeacon-finish-update"
+
+    public static func finishRelaunch(_ arguments: [String]) throws {
+        guard arguments.count == 5, arguments[1] == relaunchArgument,
+              let parent = pid_t(arguments[2]), parent > 1,
+              getppid() == parent,
+              let target = try configured(target: URL(fileURLWithPath: arguments[3], isDirectory: true)),
+              let receipt = try target.matchingReceipt()?.receipt, receipt.awaiting == target.build,
+              receipt.slot.uuidString == arguments[4],
+              try target.displaced(receipt).url.path == Bundle.main.bundleURL.path
+        else { throw Failure.identity }
+        _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
+        try FileHandle.standardOutput.write(contentsOf: Data("ARMED \(receipt.slot.uuidString)\n".utf8))
+        guard try FileHandle.standardInput.read(upToCount: 1) == Data([1]) else { throw Failure.changed }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while kill(parent, 0) == 0, ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        guard kill(parent, 0) != 0, errno == ESRCH else { throw Failure.changed }
+        _ = try target.completeLaunch(timeout: 30)
+    }
+
+    private static func receive(_ line: String, from process: Process, pipe: Pipe, timeout: TimeInterval) throws -> Bool {
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.recovery }
+        let expected = Array(line.utf8)
+        var message: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 128)
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while process.isRunning, ContinuousClock.now < deadline {
+            let count = read(fd, &chunk, chunk.count)
+            if count > 0 {
+                message += chunk.prefix(count)
+                guard expected.starts(with: message) else { return false }
+                if message == expected { return process.isRunning }
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+
+    /// Only a definite failure of the approved new build can trigger a single reverse exchange.
+    func completeLaunch(timeout: TimeInterval) throws -> LaunchResult {
+        guard let receipt = try matchingReceipt()?.receipt, receipt.awaiting == build else { throw Failure.changed }
+        let lockURL = backups.appending(path: "Launch.lock")
+        _ = try privateDirectory(backups)
+        guard let lock = try InstanceLock(at: lockURL) else { return .busy }
+        defer { withExtendedLifetime(lock) {} }
+        guard let result = try launch(slot: receipt.slot, timeout: timeout) else {
+            try saveOutcome("Startup failed", slot: receipt.slot, completed: false)
+            guard receipt.new.build == build else { return .unconfirmed }
+            do {
+                guard let sessionLock = try InstanceLock(at: session) else { return .unconfirmed }
+                try withExtendedLifetime(sessionLock) { try rollback(failedSlot: receipt.slot) }
+            }
+            let restored = try refreshed()
+            let status = try restored.launch(slot: receipt.slot, timeout: timeout)
+            if status == nil { try restored.saveOutcome("Recovery launch failed", slot: receipt.slot, completed: false) }
+            return status == .ready ? .restored : .unconfirmed
+        }
+        return result
+    }
+
+    // Nil denotes failure to start or an abnormal exit. An unresponsive or competing process is left intact.
+    private func launch(slot: UUID, timeout: TimeInterval) throws -> LaunchResult? {
+        guard let saved = try matchingReceipt(), saved.receipt.slot == slot, saved.receipt.awaiting == build
+        else { throw Failure.changed }
+        try assess(current)
+        guard try InstanceLock(at: session) != nil else { return .busy }
+        let process = Process()
+        let pipe = Pipe()
+        let token = UUID().uuidString
+        var environment = ProcessInfo.processInfo.environment
+        #if DEBUG
+        if team == nil {
+            environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "TMPDIR": home.path, "PATH": "/usr/bin:/bin"]
+        }
+        #endif
+        environment["TIDYBEACON_LAUNCH"] = token
+        process.environment = environment
+        process.executableURL = current.url.appending(path: "Contents/MacOS/TidyBeacon")
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = pipe
+        try validateCurrent()
+        do { try process.run() } catch { return nil }
+        if try Self.receive("READY \(token) \(build)\n", from: process, pipe: pipe, timeout: timeout),
+           try InstanceLock(at: session) == nil {
+            // Verify that the app survives initial dashboard setup and keeps the lock.
+            Thread.sleep(forTimeInterval: 0.5)
+            try validateCurrent()
+            if process.isRunning, try InstanceLock(at: session) == nil {
+                try saveOutcome("Launch verified", slot: slot, completed: true)
+                return .ready
+            }
+        }
+        if !process.isRunning, process.terminationReason != .exit || process.terminationStatus != 0 { return nil }
+        try saveOutcome("Startup unconfirmed", slot: slot, completed: false)
+        return .unconfirmed
     }
 }

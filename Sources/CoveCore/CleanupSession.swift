@@ -47,7 +47,7 @@ extension TrashInventory {
     }
 
     // Limit the goal estimate to outstanding, freshly checked home Trash receipts.
-    func verifiedBytes(since start: Date, history: ActivityHistory, ignoring rules: IgnoreList) throws -> Int64? {
+    public func verifiedBytes(since start: Date, history: ActivityHistory, ignoring rules: IgnoreList) throws -> Int64? {
         let resolved = Set(history.records.compactMap(\.resolvedReceiptID))
         let moves = history.records.filter {
             guard let receipt = $0.recovery, !resolved.contains(receipt.id) else { return false }

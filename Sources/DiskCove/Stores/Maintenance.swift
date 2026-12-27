@@ -43,6 +43,16 @@ final class Maintenance {
     }
     private var retryAfter: Date?
     let protection: Protection
+    private(set) var monitorIntegrity: Bool
+    private(set) var checkingIntegrity = false
+    private(set) var integrityHistory = IntegrityHistory()
+    private(set) var integrityProblem: String?
+    private(set) var integrityEventsUnavailable = false
+    private(set) var integrityUnreadable = false
+    var canRefreshIntegrity: Bool { !integrityUnreadable && !checkingMalware && !running && !checkingVersions }
+    @ObservationIgnored private var integrityWatch: MalwareWatch?
+    @ObservationIgnored private var integrityChanges = MalwareChanges()
+    @ObservationIgnored private var nextIntegrity = Date.distantPast
     private enum Check: Hashable {
         case quick, downloads, applications, folder(WatchedFolder)
 
@@ -264,6 +274,14 @@ final class Maintenance {
         cleanupGoal = CleanupGoal.load(defaults.data(forKey: "cleanupGoal"))
         goalDisk = Disk()
         protection = Protection(defaults: defaults)
+        monitorIntegrity = defaults.bool(forKey: "monitorIntegrity")
+        if let data = defaults.data(forKey: "integrityHistory") {
+            do { integrityHistory = try IntegrityHistory.load(data) }
+            catch {
+                integrityUnreadable = true
+                integrityProblem = "Checks paused. Couldn’t read saved comparisons. Forget history to start again."
+            }
+        }
         deep = defaults.bool(forKey: "careDeep")
         trash = defaults.bool(forKey: "careTrash")
         watchApps = defaults.bool(forKey: "malwareApps")
@@ -320,6 +338,7 @@ final class Maintenance {
             pollMalware(workspace: workspace, metrics: metrics, eventsOnly: eventsOnly)
         }
         reconnectWatches(workspace: workspace)
+        connectIntegrity(workspace.applications)
         wake = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor in self?.catchUp() }
@@ -335,6 +354,7 @@ final class Maintenance {
                     } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
                         checkVersions(workspace: workspace, metrics: metrics)
                     } else if scan == nil, !protection.refreshing {
+                        pollIntegrity(workspace)
                         pollMalware(workspace: workspace, metrics: metrics, eventsOnly: false)
                     }
                     if scan == nil { checkTrash(workspace: workspace, health: metrics.health) }
@@ -346,6 +366,77 @@ final class Maintenance {
                     }
                 }
                 try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private func connectIntegrity(_ apps: Applications) {
+        integrityWatch = nil
+        integrityChanges = MalwareChanges(missedEvents: true)
+        nextIntegrity = .distantPast
+        guard monitorIntegrity, !integrityUnreadable else { return }
+        integrityWatch = MalwareWatch(applications: apps) { [weak self] batch in
+            Task { @MainActor in
+                guard let self, self.monitorIntegrity else { return }
+                self.integrityChanges.merge(batch)
+            }
+        }
+        integrityEventsUnavailable = integrityWatch == nil
+    }
+
+    func setIntegrity(_ enabled: Bool, workspace: Workspace) {
+        if checkingIntegrity { interrupt() }
+        monitorIntegrity = enabled
+        defaults.set(enabled, forKey: "monitorIntegrity")
+        connectIntegrity(workspace.applications)
+        if enabled { pollIntegrity(workspace) }
+    }
+
+    func forgetIntegrity(workspace: Workspace) {
+        guard !checkingIntegrity else { return }
+        setIntegrity(false, workspace: workspace)
+        integrityHistory = IntegrityHistory()
+        integrityUnreadable = false
+        integrityProblem = nil
+        defaults.removeObject(forKey: "integrityHistory")
+    }
+
+    func pollIntegrity(_ workspace: Workspace, force: Bool = false) {
+        guard monitorIntegrity, !integrityUnreadable, scan == nil, !workspace.locked,
+              force || (integrityChanges.pending && integrityProblem == nil) || nextIntegrity <= .now else { return }
+        let changes = integrityChanges
+        let ignored = workspace.ignored
+        checkingIntegrity = true
+        let job = Task.detached(priority: .background) { [integrityHistory, apps = workspace.applications,
+                                                           startup = workspace.startup, verifier = workspace.integrity] in
+            try integrityHistory.refreshing(applications: apps, startup: startup, verifier: verifier,
+                                            ignoring: ignored, changes: changes, full: force)
+        }
+        scan = Task {
+            let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
+            guard !Task.isCancelled else { return }
+            scan = nil
+            checkingIntegrity = false
+            guard ignored == workspace.ignored else { return }
+            // A busy Applications folder must not starve scheduled and event-driven malware checks.
+            defer { performWatch?(false) }
+            do {
+                let history = try result.get()
+                let data = try JSONEncoder().encode(history)
+                guard data.count <= 2_000_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+                defaults.set(data, forKey: "integrityHistory")
+                if let latest = history.notices.first, latest.id != integrityHistory.notices.first?.id {
+                    workspace.scanHealth?.notify("integrity", title: "Review app integrity",
+                        body: "Open App Integrity to review app or helper changes. This is a signature check only.",
+                        since: latest.date)
+                }
+                integrityHistory = history
+                integrityProblem = nil
+                integrityChanges.acknowledge(through: changes.latestID, scanned: changes)
+                nextIntegrity = .now + 900
+            } catch {
+                integrityProblem = "Couldn’t complete the check or save results. Previous history kept. Retry after installations finish."
+                nextIntegrity = .now + 900
             }
         }
     }
@@ -559,6 +650,7 @@ final class Maintenance {
     }
 
     private func catchUp() {
+        nextIntegrity = .distantPast
         guard !enabledWatches.isEmpty else { return }
         for action in enabledWatches {
             if watchUnavailable.contains(action), retries[action] == nil, !checkingMalware {
@@ -723,6 +815,7 @@ final class Maintenance {
         guard scan != nil else { return }
         scan?.cancel()
         scan = nil
+        if checkingIntegrity { checkingIntegrity = false; return }
         if checkingMalware {
             checkingMalware = false
             return

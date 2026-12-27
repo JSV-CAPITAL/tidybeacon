@@ -24,7 +24,10 @@ struct SmartSummary: View {
     private var report: SmartReport { care.smart }
     private var cleanup: SmartCleanup { care.cleanup }
     private var otherSkipped: [CareCheck] {
-        care.checks.filter { [.browser, .mail, .advanced].contains($0.id) && ($0.status == .partial || $0.status == .unavailable) }
+        care.checks.filter { check in
+            if check.id == .developer { return check.status == .unavailable }
+            return [.browser, .mail, .advanced].contains(check.id) && (check.status == .partial || check.status == .unavailable)
+        }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,11 +54,12 @@ struct SmartSummary: View {
                     case .updates: CareUpdates(workspace: workspace)
                     case .maintenance: CareMaintenance(workspace: workspace)
                     case .cleanup:
-                        PlannerPanel(workspace: workspace, care: care, selected: picked)
+                        let review = cleanup.review(remaining: workspace.maintenance.remainingGoal, selecting: picked)
+                        PlannerPanel(workspace: workspace, care: care, selected: picked, review: review)
                         if cleanup.sections.isEmpty {
                             Text("Review updates or maintenance tasks above.").foregroundStyle(.secondary)
                         } else {
-                            ForEach(cleanup.ranked) { section in
+                            ForEach(review.ranked) { section in
                                 suggestion(section)
                             }
                         }

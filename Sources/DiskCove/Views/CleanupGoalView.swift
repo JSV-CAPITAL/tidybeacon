@@ -38,6 +38,7 @@ struct CleanupGoalEditor: View {
     @State private var amount = "10"
     @State private var gigabytes = true
     @State private var checking = false
+    @State private var replaceSelection = false
     @State private var changed = false
     @State private var revision = 0
 
@@ -88,7 +89,7 @@ struct CleanupGoalEditor: View {
             } else {
                 editor
             }
-        }.padding(22).frame(width: 530)
+        }.padding(22).frame(width: 574)
         .onAppear {
             maintenance.refreshGoal()
             if let value = saved?.amount ?? shortfall { set(value) }
@@ -116,10 +117,15 @@ struct CleanupGoalEditor: View {
                 "The goal and starting volume reading stay on this Mac across launches. Selections aren’t saved. Files in Trash still occupy space.")
             .foregroundStyle(.secondary)
         if !existing || maintenance.remainingGoal != 0 {
-            Button(existing ? "Find More Options" : "Save & Find Options") {
-                if save() { checking = true }
-            }.disabled(issue != nil || workspace.locked)
-            Text("Check app caches, Xcode build data, old Downloads installers and verified Trash receipts. macOS may ask for access. Nothing is selected or moved.")
+            HStack {
+                ScanOptions(workspace: workspace)
+                Button("Quick Options") {
+                    if save() { checking = true }
+                }.disabled(issue != nil || workspace.locked)
+            }
+            Text("Build a unified plan with a fresh Smart Scan. Review caches, installers, Xcode data, duplicates and large or old files together. Scan Options controls folders, Advanced Cleanup, Mail and online checks.")
+                .font(.callout).foregroundStyle(.secondary)
+            Text("Quick Options checks common caches, Xcode, Downloads installers and Trash receipts separately. Nothing is selected or moved.")
                 .font(.callout).foregroundStyle(.secondary)
         }
         Divider()
@@ -133,18 +139,32 @@ struct CleanupGoalEditor: View {
             Spacer()
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             if !existing || maintenance.remainingGoal != 0 {
-                Button(workspace.care == nil ? "Scan & Plan" : "Review Latest Plan") {
-                    guard save() else { return }
-                    dismiss()
-                    if workspace.care != nil {
+                if workspace.care != nil {
+                    Button("Review Last Scan") {
+                        guard save() else { return }
+                        dismiss()
                         workspace.showingSuggestions = true
                         workspace.showResults(.overview)
-                    } else {
-                        workspace.startSmartScan(openPlanner: true)
-                    }
+                    }.disabled(issue != nil || workspace.locked)
+                }
+                Button("Build Unified Plan") {
+                    if workspace.selectedTaskCount > 0 { replaceSelection = true }
+                    else { buildPlan() }
                 }.keyboardShortcut(.defaultAction).disabled(issue != nil || workspace.locked)
+                    .confirmationDialog("Replace Smart Scan selections?", isPresented: $replaceSelection, titleVisibility: .visible) {
+                        Button("Replace and Scan", role: .destructive) { buildPlan() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("A completed scan clears your current Smart Scan selections. Your files stay in place.")
+                    }
             }
         }
+    }
+
+    private func buildPlan() {
+        guard save() else { return }
+        dismiss()
+        workspace.startSmartScan(replacingSelection: true, openPlanner: true)
     }
 
     private func set(_ value: Int64) {
