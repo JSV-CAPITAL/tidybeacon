@@ -21,6 +21,11 @@ final class StorageTrends {
     private(set) var allocations = [DiskDiagnostics.Allocation]()
     private(set) var allocationUnavailable = false
     private(set) var growth: StorageTrend.Growth?
+    private var pace = StorageTrend.Pace()
+    var rapid: StorageTrend.Pace.Warning? {
+        guard let value = pace.warning, (0...45).contains(Date.now.timeIntervalSince(value.date)) else { return nil }
+        return value
+    }
     private(set) var warning: String?
     private(set) var folderWarning: String?
     private(set) var investigation: StorageInvestigation?
@@ -96,9 +101,10 @@ final class StorageTrends {
         if enabled { measureFolders() }
     }
 
-    func observe(available: Int64?, total: Int64?) {
+    func observe(available: Int64?, total: Int64?, volume: UUID?, reserve: StorageReserve) {
         guard recording, !clearing else { return }
         current = StorageTrend.Point(available: available, total: total)
+        pace.observe(current, volume: volume, reserve: reserve)
         if let current {
             livePeak.observe(current)
             hourlyPeak.observe(current)
@@ -130,6 +136,7 @@ final class StorageTrends {
             if includeResources { resetInvestigation() }
             stopMeasuring()
             current = nil
+            pace = .init()
             livePeak = .init()
             hourlyPeak = .init(interval: 3600)
             setComparingVolumes(false)

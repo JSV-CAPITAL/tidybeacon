@@ -73,6 +73,7 @@ public struct Report: Sendable {
     public internal(set) var photoDetails: [URL: PhotoQuality] = [:]
     public internal(set) var files: [FileItem] = []
     public var examined = 0
+    public internal(set) var duplicateCoverage: DuplicateCoverage?
     public internal(set) var targetedRescan = false
     public internal(set) var ignored = 0
     public internal(set) var excluded = 0
@@ -92,6 +93,9 @@ public struct Report: Sendable {
             if !rules.contains(file.url) { return true }
             result.ignored += 1
             return false
+        }
+        if result.duplicateCoverage != nil {
+            result.duplicateCoverage?.clearExamples()
         }
         result.files = files.filter(kept)
         result.photoDetails = photoDetails.filter { !rules.contains($0.key) }
@@ -156,9 +160,11 @@ public struct Scanner: Sendable {
         return report
     }
 
-    func compare(_ files: [FileItem], report: inout Report, progress: @Sendable (String, Int) -> Void) throws {
+    func compare(_ files: [FileItem], report: inout Report, retrying prior: Report? = nil,
+                 progress: @Sendable (String, Int) -> Void) throws {
         let result: (groups: [[FileItem]], skipped: Int)
         let kind: Kind
+        var coverage = DuplicateCoverage(inventorySkips: report.skipped)
         if case .similar = report.scope {
             kind = .similar
             progress("Comparing images", 0)
@@ -167,21 +173,32 @@ public struct Scanner: Sendable {
             }
         } else {
             kind = .copies
-            progress("Comparing file contents", 0)
-            result = try Duplicates.find(in: files) { progress("Comparing file contents", $0) }
+            let retry = try report.comparisonCandidates(files, previous: prior, ignoring: ignored)
+            coverage.rechecked = retry?.count
+            let phase = retry == nil ? "Comparing file contents" : "Rechecking copies and keepers"
+            progress(phase, 0)
+            result = try Duplicates.find(in: retry ?? files, issue: { coverage.record($0, $1) }) { progress(phase, $0) }
         }
         report.groups = try result.groups.map { files in
             try Task.checkCancellation()
             let protection = kind == .copies ? try Duplicates.protection(in: files) : nil
+            if protection == .unavailable { coverage.record(files[0], .metadata) }
             return Group(kind: kind, title: files[0].url.lastPathComponent, files: files, copyProtection: protection)
         }
         report.skipped += result.skipped
-        if result.skipped > 0 { report.issues.append("\(result.skipped) files couldn’t be compared.") }
-        let unavailable = report.groups.filter { $0.copyProtection == .unavailable }.count
-        if unavailable > 0 {
-            report.skipped += unavailable
-            report.issues.append("Metadata unavailable in \(unavailable) duplicate groups. These groups are protected.")
+        if kind == .copies {
+            report.skipped += coverage.counts[.metadata] ?? 0
+            if !coverage.retrySizes.isEmpty, coverage.inventorySkips == 0 {
+                coverage.inventory = files
+                coverage.rules = ignored
+            }
+            coverage.requestedRoots = report.roots
+            report.duplicateCoverage = coverage
+            report.issues += coverage.details
+        } else if result.skipped > 0 {
+            report.issues.append("\(result.skipped) files couldn’t be compared.")
         }
+        try Task.checkCancellation()
     }
 
     public func allowed(_ root: URL) -> Bool {

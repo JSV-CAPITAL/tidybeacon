@@ -90,6 +90,9 @@ struct CheckGuidance: View {
     @ViewBuilder private var guidance: some View {
         switch check.id {
         case .files, .duplicates, .similar:
+            if check.id == .duplicates, let coverage = report.smart.duplicates?.duplicateCoverage {
+                DuplicateIssues(coverage: coverage)
+            }
             if report.smart.coverage.contains(where: { $0.accessDenied > 0 }) {
                 Text("macOS denied access. Review the affected folders above, then retry.")
                 FolderPrivacyButton(workspace: workspace)
@@ -100,7 +103,7 @@ struct CheckGuidance: View {
             }
             if report.smart.coverage.contains(where: { $0.accessDenied == 0 && ($0.status == "Unavailable" || $0.status == "Partial") }) {
                 Text("Check that these folders still exist locally. Packages, repositories and online-only items stay excluded.")
-            } else if report.smart.coverage.allSatisfy({ $0.skipped == 0 }) {
+            } else if check.id != .duplicates, report.smart.coverage.allSatisfy({ $0.skipped == 0 }) {
                 Text("Some comparisons failed. Wait for files to finish changing, then retry.")
             }
         case .cleanup:

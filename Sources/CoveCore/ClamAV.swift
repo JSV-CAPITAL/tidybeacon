@@ -6,6 +6,7 @@ public struct MalwareScanner: Sendable {
     let applicationRoots: [URL]
     private let bin: URL?
     private let certs: URL?
+    var watchLimits = WatchLimits()
     private static let engine = NSLock()
     private var definitions: URL { home.appending(path: "Library/Application Support/DiskCove/Definitions") }
 

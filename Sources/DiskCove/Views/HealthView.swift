@@ -71,15 +71,22 @@ struct FreeSpaceTarget: View {
     let metrics: Metrics
 
     var body: some View {
-        Picker("Free space target", selection: Binding(get: { metrics.health.limitGB }, set: { value in
-            metrics.health.limitGB = value
+        Picker("Free space target", selection: Binding(get: { metrics.health.reserve }, set: { value in
+            metrics.health.reserve = value
             metrics.refresh()
             if let sample = metrics.latest {
                 metrics.health.check(sample, freeBytes: metrics.disk?.available,
-                                     diskUpdated: metrics.updated, volume: metrics.disk?.volume)
+                                     diskUpdated: metrics.updated, volume: metrics.disk?.volume, rapid: metrics.trends.rapid)
             }
         })) {
-            ForEach(HealthMonitor.limits, id: \.self) { Text("\($0) GB") }
+            ForEach([false, true], id: \.self) { binary in
+                Section(binary ? "Binary" : "Decimal") {
+                    ForEach(StorageReserve.choices, id: \.self) { amount in
+                        let value = StorageReserve(amount, binary: binary)
+                        Text(value.label).tag(value)
+                    }
+                }
+            }
         }.fixedSize()
     }
 }

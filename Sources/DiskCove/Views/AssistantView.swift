@@ -78,7 +78,7 @@ struct AssistantView: View {
                     Button("Storage History") { workspace.monitorTab = .storage; workspace.page = .monitor }
                     Button("Advanced Cleanup") { workspace.page = .advanced }
                 }
-                if let alert = metrics.trends.alert {
+                if let alert = metrics.trends.rapid?.estimate ?? metrics.trends.alert {
                     alertRow(alert, tab: .storage)
                 }
                 if let advice = metrics.health.processAdvice { alertRow(advice, tab: .apps) }

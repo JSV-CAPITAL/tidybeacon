@@ -14,7 +14,12 @@ extension Metrics {
         readings.append(.init(.processes, issue != nil ? .review : processes == nil ? .unknown : incomplete ? .partial : .measured,
                               at: processes?.date, evidence: issue ?? activity,
                               guidance: "Review sustained activity and confirm any quit request yourself.", action: "Running Apps"))
-        if let growth = trends.alert {
+        if let rapid = trends.rapid {
+            readings.append(.init(.growth, rapid.secondsToReserve <= 900 ? .urgent : .review,
+                                  at: rapid.date, evidence: rapid.estimate,
+                                  guidance: "Review recent disk activity and check your free-space reserve.",
+                                  action: "Investigate storage"))
+        } else if let growth = trends.alert {
             readings.append(.init(.growth, .review, at: trends.current?.date, evidence: growth,
                                   guidance: "Compare folders and time periods before deciding what to keep.", action: "Storage history"))
         }
@@ -58,7 +63,11 @@ extension Workspace {
             return .init(.malware, .optional, at: nil, evidence: "No scan result available.",
                          guidance: "Manual malware scanning requires a configured engine.", action: action)
         }
-        return .init(.malware, report.partial || report.checked == 0 ? .partial : .measured, at: report.date,
+        if report.priorAlerts > 0 {
+            return .init(.malware, .review, at: report.date, evidence: "\(report.scope.title) · \(report.summary)",
+                         guidance: "Earlier batches had findings. Rescan this location to locate flagged items.", action: action)
+        }
+        return .init(.malware, report.partial || report.priorChecked + report.checked == 0 ? .partial : .measured, at: report.date,
                      evidence: "\(report.scope.title) · \(report.summary)", guidance: "Results apply only to files checked in that scan.",
                      action: action)
     }

@@ -29,7 +29,7 @@ public struct ProtectionCoverage: Codable, Sendable {
 
     public enum Outcome: String, Codable, Sendable {
         case complete, viaQuick, interrupted, access, limit, engine, skipped, unfinished, comparison, failed
-        case missing, stale, signatures, invalidFolder, clock, ignored
+        case missing, stale, signatures, invalidFolder, clock, ignored, continuing
 
         public var isComplete: Bool { self == .complete || self == .viaQuick }
 
@@ -37,7 +37,8 @@ public struct ProtectionCoverage: Codable, Sendable {
             switch self {
             case .complete: "Check completed"
             case .viaQuick: "Covered by Quick Scan"
-            case .interrupted: "Interrupted before completion. Run a fresh check."
+            case .interrupted: "Interrupted before completion. Progress stops at the last saved batch."
+            case .continuing: "Partial · More batches to check"
             case .access: "Incomplete access or changed items. Check permissions and retry."
             case .limit: "Scan limit reached. Choose a smaller scope."
             case .engine: "Unreliable scanner result. Update signatures and run the self-test."
@@ -66,8 +67,9 @@ public struct ProtectionCoverage: Codable, Sendable {
 
         public init(_ report: MalwareReport) {
             if report.accessIssue { self = .access }
-            else if report.truncated { self = .limit }
             else if report.engineWarning { self = .engine }
+            else if report.continuation != nil { self = .continuing }
+            else if report.truncated { self = .limit }
             else if report.retriesUnfinished || report.skipCounts[.unfinished] != nil { self = .unfinished }
             else { self = report.partial ? .skipped : .complete }
         }
@@ -80,6 +82,7 @@ public struct ProtectionCoverage: Codable, Sendable {
         public let lastSuccess: Date?
         public let checked: Int?
         public let alerts: Int
+        public let skipped: Int?
     }
 
     private var recent: [Entry] = []
@@ -91,9 +94,14 @@ public struct ProtectionCoverage: Codable, Sendable {
         recent.prefix(12).filter { (0...Self.lifetime).contains(now.timeIntervalSince($0.date)) }
     }
 
+    public mutating func record(_ target: Target, report: MalwareReport, at now: Date = .now) {
+        record(target, .init(report), checked: report.priorChecked + report.checked,
+               alerts: report.priorAlerts + report.findings.count, skipped: report.priorSkipped + report.skipped, at: now)
+    }
+
     /// Save an interruption before starting work so a crash never looks like a completed check.
     public mutating func record(_ target: Target, _ outcome: Outcome, checked: Int? = nil,
-                                alerts: Int = 0, at now: Date = .now) {
+                                alerts: Int = 0, skipped: Int? = nil, at now: Date = .now) {
         recent = entries(at: now)
         let previous = recent.first { $0.target == target }?.lastSuccess
         let success = previous.flatMap { (0...Self.lifetime).contains(now.timeIntervalSince($0)) ? $0 : nil }
@@ -101,7 +109,7 @@ public struct ProtectionCoverage: Codable, Sendable {
             recent.removeFirst()
         }
         recent.insert(Entry(target: target, date: now, outcome: outcome, lastSuccess: outcome.isComplete ? now : success,
-                            checked: checked, alerts: alerts), at: 0)
+                            checked: checked, alerts: alerts, skipped: skipped), at: 0)
         if recent.count > 12 {
             // Keep a quiet folder or monthly Quick Scan visible through frequent Downloads checks.
             var seen = Set<Target>()

@@ -48,9 +48,12 @@ struct CleanupGoalEditor: View {
     private var existing: Bool { saved != nil && target == saved?.amount }
     private var shortfall: Int64? {
         guard let disk = maintenance.goalDisk else { return nil }
-        let desired = Int64(metrics.health.limitGB) * 1_000_000_000
-        guard desired < disk.total, desired > disk.available else { return nil }
-        return (desired - disk.available + 999_999) / 1_000_000 * 1_000_000
+        return metrics.health.reserve.shortfall(free: disk.available, total: disk.total)
+    }
+
+    private var recentLoss: Int64? {
+        guard let disk = maintenance.goalDisk else { return nil }
+        return metrics.trends.rapid?.restoreAmount(at: disk.reading, volume: disk.volume)
     }
 
     private var issue: String? {
@@ -92,7 +95,7 @@ struct CleanupGoalEditor: View {
         }.padding(22).frame(width: 574)
         .onAppear {
             maintenance.refreshGoal()
-            if let value = saved?.amount ?? shortfall { set(value) }
+            if let value = saved?.amount ?? shortfall ?? recentLoss { set(value) }
         }
     }
 
@@ -111,7 +114,11 @@ struct CleanupGoalEditor: View {
         }
         if let issue { Text(issue).foregroundStyle(.orange) }
         if let shortfall {
-            Button("Use Health shortfall · \(bytes(shortfall))") { set(shortfall) }.buttonStyle(.link)
+            Button("Reach \(metrics.health.reserve.label) reserve · add \(bytes(shortfall))") { set(shortfall) }.buttonStyle(.link)
+        } else if let recentLoss {
+            Button("Replace the recent drop · add \(bytes(recentLoss))") { set(recentLoss) }.buttonStyle(.link)
+            Text("Based on measured loss, rounded up to whole MB. Future writes can change your free space.")
+                .font(.callout).foregroundStyle(.secondary)
         }
         Text(saved != nil && !existing ? "Changing the amount starts a new goal from the current free space." :
                 "The goal and starting volume reading stay on this Mac across launches. Selections aren’t saved. Files in Trash still occupy space.")

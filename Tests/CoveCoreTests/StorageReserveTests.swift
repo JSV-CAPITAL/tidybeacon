@@ -1,0 +1,100 @@
+import Foundation
+import XCTest
+@testable import CoveCore
+
+final class StorageReserveTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let volume = UUID()
+    private let reserve = StorageReserve(60, binary: true)
+    private let gb: Int64 = 1_000_000_000
+
+    private func point(_ seconds: Int, _ freeGB: Int64, capacity: Int64 = 500) -> StorageTrend.Point? {
+        .init(available: freeGB * gb, total: capacity * gb, date: start + Double(seconds))
+    }
+
+    private func pace(_ values: [Int64]) -> StorageTrend.Pace {
+        var pace = StorageTrend.Pace()
+        for (index, value) in values.enumerated() {
+            pace.observe(point(index * 20, value), volume: volume, reserve: reserve)
+        }
+        return pace
+    }
+
+    func testBinaryReserveKeepsDecimalSettingsAndUsesExactBytesForPlannerAndAlerts() {
+        let legacy = StorageReserve(preferences: ["healthStorageGB": 60])
+        XCTAssertEqual(legacy.bytes, 60 * gb)
+        XCTAssertEqual(StorageReserve(preferences: ["healthStorageGB": 60, "healthStorageGiB": 60]), reserve)
+        XCTAssertEqual(StorageReserve(preferences: ["healthStorageGB": 60, "healthStorageGiB": -1]), legacy)
+        XCTAssertEqual(reserve.bytes, 64_424_509_440)
+        XCTAssertEqual(reserve.label, "60 GiB")
+        XCTAssertEqual(reserve.shortfall(free: 60 * gb, total: 500 * gb), 4_425_000_000)
+        XCTAssertEqual(reserve.shortfall(free: reserve.bytes - 1, total: 500 * gb), 1_000_000)
+        XCTAssertNil(reserve.shortfall(free: reserve.bytes, total: 500 * gb))
+        XCTAssertNil(reserve.shortfall(free: 0, total: 50 * gb))
+
+        var watch = HealthWatch()
+        func check(_ free: Int64, _ target: StorageReserve) -> Bool {
+            watch.sample(at: start, freeBytes: free, reserve: target, cpu: nil, thermal: .nominal, memoryWarning: false)
+            return watch.active[.storage] != nil
+        }
+        XCTAssertFalse(check(reserve.bytes, reserve))
+        XCTAssertTrue(check(reserve.bytes - 1, reserve))
+        XCTAssertTrue(check(reserve.recovery - 1, reserve))
+        XCTAssertFalse(check(reserve.recovery, reserve))
+        XCTAssertTrue(check(61 * gb, reserve))
+        XCTAssertFalse(check(61 * gb, legacy))
+    }
+
+    func testSustainedLossOffersMeasuredAmountOnlyOnCurrentVolume() throws {
+        var rapid = pace([100, 99, 98, 97])
+        let warning = try XCTUnwrap(rapid.warning)
+        XCTAssertEqual(warning.bytesPerMinute, 3 * gb)
+        XCTAssertEqual(warning.drop, 3 * gb)
+        XCTAssertEqual(warning.secondsToReserve, 651.51, accuracy: 0.01)
+        XCTAssertTrue(warning.estimate.contains("60 GiB"))
+        XCTAssertEqual(warning.restoreAmount(at: point(70, 96), volume: volume), 4 * gb)
+        XCTAssertNil(warning.restoreAmount(at: point(70, 96), volume: UUID()))
+        XCTAssertNil(warning.restoreAmount(at: point(70, 96, capacity: 501), volume: volume))
+        XCTAssertNil(warning.restoreAmount(at: point(70, 63), volume: volume))
+        XCTAssertNil(warning.restoreAmount(at: point(110, 96), volume: volume))
+        rapid.observe(point(61, 97), volume: volume, reserve: reserve)
+        XCTAssertEqual(rapid.warning?.date, warning.date)
+        rapid.observe(point(80, 98), volume: volume, reserve: reserve)
+        XCTAssertNil(rapid.warning)
+        XCTAssertEqual(HealthDestination(notification: "diskcove.rapidStorage", incident: nil), .storage)
+    }
+
+    func testSingleDropSlowWritesAndDistantCrossingsDoNotWarn() {
+        XCTAssertNil(pace([100, 99, 98]).warning)
+        XCTAssertNil(pace([120, 120, 120, 70]).warning)
+        XCTAssertNil(pace([100, 99, 98, 98]).warning)
+        XCTAssertNil(pace([300, 299, 298, 297]).warning)
+        var slow = StorageTrend.Pace()
+        for index in 0...3 {
+            let value = StorageTrend.Point(available: 65 * gb - Int64(index) * 20_000_000, total: 500 * gb,
+                                           date: start + Double(index * 20))
+            slow.observe(value, volume: volume, reserve: reserve)
+        }
+        XCTAssertNil(slow.warning)
+    }
+
+    func testGapsUnavailableReadingsAndConfigurationChangesBreakTheWindow() {
+        let baseline = pace([100, 99, 98, 97])
+        for (reading, source, target) in [
+            (point(80, 96), UUID() as UUID?, reserve),
+            (point(80, 96), nil, reserve),
+            (point(80, 96), volume, StorageReserve(60)),
+            (point(80, 96, capacity: 501), volume, reserve),
+            (point(110, 96), volume, reserve),
+            (point(45, 96), volume, reserve),
+            (point(80, 64), volume, reserve),
+            (nil, volume, reserve)
+        ] {
+            var sample = baseline
+            sample.observe(reading, volume: source, reserve: target)
+            XCTAssertNil(sample.warning)
+            sample.observe(point(120, 95), volume: volume, reserve: reserve)
+            XCTAssertNil(sample.warning)
+        }
+    }
+}

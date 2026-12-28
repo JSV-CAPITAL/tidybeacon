@@ -117,16 +117,16 @@ public struct MacHealth: Sendable {
     public struct Changes: Sendable {
         private var previous = [Signal: Item]()
         fileprivate var recent = [Signal: Change]()
-        private var storageLimit: Int?
+        private var storageLimit: StorageReserve?
         private var storageVolume: UUID?
         public init() {}
 
-        public mutating func observe(_ live: [Item], limitGB: Int, volume: UUID?, at now: Date) {
+        public mutating func observe(_ live: [Item], reserve: StorageReserve, volume: UUID?, at now: Date) {
             let current = MacHealth(live, at: now)
             for id in [Signal.storage, .cpu, .thermal, .memory] {
-                if id == .storage, storageLimit != limitGB || volume == nil || storageVolume != volume {
+                if id == .storage, storageLimit != reserve || volume == nil || storageVolume != volume {
                     storageVolume = volume
-                    storageLimit = limitGB
+                    storageLimit = reserve
                     previous[id] = nil
                     recent[id] = nil
                 }
@@ -154,13 +154,13 @@ extension MacHealth {
     /// HealthWatch owns the duration and recovery thresholds. A single CPU spike isn't an incident.
     public static func live(alerts: Set<HealthSignal>, cpu: Double?, heat: ProcessInfo.ThermalState?,
                             pressure: CarePerformance.Pressure, sampleDate: Date?, free: Int64?,
-                            diskDate: Date?, limitGB: Int) -> [Item] {
+                            diskDate: Date?, reserve: StorageReserve) -> [Item] {
         var rows = [Item]()
         let space = free.flatMap { $0 >= 0 ? $0 : nil }
         let low = alerts.contains(.storage)
         rows.append(Item(.storage, space == nil ? .unknown : low ? .review : .measured, at: diskDate,
                          evidence: space.map { $0.formatted(.byteCount(style: .file)) + " available" } ?? "Space unavailable.",
-                         guidance: "Target \(limitGB) GB. The alert clears at \(limitGB + 2) GB. Review storage before removing files.",
+                         guidance: "Target \(reserve.label). The alert clears at \(reserve.recoveryLabel). Review storage before removing files.",
                          action: "Review storage"))
         let load = cpu.flatMap { (0...1).contains($0) ? $0 : nil }
         rows.append(Item(.cpu, load == nil ? .unknown : alerts.contains(.cpu) ? .review : .measured, at: sampleDate,

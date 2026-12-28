@@ -4,7 +4,38 @@ import Foundation
 
 public enum Duplicates {
     private static let chunkSize = 256 * 1024
-    private struct Unreadable: Error { let item: FileItem }
+    public enum Issue: String, CaseIterable, Sendable {
+        case changed = "Changed or no longer eligible"
+        case denied = "Access denied"
+        case missing = "No longer found"
+        case open = "Unable to open or verify"
+        case read = "Content read incomplete"
+        case metadata = "Groups with unavailable metadata"
+
+        public var guidance: String {
+            switch self {
+            case .changed, .missing: "Check the location and let changes finish before retrying."
+            case .denied: "Check folder permissions before retrying."
+            case .open, .read: "Check that the file is available locally and readable, then retry."
+            case .metadata: "The group is protected. Tags, permissions or resource forks couldn’t be verified within the comparison limits."
+            }
+        }
+    }
+
+    private struct Unreadable: Error {
+        let item: FileItem
+        let reason: Issue
+        init(_ file: FileItem, _ reason: Issue) { item = file; self.reason = reason }
+
+        static func filesystem(_ file: FileItem, _ error: Int32) -> Self {
+            switch error {
+            case EACCES, EPERM: Self(file, .denied)
+            case ENOENT, ENOTDIR: Self(file, .missing)
+            case ELOOP: Self(file, .changed)
+            default: Self(file, .open)
+            }
+        }
+    }
     private struct Identity: Hashable {
         let device: dev_t
         let inode: ino_t
@@ -13,6 +44,11 @@ public enum Duplicates {
     public static func find(
         in files: [FileItem], progress: @Sendable (Int) -> Void = { _ in }
     ) throws -> (groups: [[FileItem]], skipped: Int) {
+        try find(in: files, issue: { _, _ in }, progress: progress)
+    }
+
+    static func find(in files: [FileItem], issue: (FileItem, Issue) -> Void, progress: @Sendable (Int) -> Void) throws
+        -> (groups: [[FileItem]], skipped: Int) {
         try Task.checkCancellation()
         var sizes: [Int64: [FileItem]] = [:]
         var seen = Set<URL>()
@@ -38,13 +74,13 @@ public enum Duplicates {
                                 try Task.checkCancellation()
                                 guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
                                       let data = try? handle.read(upToCount: 32_768), data.count == 32_768
-                                else { throw Unreadable(item: file) }
+                                else { throw Unreadable(file, .read) }
                                 hash.update(data: data)
                             }
                             return hash.finalize()
                         }
                         samples[digest, default: []].append(file)
-                    } catch is Unreadable { skipped += 1 }
+                    } catch let error as Unreadable { issue(error.item, error.reason); skipped += 1 }
                 }
                 candidates = samples.values.filter { $0.count > 1 }.flatMap { $0 }
                 examined += filesBySize.count - candidates.count
@@ -68,7 +104,8 @@ public enum Duplicates {
                         return hash.finalize()
                     }
                     if let digest { buckets[digest, default: []].append(file) }
-                } catch is Unreadable {
+                } catch let error as Unreadable {
+                    issue(error.item, error.reason)
                     skipped += 1
                 }
             }
@@ -84,6 +121,7 @@ public enum Duplicates {
                                 matches[index].append(file)
                                 continue candidate
                             } catch let failure as Unreadable {
+                                issue(failure.item, failure.reason)
                                 skipped += 1
                                 if failure.item.url == file.url { continue candidate }
                                 matches[index].removeLast()
@@ -93,7 +131,11 @@ public enum Duplicates {
                     matches.append([file])
                 }
                 for match in matches where match.count > 1 {
-                    let current = match.filter { $0.isCurrent() }
+                    let current = try match.filter { file in
+                        try Task.checkCancellation()
+                        do { try validate(file); return true }
+                        catch let error as Unreadable { issue(file, error.reason); return false }
+                    }
                     skipped += match.count - current.count
                     if current.count > 1 {
                         groups.append(current.sorted {
@@ -201,25 +243,33 @@ public enum Duplicates {
         try Task.checkCancellation()
         let count = min(chunkSize, Int(file.size - offset))
         guard let data = try? handle.read(upToCount: count), data.count == count else {
-            throw Unreadable(item: file)
+            throw Unreadable(file, .read)
         }
         return data
     }
 
+    private static func validate(_ file: FileItem) throws {
+        guard directoryInfo(file.url.deletingLastPathComponent()) != nil, let info = metadata(file.url)
+        else { throw Unreadable.filesystem(file, errno) }
+        guard file.matches(info) else { throw Unreadable(file, .changed) }
+    }
+
     static func withFile<T>(_ file: FileItem, _ read: (FileHandle, stat) throws -> T) throws -> T {
         try Task.checkCancellation()
-        let failure = Unreadable(item: file)
-        guard file.isCurrent() else { throw failure }
+        try validate(file)
         let fd = file.url.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC) } ?? -1
         }
-        guard fd >= 0 else { throw failure }
+        guard fd >= 0 else { throw Unreadable.filesystem(file, errno) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, file.matches(info) else { throw failure }
+        guard fstat(fd, &info) == 0 else { throw Unreadable.filesystem(file, errno) }
+        guard file.matches(info) else { throw Unreadable(file, .changed) }
         let result = try read(handle, info)
-        guard fstat(fd, &info) == 0, file.matches(info), file.isCurrent() else { throw failure }
+        guard fstat(fd, &info) == 0 else { throw Unreadable.filesystem(file, errno) }
+        guard file.matches(info) else { throw Unreadable(file, .changed) }
+        try validate(file)
         return result
     }
 }

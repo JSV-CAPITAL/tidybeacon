@@ -100,7 +100,7 @@ struct BackgroundProtectionView: View {
         if let date = last.lastQuickScan { Text("Last Quick Scan · \(date.formatted())") }
         if last.incomplete {
             Text(last.engineUnavailable ? "Incomplete check. Verify ClamAV and its signatures." :
-                    "Incomplete check. Review access and run the checks here to confirm coverage.").foregroundStyle(.orange)
+                    "Incomplete check. See Monitoring coverage for pending batches or checks needing attention.").foregroundStyle(.orange)
         }
         if last.integrityChanges > 0, let date = last.lastIntegrityChange {
             Text("\(last.integrityChanges) integrity changes on \(date.formatted()). Review App Integrity. Signature changes alone don’t indicate malware.").foregroundStyle(.orange)

@@ -7,7 +7,7 @@ final class HealthTests: XCTestCase {
 
     private func sample(_ seconds: TimeInterval, gb: Int64? = 50, limit: Int = 20, cpu: Double? = 0.5,
                         heat: ProcessInfo.ThermalState = .nominal, pressure: Bool = false) {
-        watch.sample(at: start + seconds, freeBytes: gb.map { $0 * 1_000_000_000 }, limitGB: limit,
+        watch.sample(at: start + seconds, freeBytes: gb.map { $0 * 1_000_000_000 }, reserve: .init(limit),
                      cpu: cpu, thermal: heat, memoryWarning: pressure)
     }
 

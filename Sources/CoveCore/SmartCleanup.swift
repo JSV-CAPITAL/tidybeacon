@@ -63,6 +63,7 @@ public struct SmartCleanup: Sendable {
         for group in smart.suggestions where group.id == .copies {
             for file in group.keepers.values { try protect(file) }
         }
+        for file in smart.duplicates?.duplicateCoverage?.unreadable ?? [] { try protect(file) }
         for group in smart.duplicates?.groups ?? [] where group.copyProtection != nil {
             for file in group.files { try protect(file) }
         }

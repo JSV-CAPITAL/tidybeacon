@@ -316,6 +316,19 @@ final class Workspace {
         }
     }
 
+    func retryComparisons(_ report: Report) {
+        guard !locked, rulesAreCurrent() else { return }
+        let selected = picks[.duplicates] ?? [:]
+        runScan(.duplicates) { scanner, progress in
+            let updated = try scanner.retryComparisons(report, progress: progress)
+            return (updated, updated.retainedDuplicatePicks(selected, from: report))
+        } receive: { updated, retained in
+            guard self.rulesAreCurrent(), self.reports[.duplicates]?.date == report.date else { return }
+            self.reports[.duplicates] = updated
+            self.picks[.duplicates] = retained
+        }
+    }
+
     func rescan(_ report: Report) {
         runScan(report.scope.page) { scanner, progress in
             try scanner.rescan(report, progress: progress)
@@ -516,7 +529,7 @@ final class Workspace {
         }
     }
 
-    func scanMalware(_ scope: MalwareScope) {
+    func scanMalware(_ scope: MalwareScope, resuming: WatchBatch? = nil) {
         guard !locked, !maintenance.protection.refreshing, rulesAreCurrent() else { return }
         protectionNotice = nil
         let target = ProtectionCoverage.Target(scope)
@@ -528,7 +541,7 @@ final class Workspace {
             self.maintenance.protection.history.record(.init(scope), failed: true)
             self.maintenance.protection.inspect(self.malware)
         }) { [malware] scanner, progress in
-            try malware.scan(scope, ignoring: scanner.ignored, progress: progress)
+            try malware.scan(scope, ignoring: scanner.ignored, resuming: resuming, progress: progress)
         } receive: { report in
             if resumable, !report.needsRetry { self.maintenance.protection.unfinished = nil }
             if let target { self.maintenance.completedRescan(target, report: report) }
@@ -1134,7 +1147,7 @@ final class Metrics {
 
     func refresh() {
         disk = Disk()
-        trends.observe(available: disk?.available, total: disk?.total)
+        trends.observe(available: disk?.available, total: disk?.total, volume: disk?.volume, reserve: health.reserve)
         updated = Date()
     }
 
@@ -1153,7 +1166,9 @@ final class Metrics {
             if samples.count > 300 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
             health.growth = trends.alert
-            if let latest { health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume) }
+            if let latest {
+                health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume, rapid: trends.rapid)
+            }
             try? await Task.sleep(for: .seconds(2))
         }
     }

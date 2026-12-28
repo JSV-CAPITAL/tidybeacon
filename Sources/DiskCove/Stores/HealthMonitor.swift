@@ -5,7 +5,6 @@ import UserNotifications
 
 @MainActor @Observable
 final class HealthMonitor {
-    static let limits = [5, 10, 20, 30, 50, 60, 100, 250, 500]
     private let defaults: UserDefaults
     private let pressureSource = DispatchSource.makeMemoryPressureSource(
         eventMask: [.normal, .warning, .critical], queue: .main)
@@ -54,8 +53,8 @@ final class HealthMonitor {
     private(set) var notifications: Bool {
         didSet { defaults.set(notifications, forKey: "healthNotifications") }
     }
-    var limitGB: Int {
-        didSet { defaults.set(limitGB, forKey: "healthStorageGB") }
+    var reserve: StorageReserve {
+        didSet { reserve.save(in: defaults) }
     }
     private(set) var pausedUntil: Date {
         didSet { defaults.set(pausedUntil, forKey: "healthPausedUntil") }
@@ -98,8 +97,7 @@ final class HealthMonitor {
         automaticResponses = defaults.bool(forKey: "automaticResponses")
         appAlerts = defaults.data(forKey: "appAlertPreferences")
             .flatMap { try? JSONDecoder().decode(AppAlertPreferences.self, from: $0) } ?? .init()
-        let limit = defaults.integer(forKey: "healthStorageGB")
-        limitGB = Self.limits.contains(limit) ? limit : 20
+        reserve = StorageReserve(preferences: defaults.dictionaryRepresentation())
         notifications = defaults.bool(forKey: "healthNotifications")
         pausedUntil = defaults.object(forKey: "healthPausedUntil") as? Date ?? .distantPast
         let saved = defaults.dictionary(forKey: "lastHealthNotifications") as? [String: Date] ?? [:]
@@ -125,10 +123,11 @@ final class HealthMonitor {
         }
     }
 
-    func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date?, volume: UUID?, now: Date = .now) {
+    func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date?, volume: UUID?,
+               rapid: StorageTrend.Pace.Warning?, now: Date = .now) {
         latest = sample
         if quit != nil { compareQuit(sample) }
-        watch.sample(at: now, freeBytes: freeBytes, limitGB: limitGB, cpu: sample.cpu, thermal: sample.thermal,
+        watch.sample(at: now, freeBytes: freeBytes, reserve: reserve, cpu: sample.cpu, thermal: sample.thermal,
                      memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
         checked = now
         if let diskUpdated, timeline.enabled,
@@ -139,10 +138,12 @@ final class HealthMonitor {
         if watch.active != active { active = watch.active }
         liveReadings = MacHealth.live(alerts: Set(active.keys), cpu: sample.cpu, heat: sample.thermal,
                                       pressure: pressureLevel, sampleDate: sample.date, free: freeBytes,
-                                      diskDate: diskUpdated, limitGB: limitGB)
-        observedChanges.observe(liveReadings, limitGB: limitGB, volume: volume, at: now)
+                                      diskDate: diskUpdated, reserve: reserve)
+        observedChanges.observe(liveReadings, reserve: reserve, volume: volume, at: now)
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
-        if growth != nil, let growthSince {
+        if let rapid {
+            notify("rapidStorage", title: "Free space is falling quickly", body: rapid.estimate, since: rapid.since)
+        } else if growth != nil, let growthSince {
             notify("growth", title: "Storage growth",
                    body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince)
         }

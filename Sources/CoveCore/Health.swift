@@ -12,17 +12,16 @@ public struct HealthWatch: Sendable {
     private var announced: Set<HealthSignal> = []
     private var previous: Date?
     private var highCPU: Date?
-    private var previousLimit: Int?
+    private var previousLimit: StorageReserve?
 
     public init() {}
 
-    public mutating func sample(at now: Date, freeBytes: Int64?, limitGB: Int,
+    public mutating func sample(at now: Date, freeBytes: Int64?, reserve: StorageReserve,
                                 cpu: Double?, thermal: ProcessInfo.ThermalState, memoryWarning: Bool) {
-        let limit = min(500, max(1, limitGB))
-        let recovering = active[.storage] != nil && previousLimit == limit
-        let threshold = Int64(limit + (recovering ? 2 : 0)) * 1_000_000_000
+        let recovering = active[.storage] != nil && previousLimit == reserve
+        let threshold = recovering ? reserve.recovery : reserve.bytes
         set(.storage, freeBytes.map { $0 >= 0 && $0 < threshold } ?? false, at: now)
-        previousLimit = limit
+        previousLimit = reserve
         set(.thermal, thermal == .serious || thermal == .critical, at: now)
         set(.memory, memoryWarning, at: now)
 
@@ -76,7 +75,7 @@ public enum HealthDestination: Equatable, Sendable {
         case "diskcove.health": self = .health
         case "diskcove.trashReminder": self = .recovery
         case "diskcove.deviceSpace", "diskcove.deviceBattery": self = .devices
-        case "diskcove.growth", "diskcove.storage": self = .storage
+        case "diskcove.rapidStorage", "diskcove.growth", "diskcove.storage": self = .storage
         case "diskcove.versions", "diskcove.updateReminder": self = .updates
         case "diskcove.integrity": self = .integrity
         case "diskcove.malware", "diskcove.malwareUnavailable", "diskcove.signatures": self = .malware

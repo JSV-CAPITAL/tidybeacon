@@ -98,6 +98,7 @@ struct StorageTrendView: View {
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+                if let warning = trends.rapid { rapidDrop(warning) }
                 StorageInvestigationPanel(trends: trends, start: start, days: days)
                 if let growth = trends.growth, let alert = trends.alert {
                     breakdown(growth, title: alert)
@@ -195,7 +196,7 @@ struct StorageTrendView: View {
     }
 
     private var target: some View {
-        let goal = Int64(metrics.health.limitGB) * 1_000_000_000
+        let goal = metrics.health.reserve.bytes
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
                 FreeSpaceTarget(metrics: metrics)
@@ -212,6 +213,10 @@ struct StorageTrendView: View {
                     }
                 }
             }.font(.headline)
+            if trends.recording {
+                Text("Rapid warnings use the last 1–3 minutes of readings while open. Repeated losses must put the reserve within an hour. Pausing history clears the estimate.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if let current = trends.current, let forecast = trends.history.forecast(at: current, target: goal) {
                 let full = "Full in \(duration(forecast.daysToFull))"
                 let target = "Target in \(duration(forecast.daysToTarget))"
@@ -236,6 +241,20 @@ struct StorageTrendView: View {
         if days < 1 { return "under a day" }
         if days > 90 { return "over 90 days" }
         return days < 1.5 ? "about a day" : "about \(Int(days.rounded())) days"
+    }
+
+    private func rapidDrop(_ warning: StorageTrend.Pace.Warning) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Free space is falling quickly", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange).font(.headline)
+            Text(warning.estimate).fontWeight(.medium)
+            Text("\(bytes(warning.drop)) lost since \(warning.since.formatted(date: .omitted, time: .standard)) · estimated \(bytes(warning.bytesPerMinute))/min")
+                .monospacedDigit()
+            Text("This short-term estimate can change as writes stop or files move. Check the folders below before deciding what to do.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
+            recentWriters(since: warning.since, until: warning.date)
+        }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
     }
 
     private func breakdown(_ growth: StorageTrend.Growth, title: String) -> some View {
@@ -296,28 +315,32 @@ struct StorageTrendView: View {
                     Button("Plan Cleanup…") { workspace.settingGoal = true }
                 }.disabled(workspace.locked)
             }
-            if growth.drop > 0, let report = metrics.health.processes {
-                Divider()
-                Text("Recent disk writers").font(.headline)
-                let writers = report.recentWriters(since: growth.since, until: end)
-                if writers.isEmpty {
-                    Text("No positive write samples from live processes in this window.")
-                }
-                ForEach(writers.prefix(4), id: \.load.id) { writer in
-                    HStack {
-                        Text(writer.load.name).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(bytes(writer.bytes)).monospacedDigit()
-                        Button("Inspect") {
-                            metrics.health.requestedWriter = writer.load
-                            workspace.monitorTab = .apps
-                        }.accessibilityLabel("Inspect writes by \(writer.load.name)")
-                    }
-                }
-                Text("Up to 10 minutes of available readings before the latest space check. Writes can overwrite files or go to other disks. These amounts don’t explain the drop on their own.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            if growth.drop > 0, trends.rapid == nil { recentWriters(since: growth.since, until: end) }
         }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
+    }
+
+    @ViewBuilder private func recentWriters(since: Date, until: Date) -> some View {
+        if let report = metrics.health.processes {
+            Divider()
+            Text("Recent disk writers").font(.headline)
+            let writers = report.recentWriters(since: since, until: until)
+            if writers.isEmpty {
+                Text("No positive write samples from live processes in this window.")
+            }
+            ForEach(writers.prefix(4), id: \.load.id) { writer in
+                HStack {
+                    Text(writer.load.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(bytes(writer.bytes)).monospacedDigit()
+                    Button("Inspect") {
+                        metrics.health.requestedWriter = writer.load
+                        workspace.monitorTab = .apps
+                    }.accessibilityLabel("Inspect writes by \(writer.load.name)")
+                }
+            }
+            Text("Up to 10 minutes of available readings before the latest space check. Writes can overwrite files or go to other disks. These amounts don’t explain the drop on their own.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func reviewButton(_ folder: TrackedFolder) -> some View {

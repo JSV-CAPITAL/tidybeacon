@@ -24,7 +24,7 @@ struct ProtectionCoverageView: View {
                         row(target, local: local.first { $0.target == target },
                             helper: helper.first { $0.target == target }, now: now)
                     }
-                    Text("Next checks are estimates while TidyBeacon is open. Changes can trigger earlier checks. Rescan checks all eligible items in one scope, including older files. Ignore rules and scan limits still apply.")
+                    Text("Scheduled checks resume in batches while idle. App and helper track progress separately. Rescan includes older eligible files. Choose Continue for each further manual batch in this session. Ignore rules and scan limits still apply.")
                         .foregroundStyle(.secondary)
                 }
                 if !local.isEmpty || !helper.isEmpty {
@@ -51,14 +51,14 @@ struct ProtectionCoverageView: View {
                 catch { workspace.error = "Couldn’t clear diagnostics. Check folder access and wait for any checks to finish." }
             }
         } message: {
-            Text("Clear the app and helper check summaries. Monitoring schedules, alerts, app comparisons, Protection History and quarantine will stay in place.")
+            Text("Clear the app and helper check summaries. Batch progress, schedules, alerts, app comparisons, Protection History and quarantine will stay in place.")
         }
     }
 
     private func row(_ target: ProtectionCoverage.Target, local: ProtectionCoverage.Entry?,
                      helper: ProtectionCoverage.Entry?, now: Date) -> some View {
         let timing = maintenance.coverageTiming(target, at: now)
-        let latest = [local, helper].compactMap { $0 }.max { $0.date < $1.date }
+        let pending = maintenance.manualBatches[target] != nil
         let last = [local?.lastSuccess, helper?.lastSuccess].compactMap { $0 }
             .filter { now.timeIntervalSince($0) <= 31 * 86_400 }.max()
         let title = maintenance.coverageTitle(target)
@@ -73,16 +73,20 @@ struct ProtectionCoverageView: View {
                 }
                 if timing.active {
                     Label("Checking…", systemImage: "clock")
-                } else if let latest {
-                    Text("\(latest.date == local?.date ? "App" : "Helper") · \(detail(latest))")
-                        .foregroundStyle(latest.outcome.isComplete && latest.alerts == 0 ? Color.secondary : Color.orange)
+                } else if let local {
+                    Text("App · \(detail(local))")
+                        .foregroundStyle(local.outcome.isComplete && local.alerts == 0 ? Color.secondary : Color.orange)
+                }
+                if let helper {
+                    Text("Helper · \(detail(helper))")
+                        .foregroundStyle(helper.outcome.isComplete && helper.alerts == 0 ? Color.secondary : Color.orange)
                 }
             }
             Spacer()
-            Button(target == .integrity ? "Recheck" : "Rescan") {
+            Button(pending ? "Continue" : target == .integrity ? "Recheck" : "Rescan") {
                 maintenance.rescan(target, workspace: workspace)
             }.disabled(maintenance.coverageBusy || !canCheck)
-                .accessibilityLabel("Check \(title) again")
+                .accessibilityLabel(pending ? "Continue manual scan of \(title)" : "Check \(title) again")
         }
     }
 
@@ -105,6 +109,7 @@ struct ProtectionCoverageView: View {
     private func detail(_ entry: ProtectionCoverage.Entry) -> String {
         guard let checked = entry.checked else { return entry.outcome.message }
         let alerts = entry.target == .integrity ? "\(entry.alerts) changes" : "\(entry.alerts) flagged"
-        return "\(entry.outcome.message) · \(checked) checked · \(alerts)"
+        let skipped = (entry.skipped ?? 0) > 0 ? " · \(entry.skipped ?? 0) skipped" : ""
+        return "\(entry.outcome.message) · \(checked) checked\(skipped) · \(alerts)"
     }
 }

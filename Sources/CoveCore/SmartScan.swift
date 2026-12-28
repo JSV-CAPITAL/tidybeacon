@@ -118,7 +118,8 @@ extension Scanner {
                 }
                 completed(.files(files, count: count, bytes: bytes))
                 try Task.checkCancellation()
-                var copies = try comparison(files, scope: .duplicates(root), progress: progress)
+                var copies = try comparison(files, scope: .duplicates(root), retrying: previous?.duplicates, progress: progress)
+                copies.duplicateCoverage?.requestedRoots = roots
                 copies.copySelection = copySelection
                 duplicates = copies
                 completed(.duplicates(copies))
@@ -160,11 +161,23 @@ extension Scanner {
         }
     }
 
-    private func comparison(_ files: Report, scope: Scope, progress: @Sendable (String, Int) -> Void) throws -> Report {
+    public func retryComparisons(_ prior: Report, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {
+        guard prior.home == home, case .duplicates = prior.scope, !prior.targetedRescan,
+              let coverage = prior.duplicateCoverage, !coverage.requestedRoots.isEmpty,
+              let files = try fileInventory(coverage.requestedRoots, progress: progress).files,
+              let root = files.roots.first else { throw ScanError.unsupportedFolder }
+        var next = try comparison(files, scope: .duplicates(root), retrying: prior, progress: progress)
+        next.duplicateCoverage?.requestedRoots = coverage.requestedRoots
+        next.copySelection = prior.copySelection
+        return next
+    }
+
+    private func comparison(_ files: Report, scope: Scope, retrying prior: Report? = nil,
+                            progress: @Sendable (String, Int) -> Void) throws -> Report {
         var report = files
         report.scope = scope
         report.files = []
-        try compare(files.files, report: &report, progress: progress)
+        try compare(files.files, report: &report, retrying: prior, progress: progress)
         return report
     }
 

@@ -14,7 +14,7 @@ final class MacHealthTests: XCTestCase {
                           alerts: Set<HealthSignal> = [], heat: ProcessInfo.ThermalState = .nominal,
                           pressure: CarePerformance.Pressure = .normal) -> [MacHealth.Item] {
         MacHealth.live(alerts: alerts, cpu: cpu, heat: heat, pressure: pressure, sampleDate: now + offset,
-                       free: gb.map { $0 * 1_000_000_000 }, diskDate: now + offset, limitGB: 20)
+                       free: gb.map { $0 * 1_000_000_000 }, diskDate: now + offset, reserve: .init(20))
     }
 
     func testActionPriorityIsConsistentRegardlessOfSourceOrder() {
@@ -73,35 +73,35 @@ final class MacHealthTests: XCTestCase {
         let spike = readings(0, cpu: 0.99)
         XCTAssertTrue(MacHealth(spike, at: now).actions.isEmpty)
         let busy = readings(0, gb: 12, cpu: 0.95, alerts: [.cpu, .storage], heat: .critical, pressure: .warning)
-        changes.observe(busy, limitGB: 20, volume: volume, at: now)
+        changes.observe(busy, reserve: .init(20), volume: volume, at: now)
         let clear = readings(3)
-        changes.observe(clear, limitGB: 20, volume: volume, at: now + 3)
+        changes.observe(clear, reserve: .init(20), volume: volume, at: now + 3)
         let result = MacHealth(clear, at: now + 3, changes: changes)
         XCTAssertEqual(Set(result.improvements.map(\.id)), [.thermal, .memory, .cpu, .storage])
         XCTAssertTrue(result.improvements.allSatisfy { $0.before != $0.after })
         XCTAssertTrue(MacHealth(readings(904), at: now + 904, changes: changes).improvements.isEmpty)
-        changes.observe(busy, limitGB: 20, volume: volume, at: now + 4)
+        changes.observe(busy, reserve: .init(20), volume: volume, at: now + 4)
         XCTAssertTrue(MacHealth(busy, at: now + 4, changes: changes).improvements.isEmpty)
     }
 
     func testNoImprovementOnLostObservationsClockGapsOrChangedDisk() {
         let warning = readings(0, gb: 10, cpu: 0.92, alerts: [.storage, .cpu], pressure: .critical)
         var lost = MacHealth.Changes()
-        lost.observe(warning, limitGB: 20, volume: volume, at: now)
-        lost.observe(readings(2, gb: nil, cpu: nil, pressure: .unknown), limitGB: 20, volume: volume, at: now + 2)
-        lost.observe(readings(4), limitGB: 20, volume: volume, at: now + 4)
+        lost.observe(warning, reserve: .init(20), volume: volume, at: now)
+        lost.observe(readings(2, gb: nil, cpu: nil, pressure: .unknown), reserve: .init(20), volume: volume, at: now + 2)
+        lost.observe(readings(4), reserve: .init(20), volume: volume, at: now + 4)
         XCTAssertTrue(MacHealth(readings(4), at: now + 4, changes: lost).improvements.isEmpty)
         for seconds in [0.0, -1, 60] {
             var tracker = MacHealth.Changes()
-            tracker.observe(warning, limitGB: 20, volume: volume, at: now)
+            tracker.observe(warning, reserve: .init(20), volume: volume, at: now)
             let later = readings(seconds)
-            tracker.observe(later, limitGB: 20, volume: volume, at: now + seconds)
+            tracker.observe(later, reserve: .init(20), volume: volume, at: now + seconds)
             XCTAssertTrue(MacHealth(later, at: now + seconds, changes: tracker).improvements.isEmpty)
         }
         for (limit, source) in [(20, UUID() as UUID?), (20, nil), (5, volume)] {
             var tracker = MacHealth.Changes()
-            tracker.observe(warning, limitGB: 20, volume: volume, at: now)
-            tracker.observe(readings(2), limitGB: limit, volume: source, at: now + 2)
+            tracker.observe(warning, reserve: .init(20), volume: volume, at: now)
+            tracker.observe(readings(2), reserve: .init(limit), volume: source, at: now + 2)
             let result = MacHealth(readings(2), at: now + 2, changes: tracker)
             XCTAssertFalse(result.improvements.contains { $0.id == .storage })
         }

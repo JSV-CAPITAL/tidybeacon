@@ -17,6 +17,20 @@ struct Review: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             ReportLine(report: report)
+            if copies, let coverage = report.duplicateCoverage {
+                if report.skipped > 0 {
+                    HStack {
+                        DuplicateIssues(coverage: coverage)
+                        Spacer()
+                        Button("Retry Comparisons") { workspace.retryComparisons(report) }
+                            .disabled(workspace.locked)
+                            .help("Refresh all folders. Only selections with the same verified keeper can carry over.")
+                    }
+                } else if let checked = coverage.rechecked {
+                    Text("Rechecked \(checked.formatted()) files including keepers. Review selections again before moving files.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
             if report.groups.isEmpty {
                 ContentUnavailableView(report.skipped == 0 ? "No matches found" : "No matches in readable files",
                     systemImage: "doc.text.magnifyingglass",
@@ -269,5 +283,32 @@ struct ReviewFooter: View {
             .buttonStyle(.borderedProminent).controlSize(.large)
             .disabled(items.isEmpty || workspace.locked)
         }
+    }
+}
+
+struct DuplicateIssues: View {
+    let coverage: DuplicateCoverage
+
+    var body: some View {
+        DisclosureGroup("Why some copies couldn’t be checked") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if coverage.inventorySkips > 0 {
+                        Text("Skipped while reading folders · \(coverage.inventorySkips). Check folder access and scan details.")
+                    }
+                    ForEach(Duplicates.Issue.allCases, id: \.self) { issue in
+                        if let count = coverage.counts[issue] {
+                            Text("\(issue.rawValue) · \(count)").bold()
+                            Text(issue.guidance)
+                            if let example = coverage.examples[issue] {
+                                Text(shortPath(example)).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(example.path)
+                            }
+                        }
+                    }
+                    Text("Retry refreshes the folder list and checks keepers again. Use Rescan for a full comparison.")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 170)
+        }.font(.callout)
     }
 }
