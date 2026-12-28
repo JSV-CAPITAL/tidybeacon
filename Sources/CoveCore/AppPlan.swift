@@ -65,6 +65,8 @@ extension Applications {
                     !isRunning(app.bundleID) && (app.removed?.isCurrent(in: self) ?? stillInstalled(app))
                 }, move: move)
                 return ToolReceipt(item: item, failure: nil, recovery: recovery)
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch {
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }

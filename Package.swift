@@ -7,6 +7,7 @@ let package = Package(
     targets: [
         .target(name: "CoveCore"),
         .executableTarget(name: "TidyBeacon", dependencies: ["CoveCore"], path: "Sources/DiskCove"),
+        .executableTarget(name: "TidyBeaconHelper", dependencies: ["CoveCore"]),
         .testTarget(name: "CoveCoreTests", dependencies: ["CoveCore"])
     ]
 )

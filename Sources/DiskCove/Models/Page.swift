@@ -73,7 +73,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .duplicates: "identical files copies"
         case .similar: "photos pictures screenshots quality resolution sharpness folder"
         case .photos: "photo library similar images icloud pictures screenshots"
-        case .monitor: "cpu ram swap helpers background response unresponsive incidents performance disk writes memory battery cycles health alerts network running apps trends storage growth recurring growth compare apfs volumes history disk health diagnostics apfs smart status snapshots purgeable time machine devices accessories external drives eject"
+        case .monitor: "cpu ram swap helpers background worker groups response unresponsive incidents performance disk writes memory battery cycles health alerts network running apps trends storage growth recurring growth compare apfs volumes history disk health diagnostics apfs smart status snapshots purgeable time machine devices accessories external drives eject"
         case .activity: "history undo cleanup restore put back recovery center space recovery"
         case .uninstaller: "applications dashboard installed outdated unused installers remove delete apps uninstaller reset footprint related files batch duplicate versions copies extensions"
         case .leftovers: "orphaned files app remnants"

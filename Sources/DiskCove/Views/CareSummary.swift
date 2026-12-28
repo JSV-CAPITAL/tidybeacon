@@ -171,7 +171,9 @@ struct CheckRow: View {
         guard let report = workspace.care, check.count > 0 else { return nil }
         switch check.id {
         case .running:
-            return report.heavyApps.prefix(3).map { "\($0.name) · \($0.loadSummary)" }.joined(separator: "\n")
+            let groups = report.performance.workers.filter(\.needsReview).map { "\($0.name) × \($0.members.count) · \($0.findings)" }
+            let apps = report.heavyApps.map { "\($0.name) · \($0.loadSummary)" }
+            return (groups + apps).prefix(3).joined(separator: "\n")
         case .startup: return report.startupFlags.prefix(3).map(\.label).joined(separator: ", ")
         case .updates:
             return report.updates.map(workspace.displayedVersions)?.rows
@@ -221,9 +223,9 @@ struct CheckRow: View {
                             .accessibilityLabel("\(title) · \(check.title)")
                     }
                     if check.id == .running, let report = coverage ?? workspace.care,
-                       !report.performance.observations.isEmpty {
+                       !report.performance.observations.isEmpty || !report.performance.workers.isEmpty {
                         Button(check.count > 0 ? "Review" : "Observations") { showingPerformance = true }
-                            .accessibilityLabel("Review running app observations")
+                            .accessibilityLabel("Review running apps and background groups")
                             .sheet(isPresented: $showingPerformance) {
                                 CarePerformanceReview(result: report.performance, health: workspace.scanHealth)
                             }

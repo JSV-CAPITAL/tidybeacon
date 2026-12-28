@@ -1,0 +1,73 @@
+import Foundation
+import os
+import XCTest
+@testable import CoveCore
+
+final class FileUseTests: XCTestCase {
+    func testAmbiguityAndPermissionsNeverApprove() {
+        for (output, status, reason) in [
+            ("", 0, FileUseFailure.unverified), ("p1\nf2\ni7", 1, .unverified),
+            ("warning\n", 1, .unverified), ("lsof: Operation not permitted\n", 1, .permission),
+            ("lsof: Permission denied\n", 1, .permission)
+        ] {
+            XCTAssertThrowsError(try FileUseChecks.result(Data(output.utf8), status: Int32(status))) {
+                XCTAssertEqual($0 as? FileUseFailure, reason)
+            }
+        }
+    }
+
+    func testTimeoutDefersOnlyThisOperationAndDoesNotMove() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let copy = root.appending(path: "message.pdf")
+        try Data(repeating: 1, count: 4096).write(to: copy)
+        let service = MailDownloads(home: home, now: { .now.addingTimeInterval(32 * 86_400) })
+        let items = try service.scan { _ in false }.items
+        XCTAssertEqual(items.count, 1)
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let checks = FileUseChecks(progress: { attempts.withLock { $0 += 1 } })
+        try FileUseChecks.$current.withValue(checks) {
+            XCTAssertThrowsError(try FileUseChecks.query(["+D", root.path], shouldStop: { false },
+                                                         stopOnMatch: true, timeout: .zero)) {
+                XCTAssertEqual($0 as? FileUseFailure, .timedOut)
+            }
+            let held = service.clean(items, isRunning: { _ in false }) { _ in XCTFail("Unexpected move"); return nil }
+            XCTAssertEqual(held.first?.fileUseFailure, .deferred)
+            XCTAssertEqual(attempts.withLock { $0 }, 1)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        }
+        try FileUseChecks.$current.withValue(FileUseChecks()) {
+            try FileUseChecks.requireIdle(copy, regularFile: true)
+            let handle = try FileHandle(forReadingFrom: copy)
+            defer { try? handle.close() }
+            XCTAssertThrowsError(try FileUseChecks.requireIdle(copy, regularFile: true)) {
+                XCTAssertEqual($0 as? FileUseFailure, .inUse)
+            }
+        }
+    }
+
+    func testCancellationAbortsActiveProbe() throws {
+        let home = try fixture()
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        let checks = FileUseChecks(shouldStop: { stopped.withLock { $0 } }, progress: { stopped.withLock { $0 = true } })
+        try FileUseChecks.$current.withValue(checks) {
+            XCTAssertThrowsError(try FileUseChecks.requireIdle(home)) {
+                XCTAssertEqual($0 as? FileUseFailure, .cancelled)
+            }
+        }
+    }
+
+    func testCombinedModelAndLockCheckCoversBothTrees() throws {
+        let model = try fixture(), locks = try fixture()
+        for root in [model, locks] { try Data([0]).write(to: root.appending(path: "file")) }
+        for root in [model, locks] {
+            let handle = try FileHandle(forReadingFrom: root.appending(path: "file"))
+            defer { try? handle.close() }
+            XCTAssertThrowsError(try FileUseChecks.requireIdle(model, locks: locks)) {
+                XCTAssertEqual($0 as? FileUseFailure, .inUse)
+            }
+        }
+        try FileUseChecks.requireIdle(model, locks: locks)
+    }
+}

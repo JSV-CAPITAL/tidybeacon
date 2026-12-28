@@ -38,10 +38,10 @@ public struct TrashDeletion: Identifiable, Sendable {
             let batch = remaining.prefix { $0.bin == first.bin }
             remaining.removeFirst(batch.count)
             let bulk = blocked ? nil : Self.bulkVolume(first)
-            var busy: Set<ino_t>? = []
+            var busy: Result<Set<ino_t>, Error> = .success([])
             if let bulk, batch.contains(where: { $0.file?.isCurrent() == true }) {
-                progress(results.count, "Checking whether selected Trash files are in use")
-                busy = openInodes(["+f", "--", bulk.mount], shouldStop: shouldStop)
+                progress(results.count, "Checking file use in Trash…")
+                busy = Result { try FileUseChecks.query(["+f", "--", bulk.mount], shouldStop: shouldStop, stopOnMatch: false) }
             }
             for item in batch {
                 if shouldStop() || Task.isCancelled { return results }
@@ -50,10 +50,10 @@ public struct TrashDeletion: Identifiable, Sendable {
                 var detail = item.id.path
                 do {
                     guard !blocked else { throw Failure.ignored }
-                    guard let busy else { throw Failure.unchecked }
-                    try Self.delete(item, flags: bulk?.flags ?? 0, busy: busy, shouldStop: shouldStop)
+                    try Self.delete(item, flags: bulk?.flags ?? 0, busy: busy.get(), shouldStop: shouldStop)
                     failure = nil
                 } catch is CancellationError { return results }
+                catch FileUseFailure.cancelled { return results }
                 catch let error as Failure {
                     failure = error.localizedDescription
                     // Activity persists detail, but discards generic diagnostic strings on relaunch.
@@ -88,12 +88,11 @@ public struct TrashDeletion: Identifiable, Sendable {
     }
 
     private enum Failure: LocalizedError {
-        case changed, ignored, unchecked, unavailable, interrupted(String)
+        case changed, ignored, unavailable, interrupted(String)
 
         var errorDescription: String? {
             switch self {
             case .changed: "The file changed, is in use or is no longer available. Rescan Trash."
-            case .unchecked: "Couldn’t verify open files. Close active apps and rescan Trash."
             case .ignored: "The selection overlaps the Ignore List. Rescan Trash."
             case .unavailable: "Couldn’t safely delete this file. Check Trash in Finder."
             case .interrupted(let folder): "Deletion couldn’t be verified. Check Trash and the \(folder) folder in Finder before retrying."
@@ -108,10 +107,7 @@ public struct TrashDeletion: Identifiable, Sendable {
         guard let file = item.file, !name.hasPrefix("."), !name.contains("/"), !name.contains("\0"),
               let root = directoryInfo(parent), TrashRecovery.sameObject(item.bin, root),
               file.isCurrent(), !FileManager.default.isUbiquitousItem(at: item.id) else { throw Failure.changed }
-        if flags == 0 && !directoryIsIdle(item.id, regularFile: true, shouldStop: shouldStop) {
-            if shouldStop() || Task.isCancelled { throw CancellationError() }
-            throw Failure.changed
-        }
+        if flags == 0 { try FileUseChecks.requireIdle(item.id, regularFile: true, shouldStop: shouldStop) }
         guard !shouldStop(), !Task.isCancelled else { throw CancellationError() }
         let bin = Darwin.open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard bin >= 0 else { throw Failure.changed }

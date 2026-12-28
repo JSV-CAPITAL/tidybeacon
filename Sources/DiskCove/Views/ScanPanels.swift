@@ -178,12 +178,14 @@ struct ProgressPanel: View {
                     }
                 }
                 if workspace.operationStop != nil {
-                    Text(workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
+                    Text(workspace.checkingFileUse ? "Stopping cancels the check. Completed changes stay in effect."
+                         : workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
                          : workspace.runningTasks ? "Stopping lets the current task finish. Completed changes stay in effect."
                          : workspace.updatingApps ? "An update in progress will finish. TidyBeacon won’t start another app."
                          : "Stopping lets the current item finish. Completed changes stay in effect.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button(workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
+                    Button(workspace.checkingFileUse ? "Stop Checking" :
+                            workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
                             workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }
                         .keyboardShortcut(.cancelAction).controlSize(.large)
                 } else {

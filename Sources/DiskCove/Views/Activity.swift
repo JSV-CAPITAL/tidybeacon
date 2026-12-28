@@ -31,6 +31,9 @@ struct Activity: View {
                 if workspace.cleanupSession == nil, let outcome = workspace.lastOutcome {
                     completion(outcome)
                 }
+                if !workspace.cleanupRetries.isEmpty {
+                    retrySkippedItems(workspace.cleanupRetries)
+                }
                 HStack {
                     Label("Last 30 days", systemImage: "clock.arrow.circlepath").font(.title2.bold())
                     Spacer()
@@ -71,6 +74,25 @@ struct Activity: View {
                 Text("This removes saved paths and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
             }
         } else { ProgressView("Loading activity…") }
+    }
+
+    private func retrySkippedItems(_ groups: [CleanupRetry]) -> some View {
+        let count = groups.reduce(0) { $0 + $1.count }
+        return HStack(spacing: 12) {
+            Label("File-use checks blocked \(count.formatted()) \(count == 1 ? "item" : "items"). Review again before making changes.",
+                  systemImage: "clock.arrow.circlepath")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if groups.count == 1, let group = groups.first {
+                Button("Retry Skipped Items…") { workspace.reviewSkippedItems(group) }
+            } else {
+                Menu("Retry Skipped Items") {
+                    ForEach(groups) { group in
+                        Button("\(group.title) (\(group.count.formatted()))…") { workspace.reviewSkippedItems(group) }
+                    }
+                }.fixedSize()
+            }
+        }.disabled(workspace.locked)
     }
 
     private func interruption(_ pending: InterruptedCleanup) -> some View {
@@ -152,6 +174,7 @@ struct Activity: View {
         let detail: String = switch outcome.kind {
         case .upgrade: "Review each result below. Check the installation source before retrying an unconfirmed update."
         case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
+        case _ where outcome.completed == 0 && !workspace.cleanupRetries.isEmpty: "Review the file-use checks below."
         case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Review recovery options before emptying it."
         case .permanent: "Deleted files cannot be restored. The free-space reading covers your Mac, excluding external drives."
@@ -222,6 +245,9 @@ struct Activity: View {
                             }
                             if let reason = item.updateSkip {
                                 Label("Skipped · \(reason)", systemImage: "forward.end").foregroundStyle(.secondary)
+                            } else if let reason = item.fileUseFailure {
+                                Label("Skipped · \(reason.localizedDescription)", systemImage: "pause.circle")
+                                    .foregroundStyle(.orange).textSelection(.enabled)
                             } else if item.failed {
                                 Label(item.failure ?? "Operation failed", systemImage: "exclamationmark.triangle")
                                     .foregroundStyle(.orange).textSelection(.enabled)

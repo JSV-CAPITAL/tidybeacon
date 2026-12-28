@@ -16,7 +16,7 @@ public struct CleanupOutcome {
         guard skipped >= 0, let kind = records.first?.kind ?? (skipped > 0 ? emptyKind : nil),
               [.trash, .restore, .cloud, .docker, .upgrade, .permanent].contains(kind),
               records.allSatisfy({ $0.kind == kind }) else { return nil }
-        let omitted = records.lazy.filter { $0.updateSkip != nil }.count
+        let omitted = records.lazy.filter(\.skipped).count
         guard skipped <= Int.max - omitted else { return nil }
         self.skipped = skipped + omitted
         let sizes = records.lazy.filter { !$0.failed && $0.updateSkip == nil }.map(\.bytes)

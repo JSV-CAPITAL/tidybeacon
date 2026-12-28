@@ -110,7 +110,7 @@ extension Workspace {
     var protectionWarning: Bool {
         let status = maintenance.protection
         let monitoring = maintenance.watchApps || maintenance.watchDownloads || !maintenance.watchedFolders.isEmpty || maintenance.malwareSchedule != .off
-        return !detections.isEmpty || status.updateFailed || status.testFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
+        return !detections.isEmpty || maintenance.helperWarning != nil || status.updateFailed || status.testFailed || maintenance.malwareProblem != nil || maintenance.watchWarning != nil ||
             (status.automatic && !status.canUpdate) ||
             ((monitoring || status.automatic) && !status.ready && !status.refreshing)
     }
@@ -118,6 +118,7 @@ extension Workspace {
     var protectionStatus: String {
         let status = maintenance.protection
         if !detections.isEmpty { return "\(detections.count) flagged by ClamAV" }
+        if let warning = maintenance.helperWarning { return warning }
         if status.refreshing { return "Updating signatures…" }
         if !status.installed { return "ClamAV not detected" }
         switch status.signatures {

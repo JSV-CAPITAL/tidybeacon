@@ -1,7 +1,28 @@
 import XCTest
-import CoveCore
+@testable import CoveCore
 
 final class CleanupOutcomeTests: XCTestCase {
+    func testHeldFilesCountOnceAsSkippedAndNeverContributeBytes() throws {
+        let home = try fixture()
+        let item = ToolItem(url: home.appending(path: "Sample"), bytes: 99, label: "Sample")
+        let results: [ActivityRecord] = [.tool(.held(item, .timedOut)), .tool(.held(item, .deferred)),
+                                         .init(.trash, title: "Kept", bytes: 20, failure: "Changed"),
+                                         .init(.trash, title: "Moved", bytes: 7)]
+        let cleanup = try XCTUnwrap(CleanupOutcome(results, skipped: 1))
+        XCTAssertEqual(cleanup.completed, 1)
+        XCTAssertEqual(cleanup.amount, 7)
+        XCTAssertEqual(cleanup.failed, 1)
+        XCTAssertEqual(cleanup.skipped, 3)
+        let smart = CareOutcome(results + [.init(.upgrade, title: "App", updateSkip: "Running")],
+                                planned: 6, before: nil, after: nil, outstanding: [])
+        XCTAssertEqual(smart.completed, 1)
+        XCTAssertEqual(smart.allocation, 7)
+        XCTAssertEqual(smart.failed, 1)
+        XCTAssertEqual(smart.skipped, 4)
+        XCTAssertTrue(results[0].failed)
+        XCTAssertNil(CleanupOutcome(Array(results.prefix(2)))?.amount)
+    }
+
     func testTimingAndVolumeReadingsRequireUsableSamples() {
         XCTAssertNil(CleanupOutcome.remaining(total: 10, processed: 1, elapsed: 8))
         XCTAssertNil(CleanupOutcome.remaining(total: 10, processed: 10, elapsed: 8))

@@ -26,6 +26,41 @@ final class AdvancedStorageTests: XCTestCase {
         AdvancedStorage(home: home, now: { Date().addingTimeInterval(31 * 86_400) }, simulatorData: { inventory })
     }
 
+    func testRetryOnlyReviewsMatchingFileUseFailuresFromThisSession() throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home.appending(path: "Apps"))
+        for name in ["first", "changed", "ignored", "done", "other"] {
+            try write(home, "Downloads/\(name).pkg.crdownload")
+        }
+        let items = try storage(home).scan(includeManaged: false).entries.compactMap(\.selection)
+        func item(_ name: String) throws -> ToolItem {
+            try XCTUnwrap(items.first { $0.url.lastPathComponent == "\(name).pkg.crdownload" })
+        }
+        let first = try item("first")
+        let results: [ActivityRecord] = try [
+            .tool(.held(first, .timedOut)),
+            .tool(.held(item("changed"), .deferred)),
+            .tool(.held(item("ignored"), .inUse)),
+            .tool(ToolReceipt(item: item("done"), failure: nil)),
+            .tool(ToolReceipt(item: item("other"), failure: FileUseFailure.inUse.localizedDescription))
+        ]
+        XCTAssertEqual(results.first?.fileUseFailure, .timedOut)
+        let archive = try JSONEncoder().encode(results)
+        let reloaded = try JSONDecoder().decode([ActivityRecord].self, from: archive)
+        XCTAssertTrue(CleanupRetry.files(.advanced, items, results: reloaded).isEmpty)
+        let group = try XCTUnwrap(CleanupRetry.files(.advanced, items, results: results).first)
+        XCTAssertEqual(group.count, 3)
+        try Data("changed".utf8).write(to: item("changed").url, options: .atomic)
+        let ignored = IgnoreList(paths: [try item("ignored").url.path])
+        let review = try group.review(ignoring: ignored, history: nil, applications: apps,
+                                      isRunning: { _ in false }, isKnown: { _ in false }, now: storage(home).now)
+        guard case .files(.advanced, let fresh) = review else { return XCTFail("Expected a new review") }
+        XCTAssertEqual(fresh, [first])
+        XCTAssertTrue(items.allSatisfy { fm.fileExists(atPath: $0.url.path) })
+        XCTAssertNil(try group.review(ignoring: ignored, history: nil, applications: apps,
+                                      isRunning: { _ in false }, isKnown: { _ in false }))
+    }
+
     func testDeepScanAcceptsOnlyGeneratedFilesAndRespectsScope() throws {
         let home = try fixture()
         let store = storage(home)

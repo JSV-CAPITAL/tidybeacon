@@ -189,14 +189,19 @@ public struct Leftovers: Sendable {
                     return ToolReceipt(item: item, failure: "This path isn’t eligible for leftover cleanup.")
                 }
                 let current = try evidence(id, minimum: remaining[id] == nil ? 2 : 1)
-                guard current.contains(item), remaining[id] == nil || remaining[id] == current,
-                      directoryIsIdle(url, regularFile: !url.hasDirectoryPath, shouldStop: batch.shouldStop),
-                      try !installedNamespaces().contains(namespace(id)), !isKnown(id), item.isCurrent() else {
+                guard current.contains(item), remaining[id] == nil || remaining[id] == current else {
+                    return ToolReceipt(item: item, failure: "Leftover evidence changed. Scan again.")
+                }
+                try FileUseChecks.requireIdle(url, regularFile: !url.hasDirectoryPath, shouldStop: batch.shouldStop)
+                guard !batch.shouldStop(), try !installedNamespaces().contains(namespace(id)), !isKnown(id), item.isCurrent() else {
                     return ToolReceipt(item: item, failure: "The app or its files may be in use or changed. Scan again.")
                 }
+                try FileUseChecks.checkCancellation()
                 try move(url)
                 remaining[id] = current.filter { $0 != item }
                 return ToolReceipt(item: item, failure: nil)
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch {
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }

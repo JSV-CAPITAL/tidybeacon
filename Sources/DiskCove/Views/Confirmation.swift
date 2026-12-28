@@ -81,6 +81,11 @@ struct ToolConfirmation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let retry = request.retry {
+                Label("Reviewing \(retry.reviewed) of \(retry.total) skipped items. TidyBeacon checks file use again when you confirm.",
+                      systemImage: "arrow.clockwise")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             switch request.action {
             case .smart(let plan):
                 Text("Review selected tasks").font(.title.bold())
@@ -175,7 +180,7 @@ struct ToolConfirmation: View {
             case .manageApps(let plan):
                 if plan.isLeftovers {
                     Text("Move related files to Trash?").font(.title.bold())
-                    Text("TidyBeacon will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings.")
+                    Text("TidyBeacon will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings. Use Finder for recovery.")
                 } else if plan.isReset {
                     Text("Reset selected app data?").font(.title.bold())
                     Text("The app stays installed. Only checked items move to Trash. Settings may be lost and macOS can recreate preferences. Quit the app first.")
@@ -340,12 +345,16 @@ struct ToolConfirmation: View {
         }.frame(height: min(210, CGFloat(urls.count) * (recovery == nil ? 54 : 100) + 30)).panel(12)
     }
 
-    private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {
+    @ViewBuilder private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {
+        if request.retry != nil {
+            Toggle("I reviewed these items again.", isOn: $filesReviewed)
+        }
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(title, role: destructive ? .destructive : nil) { confirm(quitApps ? targets : [:]) }
-                .buttonStyle(.borderedProminent).tint(destructive ? .red : .action).disabled(disabled)
+                .buttonStyle(.borderedProminent).tint(destructive ? .red : .action)
+                .disabled(disabled || (request.retry != nil && !filesReviewed))
         }.controlSize(.large)
     }
 }

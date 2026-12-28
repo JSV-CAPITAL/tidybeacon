@@ -77,6 +77,9 @@ public struct ProcessReport: Sendable {
     let interruptedAt: Date?
     public let apps: [ProcessLoad]
     public let background: [ProcessLoad]
+    /// An alternate view of background processes, never additive to their totals.
+    public let workers: [WorkerGroup]
+    public let workersIncomplete: Bool
     public let incomplete: Bool
     /// Some processes or helpers lack consecutive counters for the latest interval.
     public let writesIncomplete: Bool
@@ -111,7 +114,12 @@ public struct ProcessReport: Sendable {
         var samples = [pid_t: AppUsage]()
         for pid in pids { samples[pid] = AppUsage.read(pid: pid, includeWrites: true) }
         return Self(apps: apps, samples: samples, previous: previous, date: .now,
-                    incomplete: count <= 0 || count >= capacity || samples.count != pids.count, executable: path)
+                    incomplete: count <= 0 || count >= capacity || samples.count != pids.count) { pid in
+            guard let sample = samples[pid], let binary = path(pid),
+                  let live = AppUsage.read(pid: pid), live.sameProcess(as: sample),
+                  live.parent == sample.parent, live.name == sample.name else { return nil }
+            return binary
+        }
     }
 
     static func path(_ pid: pid_t) -> String? {
@@ -134,6 +142,19 @@ public struct ProcessReport: Sendable {
             guard let bytes, let old else { return nil }
             return Int64(exactly: (Double(bytes) / date.timeIntervalSince(old.date)).rounded())
         }
+        var binaries = [pid_t: String]()
+        var unknown = Set<pid_t>()
+        func binary(_ pid: pid_t) -> String? {
+            if let known = binaries[pid] { return known }
+            guard !unknown.contains(pid), let path = executable(pid), path.hasPrefix("/"),
+                  !path.hasSuffix("/"), !path.contains("/../"), !path.contains("/./"),
+                  path.rangeOfCharacter(from: .controlCharacters) == nil else {
+                unknown.insert(pid)
+                return nil
+            }
+            binaries[pid] = path
+            return path
+        }
         // A parent relationship alone can include a shell, build or unrelated child.
         func owner(_ sample: AppUsage) -> pid_t {
             var current = sample
@@ -142,7 +163,7 @@ public struct ProcessReport: Sendable {
                 current = parent
             }
             guard current.pid != sample.pid, let path = apps[current.pid]?.bundle, path.hasSuffix(".app"),
-                  executable(sample.pid)?.hasPrefix(path + "/Contents/") == true else { return sample.pid }
+                  binary(sample.pid)?.hasPrefix(path + "/Contents/") == true else { return sample.pid }
             return current.pid
         }
         var foreground = [ProcessLoad]()
@@ -194,6 +215,9 @@ public struct ProcessReport: Sendable {
         }
         self.apps = foreground
         background = others
+        let grouped = WorkerGroup.collect(others, samples: samples, previous: old, date: date, path: binary)
+        workers = grouped.groups
+        workersIncomplete = incomplete || grouped.incomplete || grouped.groups.contains(where: \.partial)
         writesIncomplete = missedWrites
     }
 }

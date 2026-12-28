@@ -5,6 +5,17 @@ import CoveCore
 @MainActor @Observable
 final class Maintenance {
     private let defaults: UserDefaults
+    let helper = BackgroundProtection()
+    var helperStatus: BackgroundProtection.Status?
+
+    var helperWarning: String? {
+        guard let result = helperStatus else { return nil }
+        if result.flagged > 0 { return "Background helper · ClamAV flagged files. Review in Malware Scan." }
+        if result.integrityChanges > 0 { return "Background helper · Review App Integrity changes." }
+        if result.incomplete { return "Background helper · Incomplete check" }
+        return nil
+    }
+
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var scan: Task<Void, Never>?
     private(set) var running = false
@@ -332,6 +343,7 @@ final class Maintenance {
 
     func start(workspace: Workspace, metrics: Metrics) {
         workspace.scanHealth = metrics.health
+        helperStatus = helper.status
         guard timer == nil else { return }
         performWatch = { [weak self, weak workspace, weak metrics] eventsOnly in
             guard let self, let workspace, let metrics else { return }
@@ -346,7 +358,7 @@ final class Maintenance {
         timer = Task { [weak self, weak workspace, weak metrics] in
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
-                if !workspace.locked {
+                if !workspace.locked, !helper.isChecking {
                     workspace.beaconUpdates.checkIfDue()
                     if scan == nil { protection.updateIfDue(workspace: workspace, metrics: metrics) }
                     if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && scan == nil {
@@ -402,7 +414,7 @@ final class Maintenance {
     }
 
     func pollIntegrity(_ workspace: Workspace, force: Bool = false) {
-        guard monitorIntegrity, !integrityUnreadable, scan == nil, !workspace.locked,
+        guard monitorIntegrity, !integrityUnreadable, scan == nil, !workspace.locked, !helper.isChecking,
               force || (integrityChanges.pending && integrityProblem == nil) || nextIntegrity <= .now else { return }
         let changes = integrityChanges
         let ignored = workspace.ignored
@@ -676,7 +688,7 @@ final class Maintenance {
     }
 
     private func pollMalware(workspace: Workspace, metrics: Metrics, eventsOnly: Bool) {
-        guard !workspace.locked, scan == nil, !protection.refreshing, !MalwareScanner.running else { return }
+        guard !workspace.locked, scan == nil, !protection.refreshing, !MalwareScanner.running, !helper.isChecking else { return }
         let now = Date()
         guard protection.ready else {
             if !enabledWatches.isEmpty || (nextMalware ?? .distantFuture) <= now {

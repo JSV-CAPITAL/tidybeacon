@@ -20,6 +20,10 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
     private let ticket: TrashRecovery.Ticket?
     public private(set) var recovery: TrashRecovery?
     public private(set) var failure: String?
+    public internal(set) var fileUseFailure: FileUseFailure?
+    // A held file has no successful move or recovery ticket. Count it only once in the
+    // completion summary, while keeping the conservative failure flag in saved history.
+    var skipped: Bool { updateSkip != nil || (failed && fileUseFailure != nil) }
 
     // Diagnostic text may include command output. Keep it in memory only.
     private enum CodingKeys: CodingKey {

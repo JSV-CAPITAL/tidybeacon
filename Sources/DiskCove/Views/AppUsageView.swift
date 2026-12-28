@@ -51,10 +51,12 @@ struct AppUsageView: View {
     @State private var writer: ProcessLoad?
     private enum Detail: Identifiable {
         case app(ProcessLoad)
+        case workers
         case incidents(UUID?)
         var id: String {
             switch self {
             case .app(let app): app.main.instance
+            case .workers: "workers"
             case .incidents(let id): id?.uuidString ?? "incidents"
             }
         }
@@ -110,6 +112,9 @@ struct AppUsageView: View {
                      : background ? "Other processes in your account. Matched helpers appear under their apps."
                      : "Choose an app for its history and helpers. 100% CPU equals one core. Resident memory can include shared pages.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Background Groups (\(health.processes?.workers.count ?? 0))") { selected = .workers }
+                    .fixedSize().help("Review related processes without controlling them")
             }
             HStack {
                 if let issue = health.incidents.active.first, let advice = health.processAdvice {
@@ -203,6 +208,7 @@ struct AppUsageView: View {
         .sheet(item: $selected) { detail in
             switch detail {
             case .app(let app): AppHistory(app: app, health: health)
+            case .workers: WorkerGroupsView(health: health)
             case .incidents(let id): IncidentReview(health: health, focus: id) { selected = .app($0) }
             }
         }

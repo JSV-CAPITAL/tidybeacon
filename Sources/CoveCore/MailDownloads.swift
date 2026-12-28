@@ -49,6 +49,12 @@ public struct MailDownloads: Sendable {
         return item
     }
 
+    func retryCandidate(_ url: URL, ignoring ignored: IgnoreList, isRunning: (String) -> Bool) throws -> ToolItem? {
+        let folder = url.deletingLastPathComponent()
+        guard !isRunning(Self.mail), !ignored.overlaps(folder), let info = directoryInfo(root), safeRoot(info) else { return nil }
+        return try inspect(folder, device: info.st_dev)
+    }
+
     public func scan(ignoring ignored: IgnoreList = .init(),
                      isRunning: @Sendable (String) -> Bool) throws -> MailDownloadReport {
         try Task.checkCancellation()
@@ -84,14 +90,16 @@ public struct MailDownloads: Sendable {
                move: (URL) throws -> TrashRecovery?) -> [ToolReceipt] {
         items.map { item in
             let folder = item.url.deletingLastPathComponent()
+            let failure = ToolReceipt(item: item, failure: "Download changed or unavailable. Quit Mail and any editors, then rescan.")
             guard !Task.isCancelled, !isRunning(Self.mail), let info = directoryInfo(root), safeRoot(info),
-                  (try? inspect(folder, device: info.st_dev)) == item,
-                  directoryIsIdle(folder), !isRunning(Self.mail),
-                  (try? inspect(folder, device: info.st_dev)) == item else {
-                return ToolReceipt(item: item, failure: "Download changed, busy or unavailable. Quit Mail and any editors, then rescan.")
-            }
+                  (try? inspect(folder, device: info.st_dev)) == item else { return failure }
             do {
+                try FileUseChecks.requireIdle(folder)
+                guard !isRunning(Self.mail), (try? inspect(folder, device: info.st_dev)) == item else { return failure }
+                try FileUseChecks.checkCancellation()
                 return ToolReceipt(item: item, failure: nil, recovery: try move(item.url))
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
         }
     }

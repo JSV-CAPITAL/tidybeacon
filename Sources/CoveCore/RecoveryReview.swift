@@ -27,12 +27,17 @@ public struct RecoverySession: Identifiable, Sendable {
         return groups
     }
 
-    public static func review(_ history: ActivityHistory, cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [Self] {
+    public static func review(_ history: ActivityHistory, cleanupID: UUID?, ignoring ignored: IgnoreList,
+                              receiptIDs: Set<UUID>? = nil) throws -> [Self] {
         var sessions = [Self]()
         var indices = [UUID?: Int]()
         var seen = Set(history.records.compactMap(\.resolvedReceiptID))
         // Process bundles first so a selected app and its files can be reviewed together.
-        let moves = history.records.filter { $0.kind == .trash && !$0.failed && (cleanupID == nil || $0.cleanupID == cleanupID) }
+        let moves = history.records.filter { record in
+            guard record.kind == .trash, !record.failed, cleanupID == nil || record.cleanupID == cleanupID else { return false }
+            guard let receiptIDs else { return true }
+            return record.recovery.map { receiptIDs.contains($0.id) } == true
+        }
         var bundles = [UUID: [URL: TrashRecovery]]()
         var reasons = [UUID: String]()
         for row in moves {

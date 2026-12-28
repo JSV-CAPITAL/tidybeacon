@@ -84,9 +84,13 @@ extension CareCheck {
     }
 
     static func running(_ result: CarePerformance) -> Self {
-        let count = result.observations.filter(\.needsReview).count
-        let brief = result.observations.count - count
+        let apps = result.observations.filter(\.needsReview).count
+        let groups = result.workers.filter(\.needsReview).count
+        let brief = result.observations.count - apps
         var notes = ["Review sustained CPU or memory use (60 s) and repeated disk writes."]
+        if !result.workers.isEmpty {
+            notes.append("\(groups) of \(result.workers.count) background groups flagged for load, sustained count or rapid growth.")
+        }
         if brief > 0 { notes.append("\(brief) brief or provisional · excluded from findings.") }
         if result.interrupted { notes.append("Sampling gap. History restarted.") }
         if result.shortHistories > 0 {
@@ -94,8 +98,9 @@ extension CareCheck {
         }
         var warnings = [String]()
         if result.incomplete { warnings.append("Some processes couldn’t be measured.") }
+        if result.workersIncomplete { warnings.append("Background grouping or counters are incomplete.") }
         if result.missingWrites > 0 { warnings.append("Write readings unavailable for \(result.missingWrites).") }
-        return findings(.running, count: count, skipped: result.skipped,
+        return findings(.running, count: apps + groups, skipped: result.skipped,
                         warning: warnings.isEmpty ? nil : warnings.joined(separator: " "), notes.joined(separator: " "))
     }
 

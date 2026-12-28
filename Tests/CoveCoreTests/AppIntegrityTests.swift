@@ -174,3 +174,40 @@ final class AppIntegrityTests: XCTestCase {
         catch is CancellationError {}
     }
 }
+
+extension AppIntegrityTests {
+    func testBackgroundProtectionDailyIntegrityUsesAppBaselineWithoutClamAV() throws {
+        let root = try fixture()
+        try install(root)
+        try fm.createDirectory(at: root.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let baseline = try update(.init(), root)
+        let preferences: [String: Any] = ["monitorIntegrity": true,
+                                          "integrityHistory": try JSONEncoder().encode(baseline)]
+        let helper = BackgroundProtection(home: root)
+        try helper.setMode(.enabled)
+        let now = Date.now
+        var passes = 0
+        func pass(_ date: Date, team: String) throws {
+            try helper.check(preferences: preferences, now: date, freeBytes: 50_000_000_000,
+                             thermal: .nominal, scanner: MalwareScanner(home: root, bin: root)) { history, rules in
+                passes += 1
+                return try self.update(history, root, team: team, ignoring: rules)
+            }
+        }
+        try pass(now, team: "EXAMPLE002")
+        let result = try XCTUnwrap(helper.status)
+        XCTAssertEqual(result.integrityChecked, 1)
+        XCTAssertEqual(result.integrityChanges, 1)
+        XCTAssertEqual(result.lastIntegrityChange, now)
+        XCTAssertFalse(result.engineUnavailable)
+        XCTAssertEqual(result.flagged, 0)
+        try pass(now + 900, team: "EXAMPLE001")
+        XCTAssertEqual(passes, 1)
+        try pass(now + 86_401, team: "EXAMPLE001")
+        XCTAssertEqual(passes, 2)
+        XCTAssertEqual(helper.status?.integrityChanges, 1)
+        try helper.acknowledge()
+        XCTAssertEqual(helper.status?.integrityChanges, 0)
+        XCTAssertNil(helper.status?.lastIntegrityChange)
+    }
+}

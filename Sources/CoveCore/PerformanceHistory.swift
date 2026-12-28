@@ -3,7 +3,7 @@ import Foundation
 /// Optional daily summaries. Process instances, paths and individual readings never enter the archive.
 public struct PerformanceHistory: Sendable {
     public enum Signal: String, CaseIterable, Codable, Sendable {
-        case cpu, memory, timeout, writes
+        case cpu, memory, timeout, writes, workers
     }
 
     public struct App: Hashable, Codable, Sendable {
@@ -123,6 +123,12 @@ public struct PerformanceHistory: Sendable {
         var changed = expire(at: report.date)
         guard report.date >= started else { return changed }
         let today = Calendar.current.startOfDay(for: report.date)
+        // Only the verified direct parent can receive this daily flag. Never persist worker identities.
+        let parents = Set(report.workers.filter {
+            report.date.timeIntervalSince(max(started, $0.since)) >= 60 &&
+                ($0.sustainedCPU || (pressure && $0.sustainedMemory) || $0.writes?.repeated == true ||
+                 $0.rapidGrowth || $0.sustainedCount)
+        }.map(\.parentInstance))
         for load in report.apps {
             let key = load.main.instance
             guard let app = apps[key], app.valid, Self.validName(load.name),
@@ -135,6 +141,7 @@ public struct PerformanceHistory: Sendable {
                 if load.sustained { signals.insert(.cpu) }
                 if pressure && load.sustainedMemory { signals.insert(.memory) }
                 if CareApp.review(load)?.writes?.repeated == true { signals.insert(.writes) }
+                if parents.contains(key) { signals.insert(.workers) }
             } else if signals.isEmpty { continue }
 
             if let index = days.lastIndex(where: { $0.date == today && $0.app == app }) {

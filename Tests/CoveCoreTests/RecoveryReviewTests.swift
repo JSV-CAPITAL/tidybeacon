@@ -51,6 +51,27 @@ final class RecoveryReviewTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: ready.original.path))
     }
 
+    func testRetryPutBackUsesUnresolvedReceiptsAndSkipsOccupiedDestinations() async throws {
+        let home = try fixture()
+        let files = try ["Ready", "Occupied", "Resolved"].map { try move($0, in: home) }
+        var history = await ActivityHistory.load(home: home)
+        history = await history.adding(files.map(entry))
+        let results = FileUseChecks.$current.withValue(FileUseChecks(shouldStop: { true })) {
+            TrashRecovery.restore(files, ignoring: .init())
+        }
+        XCTAssertEqual(results.compactMap(\.fileUseFailure), [.cancelled, .cancelled, .cancelled])
+        let retry = try XCTUnwrap(CleanupRetry.restore(files, results: results).first)
+        try Data("Keep".utf8).write(to: files[1].original)
+        history = await history.adding([.init(.restore, title: "Resolved", receipt: files[2])])
+        let result = try retry.review(ignoring: .init(), history: history,
+                                      applications: Applications(home: home, applications: home.appending(path: "Apps")),
+                                      isRunning: { _ in false }, isKnown: { _ in false })
+        guard case .restore(let eligible) = result else { return XCTFail("Expected a Put Back review") }
+        XCTAssertEqual(eligible.map(\.id), [files[0].id])
+        XCTAssertEqual(try Data(contentsOf: files[1].original), Data("Keep".utf8))
+        XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.trashed.path) })
+    }
+
     func testVersionsWithDifferentTrashNamesShareOneDestination() throws {
         let home = try fixture()
         let first = try move("Notes.txt", in: home)

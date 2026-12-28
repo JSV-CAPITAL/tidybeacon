@@ -4,6 +4,13 @@ import CoveCore
 struct ToolRequest: Identifiable, Sendable {
     let id = UUID()
     let action: Action
+    var retry: Retry? = nil
+
+    struct Retry: Sendable {
+        let id: UUID
+        let total: Int
+        let reviewed: Int
+    }
 
     enum Action: Sendable {
         case smart(CarePlan)
@@ -57,6 +64,43 @@ struct ToolRequest: Identifiable, Sendable {
         case .xcode: "Checking Xcode folders and moving to Trash"
         case .advanced: "Rechecking package caches and installer downloads before moving to Trash"
         case .docker: "Rechecking and pruning local build cache"
+        }
+    }
+}
+
+extension ToolRequest {
+    static func review(_ review: CleanupRetry.Review, for group: CleanupRetry) -> Self {
+        let action: Action
+        switch review {
+        case .app(let plan): action = .manageApps(plan)
+        case .restore(let files): action = .restore(files)
+        case .files(let tool, let items):
+            switch tool {
+            case .advanced: action = .advanced(items)
+            case .ai: action = .ai(items)
+            case .mail: action = .mail(items)
+            case .leftovers: action = .leftovers(items)
+            }
+        }
+        return Self(action: action, retry: Retry(id: group.id, total: group.count, reviewed: review.count))
+    }
+
+    func skippedItems(in results: [ActivityRecord]) -> [CleanupRetry] {
+        guard results.contains(where: { $0.fileUseFailure != nil }) else { return [] }
+        switch action {
+        case .advanced(let items): return CleanupRetry.files(.advanced, items, results: results)
+        case .ai(let items): return CleanupRetry.files(.ai, items, results: results)
+        case .mail(let items): return CleanupRetry.files(.mail, items, results: results)
+        case .leftovers(let items): return CleanupRetry.files(.leftovers, items, results: results)
+        case .uninstall(let app, let extras):
+            guard let plan = AppPlan([app], extras: extras) else { return [] }
+            return CleanupRetry.apps(plan, results: results)
+        case .manageApps(let plan): return CleanupRetry.apps(plan, results: results)
+        case .restore(let files): return CleanupRetry.restore(files, results: results)
+        case .smart(let plan):
+            guard let cleanup = plan.cleanup else { return [] }
+            return CleanupRetry.smart(cleanup, results: results)
+        default: return []
         }
     }
 }

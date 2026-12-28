@@ -46,6 +46,28 @@ final class AIStorageTests: XCTestCase {
         XCTAssertTrue(try storage.scan { _ in false }.possibleCopies.isEmpty)
     }
 
+    func testCancelledModelRetryChecksRunningStateAndTreeWithoutMovingAnything() throws {
+        let root = try fixture()
+        let weight = try write(root, studio + "/Example-Q4.gguf", "GGUFmodel")
+        let storage = AIStorage(home: root)
+        let item = try XCTUnwrap(storage.scan { _ in false }.items.first)
+        let results = FileUseChecks.$current.withValue(FileUseChecks(shouldStop: { true })) {
+            storage.clean([item], isRunning: { _ in false }) { _ in XCTFail("Unexpected move") }
+        }.map(ActivityRecord.tool)
+        XCTAssertEqual(results.first?.fileUseFailure, .cancelled)
+        let group = try XCTUnwrap(CleanupRetry.files(.ai, [item], results: results).first)
+        func review(running: Bool) throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: nil,
+                             applications: Applications(home: root, applications: root.appending(path: "Apps")),
+                             isRunning: { _ in running }, isKnown: { _ in false })
+        }
+        XCTAssertEqual(try review(running: false)?.count, 1)
+        XCTAssertNil(try review(running: true))
+        try Data("GGUFother".utf8).write(to: weight, options: .atomic)
+        XCTAssertNil(try review(running: false))
+        XCTAssertEqual(try Data(contentsOf: weight), Data("GGUFother".utf8))
+    }
+
     func testOnlyReviewedModelMovesAndOllamaRemainsReadOnly() throws {
         let root = try fixture()
         let storage = AIStorage(home: root)

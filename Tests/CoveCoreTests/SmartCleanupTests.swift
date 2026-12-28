@@ -30,6 +30,24 @@ final class SmartCleanupTests: XCTestCase {
         return try (home, SmartCleanup(smart: report, browsers: browser.items + browser.items, mail: downloads.items))
     }
 
+    func testSmartRetryOnlyRefreshesSkippedToolItems() throws {
+        let (home, cleanup) = try prepare()
+        let plan = try XCTUnwrap(cleanup.plan(selecting: Set(cleanup.sections.flatMap(\.items).map(\.url))))
+        let item = try XCTUnwrap(plan.sections.first(where: { $0.id == .mail })?.items.first?.tool)
+        let groups = CleanupRetry.smart(plan, results: [.tool(.held(item, .permission))])
+        XCTAssertEqual(groups.count, 1)
+        let group = try XCTUnwrap(groups.first)
+        func review(running: Bool) throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: nil,
+                             applications: Applications(home: home, applications: home.appending(path: "Apps")),
+                             isRunning: { _ in running }, isKnown: { _ in false },
+                             now: { Date(timeIntervalSinceNow: 35 * 86_400) })
+        }
+        XCTAssertNil(try review(running: true))
+        guard case .files(.mail, let fresh) = try review(running: false) else { return XCTFail("Expected Mail") }
+        XCTAssertEqual(fresh, [item])
+    }
+
     func testOneTotalAcrossSevenCategoriesAndExplicitOptIns() throws {
         let (home, review) = try prepare()
         XCTAssertEqual(review.sections.map(\.id), [.caches, .logs, .copies, .browser, .installers, .xcode, .mail])

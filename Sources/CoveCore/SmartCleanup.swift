@@ -230,7 +230,9 @@ public extension ActivityRecord {
     }
 
     static func tool(_ result: ToolReceipt) -> Self {
-        Self(.trash, title: result.recovery?.original.lastPathComponent ?? result.item.label, detail: result.item.url.path,
-             bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
+        var record = Self(.trash, title: result.recovery?.original.lastPathComponent ?? result.item.label,
+                          detail: result.item.url.path, bytes: result.item.bytes, failure: result.failure, receipt: result.recovery)
+        record.fileUseFailure = result.fileUseFailure
+        return record
     }
 }

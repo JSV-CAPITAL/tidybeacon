@@ -142,6 +142,11 @@ public struct TrashRecovery: Identifiable, Sendable {
                 let message = RecoveryError.unverified.localizedDescription
                 return ActivityRecord(.restore, title: file.original.lastPathComponent,
                                       detail: file.original.path + "\n" + message, failure: message)
+            } catch let reason as FileUseFailure {
+                var record = ActivityRecord(.restore, title: file.original.lastPathComponent,
+                                            failure: reason.localizedDescription, receipt: file)
+                record.fileUseFailure = reason
+                return record
             } catch { failure = error.localizedDescription }
             return ActivityRecord(.restore, title: file.original.lastPathComponent, failure: failure, receipt: file)
         }
@@ -186,7 +191,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         let home = trashed.deletingLastPathComponent().deletingLastPathComponent()
         if let owner = ticket.app {
             guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
-            if move && !directoryIsIdle(trashed, regularFile: !isFolder) { throw RecoveryError.inUse }
+            if move { try FileUseChecks.requireIdle(trashed, regularFile: !isFolder) }
             if !isAppBundle, let tree = ticket.tree {
                 guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
             }
@@ -212,7 +217,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         } else if let tree = ticket.tree {
             let browsers = BrowserStorage(home: home)
             let advanced = AdvancedStorage(home: home)
-            if move && !directoryIsIdle(trashed) { throw RecoveryError.inUse }
+            if move { try FileUseChecks.requireIdle(trashed) }
             guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
             if let browser = browsers.browser(for: original) {
                 guard browsers.safe(original.deletingLastPathComponent()) else { throw RecoveryError.changed }
@@ -232,7 +237,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         guard let parent = directoryInfo(original.deletingLastPathComponent()), Self.sameObject(ticket.parent, parent),
               fstat(held, &item) == 0, eligible(item),
               Stamp(item) == ticket.file, item.st_size == ticket.size else { throw RecoveryError.changed }
-        try Task.checkCancellation()
+        try FileUseChecks.checkCancellation()
         // Both directories are pinned and the kernel refuses to overwrite any destination.
         guard renameatx_np(from, name, to, original.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? RecoveryError.occupied : RecoveryError.changed
@@ -261,7 +266,7 @@ public struct TrashRecovery: Identifiable, Sendable {
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed, ignored, unverified, busy(String), build, inUse, app, cache
+        case occupied, changed, ignored, unverified, busy(String), build, app, cache
 
         var errorDescription: String? {
             switch self {
@@ -271,7 +276,6 @@ public struct TrashRecovery: Identifiable, Sendable {
             case .ignored: "The item or its location is on the Ignore List."
             case .busy(let app): "Quit \(app) before putting this item back."
             case .build: "Quit Xcode and finish active builds before putting this item back."
-            case .inUse: "Couldn’t confirm that the item is idle. Close any open files and try again."
             case .occupied: "Another item already uses that name. Nothing was replaced. Review both copies in Finder."
             case .changed: "The item, its contents or its original folder changed or is unavailable. Check Trash in Finder."
             }

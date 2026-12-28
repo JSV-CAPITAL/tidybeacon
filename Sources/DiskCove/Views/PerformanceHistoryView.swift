@@ -8,6 +8,7 @@ private extension PerformanceHistory.Signal {
         case .memory: "High memory use during pressure"
         case .timeout: "Repeated response timeouts"
         case .writes: "Repeated disk writes"
+        case .workers: "Background group activity"
         }
     }
 
@@ -17,6 +18,7 @@ private extension PerformanceHistory.Signal {
         case .memory: "Save work, close unused tabs or documents and check memory pressure again."
         case .timeout: "Allow busy tasks to finish. If timeouts continue, check for app updates."
         case .writes: "Check sync and backup tasks. Compare actual free space in Storage History."
+        case .workers: "Check Background Groups in Running Apps for builds or tests launched by this app."
         }
     }
 }
@@ -98,6 +100,7 @@ private struct PerformanceHistoryView: View {
                         Text("How days count").font(.headline)
                         Text("Identified apps in Applications count after a minute of sampling or a repeated timeout. Each signal counts once per day. Timeouts need separate automatic response checks in Incidents.")
                         Text("CPU requires 80% of a core for a minute. Memory requires 1 GiB for a minute and a pressure warning. Writes require three high-rate intervals at 10 MiB/s or more spanning ten seconds within a minute.")
+                        Text("After a minute, high load, rapid growth or sustained counts in a background group can flag its direct parent app. Worker names, paths and process IDs aren’t saved.")
                         Text("Gaps and missing counters limit coverage. Writes include overwrites. App versions can overlap and workloads change. These observations cannot establish the cause of a slowdown.")
                     }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(1)

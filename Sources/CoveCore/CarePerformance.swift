@@ -15,18 +15,24 @@ public struct CarePerformance: Sendable {
         let report: ProcessReport?
         let pressure: Pressure
         let systemCPU: Double?
+        public let swapUsed: Int64?
 
-        public init(report: ProcessReport? = nil, pressure: Pressure = .unknown, systemCPU: Double? = nil) {
+        public init(report: ProcessReport? = nil, pressure: Pressure = .unknown, systemCPU: Double? = nil,
+                    swapUsed: Int64? = nil) {
             self.report = report
             self.pressure = pressure
             self.systemCPU = systemCPU
+            self.swapUsed = swapUsed
         }
     }
 
     public let date: Date
     public let pressure: Pressure
     public let systemCPU: Double?
+    public let swapUsed: Int64?
     public let observations: [CareApp]
+    public let workers: [WorkerGroup]
+    public let workersIncomplete: Bool
     public let skipped: Int
     public let incomplete: Bool
     public let missingWrites: Int
@@ -34,12 +40,15 @@ public struct CarePerformance: Sendable {
     public let interrupted: Bool
 
     init(report: ProcessReport? = nil, expected: Int = 0, pressure: Pressure = .unknown,
-         systemCPU: Double? = nil, firstIncomplete: Bool = false) {
+         systemCPU: Double? = nil, swapUsed: Int64? = nil, firstIncomplete: Bool = false) {
         let apps = report?.apps ?? []
         let date = report?.date ?? .now
         self.date = date
         self.pressure = pressure
+        workers = report?.workers ?? []
+        workersIncomplete = report?.workersIncomplete == true
         self.systemCPU = systemCPU.flatMap { (0...1).contains($0) ? $0 : nil }
+        self.swapUsed = swapUsed.flatMap { $0 >= 0 ? $0 : nil }
         skipped = max(0, expected - apps.filter { $0.cpu != nil && $0.residentBytes != nil }.count)
         incomplete = firstIncomplete || report?.incomplete == true
         missingWrites = apps.filter { $0.writtenBytes == nil }.count
@@ -58,7 +67,9 @@ public struct CarePerformance: Sendable {
                        context: @MainActor @Sendable () -> Context) async throws -> Self {
         let visible = await visibleApps()
         let source = await context()
-        guard !visible.isEmpty else { return Self(pressure: source.pressure, systemCPU: source.systemCPU) }
+        guard !visible.isEmpty || source.report != nil else {
+            return Self(pressure: source.pressure, systemCPU: source.systemCPU, swapUsed: source.swapUsed)
+        }
         try Task.checkCancellation()
         // Seed the existing one-second check at scan time, including for retries and scheduled scans.
         // ProcessReport resets on sampling gaps, PID reuse and name changes.
@@ -68,7 +79,7 @@ public struct CarePerformance: Sendable {
         try Task.checkCancellation()
         let report = ProcessReport.read(apps: current, previous: first)
         return Self(report: report, expected: current.count, pressure: source.pressure,
-                    systemCPU: source.systemCPU, firstIncomplete: first.incomplete)
+                    systemCPU: source.systemCPU, swapUsed: source.swapUsed, firstIncomplete: first.incomplete)
     }
 }
 
@@ -95,7 +106,7 @@ public struct CareApp: Identifiable, Sendable {
     }
 
     /// Only comparable, observed intervals qualify. One large transfer is not repeated activity.
-    private static func activity(_ history: [ProcessLoad.Reading], at date: Date) -> WriteActivity? {
+    static func activity(_ history: [ProcessLoad.Reading], at date: Date) -> WriteActivity? {
         let window = history.filter { date.timeIntervalSince($0.date) <= 60 }
         let high = zip(window, window.dropFirst()).filter { _, reading in
             (reading.writesPerSecond ?? 0) >= 10 * 1_024 * 1_024

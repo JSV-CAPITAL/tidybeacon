@@ -93,8 +93,8 @@ public struct CareOutcome: Sendable {
         allocation = CleanupOutcome.total(trash.map(\.bytes))
         updated = confirmed.filter { $0.kind == .upgrade }.count
         maintained = confirmed.filter { $0.kind == .startupOff || $0.kind == .definitions }.count
-        failed = results.filter(\.failed).count
-        skipped = max(0, planned - results.count) + results.filter { $0.updateSkip != nil }.count
+        failed = results.lazy.filter { $0.failed && !$0.skipped }.count
+        skipped = max(0, planned - results.count) + results.lazy.filter(\.skipped).count
         freeBefore = before?.free
         freeAfter = after?.free
         freeSpaceChange = CleanupOutcome.change(before: before, after: after)

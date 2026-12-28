@@ -194,6 +194,21 @@ public struct AIStorage: Sendable {
         return (item, AIModel(url: dir, label: label, name: family, sizes: sizes, weights: weights))
     }
 
+    func retryCandidate(_ url: URL, isRunning: (String) -> Bool) throws -> ToolItem? {
+        guard safe(url) else { return nil }
+        if let cache = assistantCache(at: url) {
+            guard !cache.running(isRunning), let item = try inspectCache(cache), !cache.running(isRunning) else { return nil }
+            return item
+        }
+        if url.deletingLastPathComponent().pathComponents == hub.pathComponents {
+            let locks = hub.appending(path: ".locks").appending(component: url.lastPathComponent)
+            if metadata(locks) != nil {
+                guard children(locks) != nil else { return nil }
+            } else if errno != ENOENT { return nil }
+        } else if Self.studioIDs.contains(where: isRunning) { return nil }
+        return try inspect(url)?.item
+    }
+
     public func scan(ignoring ignored: IgnoreList = .init(), isRunning: @Sendable (String) -> Bool) throws -> AIReport {
         try scan(under: nil, ignoring: ignored, isRunning: isRunning)
     }
@@ -239,10 +254,6 @@ public struct AIStorage: Sendable {
                         })
     }
 
-    private func idle(_ dir: URL) -> Bool {
-        safe(dir) && directoryIsIdle(dir)
-    }
-
     public func clean(_ items: [ToolItem], isRunning: @Sendable (String) -> Bool) -> [ToolReceipt] {
         clean(items, isRunning: isRunning) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -252,31 +263,40 @@ public struct AIStorage: Sendable {
     func clean(_ items: [ToolItem], isRunning: (String) -> Bool, move: (URL) throws -> Void) -> [ToolReceipt] {
         items.map { item in
             let dir = item.url
-            if let cache = assistantCache(at: dir) {
-                guard !Task.isCancelled, !cache.running(isRunning), (try? inspectCache(cache)) == item,
-                      idle(dir), !cache.running(isRunning),
-                      safe(dir), item.isCurrent() else {
-                    return ToolReceipt(item: item, failure: "Cache changed, busy or unavailable. Quit the assistant and scan again.")
-                }
-                do {
-                    try move(dir)
-                    return ToolReceipt(item: item, failure: nil)
-                } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
-            }
-            let failure = ToolReceipt(item: item, failure: "Model changed, busy or unavailable. Quit model tools and scan again.")
-            guard let result = try? inspect(dir), result.item == item else { return failure }
-            let isHub = dir.deletingLastPathComponent().pathComponents == hub.pathComponents
-            if isHub {
-                let locks = hub.appending(path: ".locks").appending(component: dir.lastPathComponent)
-                if metadata(locks) != nil || errno != ENOENT {
-                    guard let entries = children(locks), entries.isEmpty || idle(locks) else { return failure }
-                }
-            } else if Self.studioIDs.contains(where: isRunning) { return failure }
-            guard idle(dir), isHub || !Self.studioIDs.contains(where: isRunning),
-                  safe(dir), item.isCurrent() else { return failure }
             do {
+                try FileUseChecks.checkCancellation()
+                if let cache = assistantCache(at: dir) {
+                    let failure = ToolReceipt(item: item, failure: "Cache changed or unavailable. Quit the assistant and scan again.")
+                    guard !cache.running(isRunning), (try? inspectCache(cache)) == item, safe(dir) else { return failure }
+                    try FileUseChecks.requireIdle(dir)
+                    guard !cache.running(isRunning), safe(dir), item.isCurrent() else { return failure }
+                } else {
+                    let failure = ToolReceipt(item: item, failure: "Model changed or unavailable. Quit model tools and scan again.")
+                    guard let result = try? inspect(dir), result.item == item, safe(dir) else { return failure }
+                    let isHub = dir.deletingLastPathComponent().pathComponents == hub.pathComponents
+                    let locks = hub.appending(path: ".locks").appending(component: dir.lastPathComponent)
+                    var lockTree: URL?
+                    var stamp: Stamp?
+                    if isHub {
+                        if let info = metadata(locks) {
+                            guard safe(locks), let entries = children(locks) else { return failure }
+                            stamp = Stamp(info)
+                            if !entries.isEmpty { lockTree = locks }
+                        } else if errno != ENOENT { return failure }
+                    } else if Self.studioIDs.contains(where: isRunning) { return failure }
+                    try FileUseChecks.requireIdle(dir, locks: lockTree)
+                    guard isHub || !Self.studioIDs.contains(where: isRunning),
+                          safe(dir), item.isCurrent() else { return failure }
+                    if isHub {
+                        let after = metadata(locks).map(Stamp.init)
+                        guard after == stamp, after != nil || errno == ENOENT else { return failure }
+                    }
+                }
+                try FileUseChecks.checkCancellation()
                 try move(dir)
                 return ToolReceipt(item: item, failure: nil)
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
         }
     }

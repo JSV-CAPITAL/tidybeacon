@@ -34,6 +34,24 @@ final class LeftoversTests: XCTestCase {
         return [cache.deletingLastPathComponent(), prefs]
     }
 
+    func testRetryCannotReuseTwoLocationEvidenceFromACompletedMove() throws {
+        let (home, scan) = try setupScan()
+        let paths = try leftovers(home, id)
+        let items = try scan.scan { _ in false }.items
+        let prefs = try XCTUnwrap(items.first { $0.url == paths[1] })
+        let group = try XCTUnwrap(CleanupRetry.files(.leftovers, items, results: [.tool(.held(prefs, .inUse))]).first)
+        let apps = Applications(home: home, applications: home.appending(path: "Apps", directoryHint: .isDirectory))
+        func review(known: Bool) throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: nil, applications: apps,
+                             isRunning: { _ in false }, isKnown: { _ in known })
+        }
+        XCTAssertEqual(try review(known: false)?.count, 1)
+        XCTAssertNil(try review(known: true))
+        try fm.moveItem(at: paths[0], to: home.appending(path: "moved"))
+        XCTAssertNil(try review(known: false))
+        XCTAssertTrue(fm.fileExists(atPath: prefs.url.path))
+    }
+
     func testSingleLocationIsReadOnlyAndGeneratedWebCacheCanCorroboratePreferences() throws {
         let (home, scan) = try setupScan()
         let prefs = try write(home, "Library/Preferences/\(id).plist", plist: ["keep": "yes"])

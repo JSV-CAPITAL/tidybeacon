@@ -438,8 +438,10 @@ public struct Applications: Sendable {
     }
 
     func validExtra(_ item: ToolItem, app: InstalledApp, isRunning: (String) -> Bool) throws -> Bool {
-        guard !isRunning(app.bundleID), directoryIsIdle(item.url, regularFile: !item.url.hasDirectoryPath),
-              try !sharesData(app), try captureExtra(item.url, id: app.bundleID, label: item.label) == item else { return false }
+        guard !isRunning(app.bundleID) else { return false }
+        try FileUseChecks.requireIdle(item.url, regularFile: !item.url.hasDirectoryPath)
+        guard try !sharesData(app), try captureExtra(item.url, id: app.bundleID, label: item.label) == item else { return false }
+        try FileUseChecks.checkCancellation()
         return !isRunning(app.bundleID)
     }
 
@@ -459,6 +461,7 @@ public struct Applications: Sendable {
         for item in [bundle] + selected {
             if batch.shouldStop() { break }
             let failure: String?
+            var useFailure: FileUseFailure?
             var recovery: TrashRecovery?
             do {
                 if item.url == app.url {
@@ -485,8 +488,9 @@ public struct Applications: Sendable {
                 }
             } catch {
                 failure = error.localizedDescription
+                useFailure = error as? FileUseFailure
             }
-            let receipt = ToolReceipt(item: item, failure: failure, recovery: recovery)
+            let receipt = ToolReceipt(item: item, failure: failure, recovery: recovery, fileUseFailure: useFailure)
             receipts.append(receipt)
             batch.record(receipt)
         }

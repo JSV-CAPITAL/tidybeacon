@@ -81,7 +81,7 @@ final class HealthMonitor {
         else if pressure.contains(.normal) { level = .normal }
         else { level = .unknown }
         let recent = latest.flatMap { (0...ProcessReport.maximumGap).contains(Date.now.timeIntervalSince($0.date)) ? $0 : nil }
-        return .init(report: processes, pressure: level, systemCPU: recent?.cpu)
+        return .init(report: processes, pressure: level, systemCPU: recent?.cpu, swapUsed: recent?.swapUsed)
     }
 
     var pressureText: String {

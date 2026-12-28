@@ -88,6 +88,37 @@ final class AppRecoveryTests: XCTestCase {
         return Sample(home: home, apps: apps, review: review, prefs: prefs, cache: cache)
     }
 
+    func testRetryRelatedItemsRequiresOriginalBundleAndNeverRepeatsUninstall() throws {
+        let s = try sample(signed: false)
+        let item = try XCTUnwrap(s.review.extras.first { $0.url == s.prefs })
+        let results = [ActivityRecord.tool(.held(item, .timedOut))]
+        func retry(reset: Bool) throws -> CleanupRetry {
+            let plan = try XCTUnwrap(AppPlan([s.review], extras: [s.prefs, s.cache], reset: reset))
+            return try XCTUnwrap(CleanupRetry.apps(plan, results: results).first)
+        }
+        func review(_ group: CleanupRetry) throws -> AppPlan? {
+            let result = try group.review(ignoring: .init(), history: nil, applications: s.apps,
+                                          isRunning: { _ in false }, isKnown: { _ in false })
+            guard case .app(let plan) = result else { return nil }
+            return plan
+        }
+        let reset = try retry(reset: true)
+        let related = try retry(reset: false)
+        let data = try XCTUnwrap(review(reset))
+        XCTAssertTrue(data.isReset)
+        XCTAssertEqual(data.items, [item])
+        XCTAssertNil(try review(related))
+        let trash = try XCTUnwrap(s.move(s.review.url))
+        XCTAssertNil(try review(reset))
+        let leftovers = try XCTUnwrap(review(related))
+        XCTAssertTrue(leftovers.isLeftovers)
+        XCTAssertEqual(leftovers.items, [item])
+        try fm.copyItem(at: trash, to: s.review.url)
+        XCTAssertNil(try review(related))
+        XCTAssertNil(try review(reset))
+        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
+    }
+
     func testRecoverAppBeforeItsDataAcrossRelaunch() async throws {
         let s = try sample()
         XCTAssertEqual(s.review.recoveryPaths, [s.review.url, s.prefs, s.cache])

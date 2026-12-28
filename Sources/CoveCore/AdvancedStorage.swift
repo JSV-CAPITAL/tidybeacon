@@ -185,6 +185,15 @@ public struct AdvancedStorage: Sendable {
         return item
     }
 
+    func retryCandidate(_ url: URL, isRunning: (String) -> Bool) throws -> ToolItem? {
+        guard safe(url.deletingLastPathComponent()), let info = metadata(url) else { return nil }
+        if let kind = classify(url) {
+            return try candidate(url, kind: kind, info: info, cutoff: now().addingTimeInterval(-30 * 86_400))
+        }
+        guard let cache = desktopCache(at: url) else { return nil }
+        return try desktopCache(cache, isRunning: isRunning)
+    }
+
     public func scan(ignoring ignored: IgnoreList = .init(), includeManaged: Bool = true, includeDownloads: Bool = true,
                      isRunning: @Sendable (String) -> Bool = { _ in true }) throws -> Report {
         var report = Report()
@@ -325,16 +334,17 @@ public struct AdvancedStorage: Sendable {
                   let info = metadata(url) else { return failure }
             let file = info.st_mode & S_IFMT == S_IFREG
             let kind = classify(url)
-            if let kind {
-                guard directoryIsIdle(url, regularFile: file), safe(parent),
-                      (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
-            } else {
-                guard !file, let cache = desktopCache(at: url),
-                      (try? desktopCache(cache, isRunning: isRunning)) == item,
-                      directoryIsIdle(url), (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
-            }
-            guard !Task.isCancelled else { return failure }
             do {
+                if let kind {
+                    try FileUseChecks.requireIdle(url, regularFile: file)
+                    guard safe(parent), (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
+                } else {
+                    guard !file, let cache = desktopCache(at: url),
+                          (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
+                    try FileUseChecks.requireIdle(url)
+                    guard (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
+                }
+                try FileUseChecks.checkCancellation()
                 let recovery: TrashRecovery?
                 if file {
                     // Hidden global caches such as ~/.yarn do not qualify for persistent Put Back.
@@ -346,6 +356,8 @@ public struct AdvancedStorage: Sendable {
                     recovery = nil
                 }
                 return ToolReceipt(item: item, failure: nil, recovery: recovery)
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch { return ToolReceipt(item: item, failure: error.localizedDescription) }
         }
     }

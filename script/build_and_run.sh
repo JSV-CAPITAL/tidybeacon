@@ -13,8 +13,8 @@ args=(--package-path "$root" --scratch-path "$build" -c release)
 if [[ "$mode" == --universal ]]; then
     args+=(--arch arm64 --arch x86_64)
 fi
-swift build "${args[@]}" --product TidyBeacon -Xswiftc -warnings-as-errors
-bin="$(swift build "${args[@]}" --show-bin-path)/TidyBeacon"
+swift build "${args[@]}" -Xswiftc -warnings-as-errors
+bin="$(swift build "${args[@]}" --show-bin-path)"
 mkdir -p "$dist"
 app="$(cd "$dist" && pwd -P)/TidyBeacon.app"
 running_build() {
@@ -29,7 +29,14 @@ stage="$(mktemp -d "$dist/.staging.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 contents="$stage/TidyBeacon.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-install -m 755 "$bin" "$contents/MacOS/TidyBeacon"
+install -m 755 "$bin/TidyBeacon" "$contents/MacOS/TidyBeacon"
+mkdir -p "$contents/Helpers" "$contents/Library/LaunchAgents"
+install -m 755 "$bin/TidyBeaconHelper" "$contents/Helpers/TidyBeaconHelper"
+agent=org.diskcove.app.protection.plist
+cp "$root/Resources/$agent" "$contents/Library/LaunchAgents/"
+plutil -lint "$contents/Library/LaunchAgents/$agent"
+codesign --force --sign - --options runtime --timestamp=none "$contents/Helpers/TidyBeaconHelper"
+codesign --verify --strict --all-architectures "$contents/Helpers/TidyBeaconHelper"
 cp "$root/Resources/TidyBeacon.icns" "$contents/Resources/"
 cp "$root/Resources/Info.plist" "$contents/"
 cp "$root/LICENSE" "$contents/Resources/"
@@ -44,7 +51,9 @@ if [[ "$mode" == --universal ]]; then
     /usr/bin/ditto -c -k --keepParent --norsrc "$stage/TidyBeacon.app" "$stage/TidyBeacon.zip"
     /usr/bin/ditto -x -k "$stage/TidyBeacon.zip" "$stage/check"
     codesign --verify --strict --all-architectures "$stage/check/TidyBeacon.app"
+    codesign --verify --strict --all-architectures "$stage/check/TidyBeacon.app/Contents/Helpers/TidyBeaconHelper"
     for arch in arm64 x86_64; do
+        /usr/bin/lipo "$stage/check/TidyBeacon.app/Contents/Helpers/TidyBeaconHelper" -verify_arch "$arch"
         /usr/bin/lipo "$stage/check/TidyBeacon.app/Contents/MacOS/TidyBeacon" -verify_arch "$arch"
     done
     /usr/bin/diff -qr "$stage/TidyBeacon.app" "$stage/check/TidyBeacon.app"

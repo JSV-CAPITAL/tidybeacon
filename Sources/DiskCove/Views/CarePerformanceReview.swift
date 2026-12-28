@@ -22,13 +22,17 @@ struct CarePerformanceReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Running apps").font(.title2.bold())
+                Text("Running apps and background groups").font(.title2.bold())
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             let cpu = result.systemCPU?.formatted(.percent.precision(.fractionLength(0))) ?? "unavailable"
             Text("Sampled \(result.date.formatted()) · Mac CPU \(cpu) · Memory pressure \(result.pressure.rawValue.lowercased())")
                 .font(.headline)
+            if let swap = result.swapUsed {
+                Text("Mac swap \(swap.formatted(.byteCount(style: .memory))) · Swap can remain high after pressure subsides.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Text("Includes matched helpers. CPU at or above 80% of one core and resident memory of at least 1 GiB need 60 seconds to count. A large footprint alone may be normal.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if result.interrupted {
@@ -36,9 +40,14 @@ struct CarePerformanceReview: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    if !result.workers.isEmpty || result.workersIncomplete {
+                        WorkerGroupGuide(incomplete: result.workersIncomplete)
+                        ForEach(result.workers.filter(\.needsReview)) { group in WorkerGroupCard(group: group) }
+                    }
                     ForEach(result.observations) { app in
                         card(app)
                     }
+                    ForEach(result.workers.filter { !$0.needsReview }) { group in WorkerGroupCard(group: group) }
                 }.padding(1)
             }
             Text("Repeated writes require at least 3 intervals at 10 MiB/s or higher spanning 10 seconds in the last minute. Counters can be incomplete and include overwrites across all disks. They don’t measure space lost.")
