@@ -4,16 +4,19 @@ import Foundation
 public struct CleanupRetry: Identifiable, Sendable, Codable {
     public enum Tool: String, Sendable, Codable {
         case advanced = "Advanced Cleanup", ai = "AI Storage", mail = "Mail downloads", leftovers = "Leftovers"
+        case browser = "Browser caches", xcode = "Xcode build data"
     }
 
     public enum Review: Sendable {
         case files(Tool, [ToolItem])
+        case trash(TrashPlan, smart: Bool)
         case app(AppPlan)
         case restore([TrashRecovery])
 
         public var count: Int {
             switch self {
             case .files(_, let items): items.count
+            case .trash(let plan, _): plan.files.count
             case .app(let plan): plan.items.count
             case .restore(let files): files.count
             }
@@ -32,6 +35,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
 
     private enum Source: Sendable, Codable {
         case files(Tool)
+        case trash(TrashRetry.Category, smart: Bool)
         case app(Installation)
         case restore
     }
@@ -43,6 +47,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         fileprivate let identity: Data?
         fileprivate let support: Stamp?
         fileprivate let receiptID: UUID?
+        fileprivate var regular: TrashRetry? = nil
 
         func matches(_ candidate: ToolItem) -> Bool {
             identity != nil && url == candidate.url && identity == candidate.retryIdentity
@@ -59,9 +64,27 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
     public var title: String {
         switch source {
         case .files(let tool): tool.rawValue
+        case .trash(let category, _): category.rawValue
         case .app(let app): app.url.deletingPathExtension().lastPathComponent
         case .restore: "Put Back"
         }
+    }
+
+    public var tool: Tool? {
+        if case .files(let tool) = source { return tool }
+        return nil
+    }
+
+    public var fileScope: Scope? {
+        guard case .trash(let category, _) = source, let root = items.first?.regular?.file.root else { return nil }
+        return category.scope(root: root)
+    }
+
+    public var canRescanPaths: Bool {
+        guard case .trash(let category, _) = source else { return false }
+        // The ordinary duplicate picker can change the keeper. Always require a full new
+        // comparison before enabling that picker, or keep the exact pair in retry review.
+        return category != .copies
     }
 
     func dismissing(_ ids: Set<UUID>) -> Self? {
@@ -86,19 +109,20 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
     }
 
     private init?(source: Source, failures: [String: ActivityRecord], selection: [ToolItem] = [],
-                  app: InstalledApp? = nil, receipts: [TrashRecovery] = []) {
+                  app: InstalledApp? = nil, receipts: [TrashRecovery] = [], regular: [TrashRetry] = []) {
         var items = [Item]()
         var first = Date.distantFuture
-        func append(_ url: URL, identity: Data? = nil, receiptID: UUID? = nil) {
+        func append(_ url: URL, identity: Data? = nil, receiptID: UUID? = nil, hint: TrashRetry? = nil) {
             guard let failure = failures[url.path], let reason = failure.fileUseFailure else { return }
             first = min(first, failure.date)
             items.append(Item(id: failure.id, url: url, reason: reason, identity: identity,
-                              support: app?.cacheParents[url]?.support, receiptID: receiptID))
+                              support: app?.cacheParents[url]?.support, receiptID: receiptID, regular: hint))
         }
         for item in selection {
             if let digest = item.retryIdentity { append(item.url, identity: digest) }
         }
         for file in receipts { append(file.original, receiptID: file.id) }
+        for hint in regular { append(hint.file.url, hint: hint) }
         guard !items.isEmpty, Set(items.map(\.id)).count == items.count else { return nil }
         id = UUID()
         self.source = source
@@ -110,14 +134,31 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         [Self(source: .files(tool), failures: skipped(results, kind: .trash), selection: selection)].compactMap { $0 }
     }
 
+    public static func trash(_ plan: TrashPlan, smart: Bool = false, results: [ActivityRecord]) -> [Self] {
+        let failures = skipped(results, kind: .trash)
+        guard !failures.isEmpty else { return [] }
+        var groups = [TrashRetry.Category: [TrashRetry]]()
+        for file in plan.files where failures[file.url.path] != nil {
+            guard let category = plan.retryCategory(for: file),
+                  let hint = TrashRetry(file, category: category, plan: plan) else { continue }
+            groups[category, default: []].append(hint)
+        }
+        return groups.compactMap { category, files in
+            Self(source: .trash(category, smart: smart), failures: failures, regular: files)
+        }.sorted { $0.title < $1.title }
+    }
+
     public static func smart(_ plan: SmartCleanup.Plan, results: [ActivityRecord]) -> [Self] {
-        plan.sections.flatMap { section -> [Self] in
+        let tools = plan.sections.flatMap { section -> [Self] in
             switch section.id {
             case .advanced: files(.advanced, section.items.compactMap(\.tool), results: results)
             case .mail: files(.mail, section.items.compactMap(\.tool), results: results)
+            case .browser: files(.browser, section.items.compactMap(\.tool), results: results)
+            case .xcode: files(.xcode, section.items.compactMap(\.tool), results: results)
             default: []
             }
         }
+        return tools + plan.filePlans.flatMap { trash($0, smart: true, results: results) }
     }
 
     public static func apps(_ plan: AppPlan, results: [ActivityRecord]) -> [Self] {
@@ -161,6 +202,9 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                       record.date <= now, group.expires <= record.date.addingTimeInterval(lifetime) else { return false }
                 if case .restore = group.source {
                     guard record.kind == .restore, let id = item.receiptID, receipts[id] == item.url else { return false }
+                } else if case .trash(let category, _) = group.source {
+                    guard record.kind == .trash, let hint = item.regular, hint.file.url == item.url,
+                          (hint.keeper != nil) == (category == .copies) else { return false }
                 } else if record.kind != .trash || item.identity?.count != 32 { return false }
                 return seen.insert(item.id).inserted
             }
@@ -168,14 +212,35 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         }
     }
 
-    /// Only refresh metadata for the skipped subset. File use is checked again at move time.
+    /// Inspect just the skipped paths. This result has no selection and never authorizes a move.
+    public func rescan(home: URL, ignoring ignored: IgnoreList, smartFolders: [URL]) throws -> Report? {
+        guard canRescanPaths, expires > .now, case .trash(let category, let smart) = source else { return nil }
+        return try TrashRetry.inventory(items.compactMap(\.regular), category: category, home: home, ignored: ignored,
+                                        smart: smart, folders: smartFolders, requireSameFile: false, now: .now)
+    }
+
+    /// Rebuild a review for the skipped subset. All move-time checks still apply.
     public func review(ignoring ignored: IgnoreList, history: ActivityHistory?, applications: Applications,
                        isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
+                       xcodeIsBusy: @Sendable () -> Bool = XcodeStorage.isBusy, smartFolders: [URL] = [],
                        now: @escaping @Sendable () -> Date = { .now }) throws -> Review? {
         try Task.checkCancellation()
         guard expires > .now else { return nil }
         switch source {
+        case .trash(let category, let smart):
+            let hints = items.compactMap(\.regular)
+            guard let report = try TrashRetry.inventory(hints, category: category, home: applications.home,
+                                                       ignored: ignored, smart: smart, folders: smartFolders,
+                                                       requireSameFile: true, now: now()) else { return nil }
+            let files = report.files + report.groups.flatMap { category == .copies ? Array($0.files.dropFirst()) : $0.files }
+            guard var plan = TrashPlan(report: report, selection: Set(files.map(\.url))) else { return nil }
+            for hint in hints {
+                plan.retryChecks[hint.file.url] = hint.file
+                if let kept = hint.keeper { plan.retryChecks[kept.url] = kept }
+            }
+            return .trash(plan, smart: smart)
         case .files(let tool):
+            if tool == .xcode && xcodeIsBusy() { return nil }
             let home = applications.home
             let advanced = AdvancedStorage(home: home, now: now)
             let models = AIStorage(home: home, now: now)
@@ -194,6 +259,8 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                 case .ai: candidate = try models.retryCandidate(item.url, isRunning: isRunning)
                 case .mail: candidate = try mail.retryCandidate(item.url, ignoring: ignored, isRunning: isRunning)
                 case .leftovers: candidate = leftovers.first(where: item.matches)
+                case .browser: candidate = try BrowserStorage(home: home).retryCandidate(item.url, isRunning: isRunning)
+                case .xcode: candidate = try XcodeStorage(home: home).retryCandidate(item.url, now: now())
                 }
                 if let candidate, item.matches(candidate) { fresh.append(candidate) }
             }

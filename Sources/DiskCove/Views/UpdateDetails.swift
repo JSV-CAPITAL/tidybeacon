@@ -123,8 +123,15 @@ struct UpdateDetails: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text(shortPath(row.id)).foregroundStyle(.secondary).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
+                        field("Result", row.coverage.rawValue)
                         field("Installed", row.app.version.isEmpty ? "Unknown" : row.app.version)
-                        if let upgrade = row.upgrade { field("Homebrew", upgrade.latest) }
+                        if let upgrade = row.upgrade {
+                            field("Homebrew", upgrade.latest)
+                            field("Compatibility", upgrade.requirements)
+                        } else if let update = row.publisherUpgrade {
+                            field("Download", "\(bytes(update.bytes)) · \(update.downloadHost)")
+                            field("Processor", PublisherUpdate.requiredArchitecture)
+                        }
                         if let release = row.release {
                             field(release.source, release.version)
                         } else if row.upgrade == nil, let latest = row.catalog?.latest {
@@ -139,6 +146,12 @@ struct UpdateDetails: View {
                     if !row.incompatible, let reason = row.manualUpdateReason {
                         Label(reason, systemImage: "info.circle")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let update = row.publisherUpgrade {
+                        Label(update.isDiskImage
+                              ? "Only the expected app is copied from a verified, read-only disk image. The volume must detach before replacement."
+                              : "The signed ZIP and app identity are verified before replacement.", systemImage: "checkmark.shield")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if row.incompatible {
                         Label("This release requires a newer macOS version.", systemImage: "exclamationmark.triangle")

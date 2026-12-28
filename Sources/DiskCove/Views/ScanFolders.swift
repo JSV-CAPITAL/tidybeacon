@@ -54,6 +54,9 @@ struct ScanFolders: View {
             }
             if let issue { Text(issue).foregroundStyle(.orange) }
             Divider()
+            CopyPreference(workspace: workspace).disabled(settings.folders.isEmpty)
+            Text("This choice also applies in Duplicates. Preferred folders stay outside the scan unless included above. Dates use modification time, with ties broken by path.")
+                .font(.callout).foregroundStyle(.secondary)
             Toggle("Also compare similar images", isOn: $settings.compareImages)
                 .disabled(settings.folders.isEmpty)
             Text("Image comparison takes longer. Photos libraries are excluded. Scheduled Smart Scans check only Downloads for personal files, and only when selected here.")
@@ -63,6 +66,54 @@ struct ScanFolders: View {
 
     private func remove(_ url: URL) {
         settings.folders.removeAll { $0.path == url.path }
+    }
+}
+
+struct CopyPreference: View {
+    let workspace: Workspace
+    private var settings: Maintenance { workspace.maintenance }
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Keep").foregroundStyle(.secondary)
+                Menu {
+                    Button("Oldest copy") { choose(.oldest) }
+                    Button("Newest copy") { choose(.newest) }
+                    Button("Prefer folder…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.resolvesAliases = false
+                        panel.prompt = "Prefer Folder"
+                        panel.message = "Keep the oldest copy in this folder or its subfolders when available. This does not add folders to a scan."
+                        guard panel.runModal() == .OK, let folder = panel.url else { return }
+                        guard workspace.scanner.allowed(folder), !workspace.ignored.contains(folder) else {
+                            issue = "Choose a readable local folder in your home folder outside protected or ignored locations."
+                            return
+                        }
+                        choose(.preferred(folder))
+                    }
+                } label: {
+                    switch settings.copySelection {
+                    case .oldest: Text("Oldest copy")
+                    case .newest: Text("Newest copy")
+                    case .preferred: Text("Preferred folder")
+                    }
+                }.fixedSize().accessibilityLabel("Which duplicate to keep")
+            }
+            if case .preferred(let folder) = settings.copySelection {
+                Text("\(shortPath(folder)) · Oldest inside, otherwise oldest overall")
+                    .font(.callout).lineLimit(1).truncationMode(.middle).help(folder.path)
+            }
+            if let issue { Text(issue).foregroundStyle(.orange).font(.callout) }
+        }
+    }
+
+    private func choose(_ selection: CopySelection) {
+        issue = nil
+        settings.copySelection = selection
     }
 }
 

@@ -3,6 +3,122 @@ import XCTest
 @testable import CoveCore
 
 final class CleanupRetryTests: XCTestCase {
+    func testWrappedTransientTrashErrors() {
+        func reason(_ code: Int32) -> FileUseFailure? {
+            let underlying = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            return FileUseFailure.moving(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                                                userInfo: [NSUnderlyingErrorKey: underlying]))
+        }
+        XCTAssertEqual(reason(EBUSY), .moveBusy)
+        XCTAssertEqual(reason(ENOSPC), .trashFull)
+        XCTAssertNil(reason(ENOENT))
+    }
+
+    private func fileReview(_ group: CleanupRetry, home: URL, ignored: IgnoreList = .init(),
+                            folders: [URL] = []) throws -> TrashPlan? {
+        let review = try group.review(ignoring: ignored, history: nil,
+                                      applications: Applications(home: home, applications: home.appending(path: "Apps")),
+                                      isRunning: { _ in false }, isKnown: { _ in false }, smartFolders: folders)
+        guard case .trash(let plan, _) = review else { return nil }
+        return plan
+    }
+
+    func testChangedTransferRequiresFreshUnselectedInventoryAfterRelaunch() async throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        let folder = scanner.downloadsRoot
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let one = folder.appending(path: "one.pdf")
+        let two = folder.appending(path: "two.pdf")
+        for url in [one, two] { try Data(url.path.utf8).write(to: url) }
+        let plan = try XCTUnwrap(TrashPlan(report: scanner.scan(.downloads), selection: [one, two]))
+        let marker = one.appendingPathExtension("aria2")
+        try Data().write(to: marker)
+        let results = plan.execute { XCTAssertEqual($0, two) }.map(ActivityRecord.file)
+        let groups = CleanupRetry.trash(plan, results: results)
+        var history = await ActivityHistory.load(home: home)
+        history = await history.adding(results, retries: groups)
+        history = await ActivityHistory.load(home: home)
+        let group = try XCTUnwrap(history.cleanupRetries.first)
+        XCTAssertEqual(group.items.map(\.url), [one])
+        XCTAssertEqual(group.items.first?.reason, .transferring)
+        XCTAssertNil(try fileReview(group, home: home))
+        XCTAssertNil(try group.rescan(home: home, ignoring: .init(), smartFolders: []))
+        try fm.removeItem(at: marker)
+        XCTAssertEqual(try fileReview(group, home: home)?.files.map(\.url), [one])
+        try Data("completed".utf8).write(to: one, options: .atomic)
+        XCTAssertNil(try fileReview(group, home: home))
+        let report = try XCTUnwrap(group.rescan(home: home, ignoring: .init(), smartFolders: []))
+        XCTAssertEqual(report.scope, .downloads)
+        XCTAssertTrue(report.targetedRescan)
+        XCTAssertEqual(report.examined, 1)
+        XCTAssertEqual(report.files.map(\.url), [one])
+        XCTAssertNil(TrashPlan(report: report, selection: []))
+        XCTAssertNil(try group.rescan(home: home, ignoring: IgnoreList(paths: [one.path]), smartFolders: []))
+        let old = home.appending(path: "previous", directoryHint: .isDirectory)
+        try fm.moveItem(at: folder, to: old)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: one)
+        XCTAssertNil(try group.rescan(home: home, ignoring: .init(), smartFolders: []))
+    }
+
+    func testRetryLocksOriginalKeeperAndRechecksItAtMove() throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        let folder = scanner.downloadsRoot
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let remove = folder.appending(path: "remove.txt")
+        let keep = folder.appending(path: "keep.txt")
+        for file in [remove, keep] { try Data("same".utf8).write(to: file) }
+        let plan = try XCTUnwrap(TrashPlan(report: scanner.scan(.duplicates(folder)), selection: [remove]))
+        let ref = try XCTUnwrap(TrashRetry(XCTUnwrap(plan.files.first), category: .copies, plan: plan))
+        XCTAssertNil(try TrashRetry.inventory([ref], category: .files, home: home, ignored: .init(),
+                                              smart: false, folders: [], requireSameFile: false, now: .now))
+        let marker = keep.appendingPathExtension("aria2")
+        try Data().write(to: marker)
+        let results = plan.execute { _ in XCTFail("Incomplete keeper") }.map(ActivityRecord.file)
+        let group = try XCTUnwrap(CleanupRetry.trash(plan, results: results).first)
+        XCTAssertEqual(group.items.first?.reason, .keeperTransferring)
+        XCTAssertNil(try fileReview(group, home: home))
+        try FileManager.default.removeItem(at: marker)
+        XCTAssertNil(try fileReview(group, home: home, ignored: IgnoreList(paths: [keep.path])))
+        let ready = try XCTUnwrap(fileReview(group, home: home))
+        XCTAssertEqual(ready.keepers[remove]?.url, keep)
+        XCTAssertFalse(group.canRescanPaths)
+        try Data("same".utf8).write(to: keep, options: .atomic)
+        XCTAssertNotNil(ready.execute { _ in XCTFail("Keeper replaced") }.first?.failure)
+        XCTAssertNil(try fileReview(group, home: home))
+    }
+
+    func testSmartPersonalFilesRespectCurrentScopeProtectionAndTransferStatus() throws {
+        let home = try fixture()
+        let folder = home.appending(path: "Documents", directoryHint: .isDirectory)
+        let file = folder.appending(path: "archive.txt")
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("personal".utf8).write(to: file)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: file.path)
+        let smart = try CoveCore.Scanner(home: home).smartScan(fileFolders: [folder])
+        let cleanup = try SmartCleanup(smart: smart, browsers: [], mail: [])
+        let plan = try XCTUnwrap(cleanup.plan(selecting: [file]))
+        let original = try XCTUnwrap(plan.filePlans.first)
+        let results = original.execute { _ in throw CocoaError(.fileWriteNoPermission) }.map(ActivityRecord.file)
+        let group = try XCTUnwrap(CleanupRetry.smart(plan, results: results).first)
+        XCTAssertEqual(group.items.first?.reason, .movePermission)
+        XCTAssertNil(try fileReview(group, home: home))
+        let ready = try XCTUnwrap(fileReview(group, home: home, folders: [folder]))
+        XCTAssertEqual(ready.files.map(\.url), [file])
+        try Data().write(to: file.appendingPathExtension("aria2"))
+        XCTAssertEqual(ready.execute { _ in XCTFail("Transfer resumed") }.first?.fileUseFailure, .transferring)
+        try fm.removeItem(at: file.appendingPathExtension("aria2"))
+        try Data().write(to: folder.appending(path: ".git"))
+        XCTAssertNil(try fileReview(group, home: home, folders: [folder]))
+        XCTAssertNil(try group.rescan(home: home, ignoring: .init(), smartFolders: [folder]))
+        XCTAssertNotNil(ready.execute { _ in XCTFail("Repository marker") }.first?.failure)
+    }
+
     private func sample() throws -> (URL, [ToolItem], [ActivityRecord]) {
         let home = try fixture()
         let fm = FileManager.default

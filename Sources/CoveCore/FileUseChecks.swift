@@ -5,6 +5,7 @@ import os
 
 public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
     case inUse, timedOut, deferred, permission, unverified, cancelled
+    case browserRunning, buildBusy, transferring, keeperTransferring, moveBusy, movePermission, trashFull
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +15,36 @@ public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
         case .permission: "Access was denied while checking for open files. Check folder permissions."
         case .unverified: "Couldn’t verify file use. Check the location and try again."
         case .cancelled: "File-use check cancelled. No change made to this item."
+        case .browserRunning: "Quit the browser using this cache and review again."
+        case .buildBusy: "Quit Xcode and finish active builds before cleanup."
+        case .transferring: "This download may be incomplete. Wait for it to finish, then rescan if it changed."
+        case .keeperTransferring: "The copy you’re keeping may still be downloading. Wait for completion and compare again."
+        case .moveBusy: "The item was busy. Close apps using it and eject any mounted installer before retrying."
+        case .movePermission: "macOS denied access. Check permissions for this location and Trash before retrying."
+        case .trashFull: "macOS reported insufficient space for the move. Check free space before retrying."
+        }
+    }
+
+    static func moving(_ error: Error) -> Self? {
+        let failure = error as NSError
+        if failure.domain == NSPOSIXErrorDomain {
+            switch Int32(exactly: failure.code) {
+            case EBUSY, ETXTBSY, EAGAIN: return .moveBusy
+            case EPERM, EACCES: return .movePermission
+            case ENOSPC: return .trashFull
+            default: return nil
+            }
+        }
+        guard failure.domain == NSCocoaErrorDomain else { return nil }
+        switch CocoaError.Code(rawValue: failure.code) {
+        case .fileReadNoPermission, .fileWriteNoPermission: return .movePermission
+        case .fileWriteOutOfSpace: return .trashFull
+        case .fileLocking: return .moveBusy
+        case .fileWriteUnknown, .fileReadUnknown:
+            guard let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError,
+                  cause.domain == NSPOSIXErrorDomain else { return nil }
+            return moving(cause)
+        default: return nil
         }
     }
 }

@@ -26,6 +26,7 @@ struct AppUpdates: View {
     @State private var query = ""
     @State private var filter = UpdateFilter.all
     @State private var showSources = false
+    @State private var showCoverage = false
     @State private var showPending = false
     @State private var guided = false
     @State private var details: UpdateRow?
@@ -180,6 +181,7 @@ struct AppUpdates: View {
         let matches = report.rows.filter {
             (query.isEmpty || $0.app.name.localizedCaseInsensitiveContains(query)) && filter.includes($0)
         }
+        let coverage = report.coverage
         let eligible = matches.compactMap(\.installable)
         let selected = eligible.filter { selection.contains($0.appURL) }
         return VStack(alignment: .leading, spacing: 10) {
@@ -188,7 +190,23 @@ struct AppUpdates: View {
                 Picker("Show", selection: $filter) {
                     ForEach(UpdateFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.fixedSize()
-                let manual = report.rows.filter { $0.manualChannel != nil }.count
+                Button("Coverage") { showCoverage = true }
+                    .popover(isPresented: $showCoverage) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Update coverage").font(.headline)
+                            Text("All visible installations before search and filters. Hidden apps and skipped entries are excluded.")
+                                .foregroundStyle(.secondary)
+                            ForEach(UpdateRow.Coverage.allCases, id: \.self) { category in
+                                LabeledContent(category.rawValue) {
+                                    Text(coverage[category, default: 0].formatted()).monospacedDigit()
+                                }
+                            }
+                            Divider()
+                            Text("Open an app’s details for requirements and reasons. Check Sources to compare more versions.")
+                                .foregroundStyle(.secondary)
+                        }.fixedSize(horizontal: false, vertical: true).frame(width: 320).padding(18)
+                    }
+                let manual = coverage[.manual, default: 0]
                 if manual > 0 {
                     Button("Guided (\(manual))…") { guided = true }
                         .help("Review all manual updates by source and track their installed versions.")

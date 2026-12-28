@@ -108,7 +108,12 @@ public struct CleanupSnapshot: Codable, Identifiable, Sendable {
         let scopeChecks = checks.filter { $0.id != .trash && ($0.category == .cleanup || $0.category == .storage) }
         incomplete = Set(scopeChecks.filter { $0.status == .partial || $0.status == .unavailable }.map(\.id.rawValue))
         let settings = [background, options.includeMail, options.includeSimilar, options.includeAdvanced]
-        let components = settings.map { $0 ? "1" : "0" } + folders.map(\.path).sorted() + ["ignore"] + rules.paths
+        var components = settings.map { $0 ? "1" : "0" } + folders.map(\.path).sorted() + ["ignore"] + rules.paths
+        switch options.copySelection {
+        case .oldest: break
+        case .newest: components.append("keepNewest")
+        case .preferred(let folder): components += ["keepInFolder", folder.path]
+        }
         scope = Data(SHA256.hash(data: Data(components.joined(separator: "\0").utf8)))
     }
 

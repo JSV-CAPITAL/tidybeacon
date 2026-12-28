@@ -271,6 +271,9 @@ final class Maintenance {
         didSet { defaults.set(folders.map(\.path), forKey: "smartFolders") }
     }
     var compareImages: Bool { didSet { defaults.set(compareImages, forKey: "smartImages") } }
+    var copySelection: CopySelection {
+        didSet { defaults.set(try? JSONEncoder().encode(copySelection), forKey: "smartCopySelection") }
+    }
     let home: URL
     var mail: Bool { didSet { defaults.set(mail, forKey: "careMail") } }
     var deep: Bool { didSet { defaults.set(deep, forKey: "careDeep") } }
@@ -304,6 +307,9 @@ final class Maintenance {
             .filter { $0.hasPrefix("/") && !$0.contains("\0") }
             .map { URL(filePath: $0, directoryHint: .isDirectory) }
         compareImages = defaults.bool(forKey: "smartImages")
+        copySelection = defaults.data(forKey: "smartCopySelection").flatMap {
+            try? JSONDecoder().decode(CopySelection.self, from: $0)
+        } ?? .oldest
         malware = defaults.bool(forKey: "careMalware")
         malwareAnchor = defaults.object(forKey: "malwareAnchor") as? Date ?? .now
         downloadsAnchor = defaults.object(forKey: "downloadsAnchor") as? Date ?? .now
@@ -340,7 +346,7 @@ final class Maintenance {
         CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures,
                     includeMalware: !background && malware,
                     fileFolders: background ? folders.filter { $0.path == home.appending(path: "Downloads").path } : folders,
-                    includeSimilar: !background && compareImages)
+                    includeSimilar: !background && compareImages, copySelection: copySelection)
     }
 
     func start(workspace: Workspace, metrics: Metrics) {

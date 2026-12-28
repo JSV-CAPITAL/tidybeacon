@@ -12,6 +12,7 @@ struct Review: View {
     @State private var expanded = Set<URL>()
     private var copies: Bool { report.scope.page == .duplicates }
     private var picked: [URL: Int64] { workspace.picks[report.scope.page] ?? [:] }
+    private var preference: CopySelection { workspace.maintenance.copySelection }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -30,6 +31,7 @@ struct Review: View {
                         Text(filtering ? "Filtering…" : visible.count == 1 ? "1 matching group" : "\(visible.count.formatted()) matching groups")
                             .font(.title3.bold())
                         Spacer()
+                        CopyPreference(workspace: workspace).disabled(workspace.locked)
                         smartSelection(visible).disabled(filtering || workspace.locked)
                     } else {
                         Picker("Category", selection: $category) {
@@ -43,7 +45,7 @@ struct Review: View {
                     TextField("Filter groups", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
                 }
                 Text(copies
-                    ? "Smart Selection uses modification dates and skips groups with selections. Tags, resource forks and metadata can differ."
+                    ? "Smart Select skips protected groups and existing choices. Ties in modification time are broken by path. This preference applies to the next Smart Scan."
                     : "Caches and logs ≥ 30 days old · Installers ≥ 7 days old. Quit affected apps before cleanup.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if filtering {
@@ -68,14 +70,11 @@ struct Review: View {
 
     private func smartSelection(_ visible: [CoveCore.Group]) -> some View {
         let selected = picked
-        return Menu("Smart Selection") {
-            Section("Select other copies in shown groups") {
-                Button("Keep Oldest") { workspace.picks[.duplicates] = CopySelection.oldest.select(in: visible, addingTo: picked) }
-                Button("Keep Newest") { workspace.picks[.duplicates] = CopySelection.newest.select(in: visible, addingTo: picked) }
-            }
+        return Button("Smart Select") {
+            workspace.picks[.duplicates] = preference.select(in: visible, addingTo: picked)
         }
         .fixedSize()
-        .disabled(!visible.contains { group in group.files.allSatisfy { selected[$0.url] == nil } })
+        .disabled(!visible.contains { group in group.copyProtection == nil && group.files.allSatisfy { selected[$0.url] == nil } })
         .help("Select extra copies in shown groups with no existing selections.")
     }
 
@@ -137,11 +136,13 @@ struct Review: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if copies {
-                        let amount = count == 0 ? CopySelection.oldest.savings(in: group) : chosenFiles.reduce(0) { $0 + $1.allocated }
+                    if let protection = group.copyProtection {
+                        Label("Protected", systemImage: "lock").foregroundStyle(.secondary).help(protection.rawValue)
+                    } else if copies {
+                        let amount = count == 0 ? preference.savings(in: group) : chosenFiles.reduce(0) { $0 + $1.allocated }
                         VStack(alignment: .trailing, spacing: 4) {
                             Text(bytes(amount)).monospacedDigit().fontWeight(.medium)
-                            Text(count == 0 ? "If keeping oldest" : "\(count) selected")
+                            Text(count == 0 ? "Suggested extras" : "\(count) selected")
                                 .font(.callout).foregroundStyle(count == 0 ? Color.secondary : .ocean)
                         }
                     } else {
@@ -153,19 +154,33 @@ struct Review: View {
         }
         .padding(.horizontal, 16).frame(height: 62)
         if open {
+            let suggestion = preference.keeper(in: group)
             LazyVStack(spacing: 0) {
+                if let protection = group.copyProtection {
+                    Label(protection.rawValue, systemImage: "lock")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                } else if let suggestion {
+                    let kept = count == 0 ? suggestion : group.files.first { selected[$0.url] == nil }
+                    if let kept {
+                        let reason = kept == suggestion ? preference.reason(for: kept) : "Your selection"
+                        Text("\(count == 0 ? "Suggested" : "Retained for comparison") · \(reason) · \(shortPath(kept.url))")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(kept.url.path)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    }
+                }
                 ForEach(group.files) { file in
                     let chosen = selected[file.url] != nil
                     let keep = copies && !chosen && count == group.files.count - 1
                     HStack {
                         Toggle("Select \(file.url.lastPathComponent)", isOn: Binding(get: { chosen }, set: { on in
                             workspace.picks[report.scope.page, default: [:]][file.url] = on ? file.allocated : nil
-                        })).toggleStyle(.checkbox).labelsHidden().disabled(keep)
+                        })).toggleStyle(.checkbox).labelsHidden().disabled(keep || group.copyProtection != nil)
                         FileLine(file: file, workspace: workspace)
                         if copies {
                             if keep {
                                 Label("Kept", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
-                            } else {
+                            } else if group.copyProtection == nil {
                                 Button("Keep Only") {
                                     CopySelection.keepOnly(file, in: group, selection: &workspace.picks[.duplicates, default: [:]])
                                 }

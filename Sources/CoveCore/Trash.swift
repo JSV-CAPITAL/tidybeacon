@@ -4,13 +4,15 @@ public struct Receipt: Sendable {
     public let file: FileItem
     public let failure: String?
     public internal(set) var recovery: TrashRecovery?
+    public internal(set) var fileUseFailure: FileUseFailure? = nil
 }
 
 public struct TrashPlan: Identifiable, Sendable {
     public let id = UUID()
-    private let scope: Scope
-    private let folders: [(url: URL, stamp: Stamp)]
-    private let scanner: Scanner
+    let scope: Scope
+    let folders: [(url: URL, stamp: Stamp)]
+    let scanner: Scanner
+    var retryChecks = [URL: TrashRetry.Reference]()
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
     public var comparesImages: Bool {
@@ -31,6 +33,7 @@ public struct TrashPlan: Identifiable, Sendable {
         for group in report.groups {
             let picked = group.files.filter { selection.contains($0.url) }
             if picked.isEmpty { continue }
+            guard group.copyProtection == nil else { return nil }
             if group.kind == .copies || group.kind == .similar {
                 guard let keeper = group.files.first(where: { !selection.contains($0.url) }) else { return nil }
                 for item in picked { keepers[item.url] = keeper }
@@ -77,6 +80,7 @@ public struct TrashPlan: Identifiable, Sendable {
 
     private func permits(_ file: FileItem, comparing: Bool) -> Bool {
         let parent = file.url.deletingLastPathComponent()
+        if let check = retryChecks[file.url], !check.matchesFolders() { return false }
         if case .space = scope { return scanner.permitsExplorer(file) }
         if scope == .cleanup && !comparing { return scanner.permitsMove(from: parent, scope: .cleanup) }
         // Moving the first file changes the directory ctime. Match its identity, not that timestamp.
@@ -113,6 +117,7 @@ public struct TrashPlan: Identifiable, Sendable {
         for file in files {
             if shouldStop() { break }
             var recovery: TrashRecovery?
+            var hold: FileUseFailure?
             let error: String? = autoreleasepool {
                 do {
                     guard !ignored.contains(file.url), keepers[file.url].map({ !ignored.contains($0.url) }) ?? true else {
@@ -122,26 +127,39 @@ public struct TrashPlan: Identifiable, Sendable {
                         guard permits(keeper, comparing: true) else {
                             return "The retained file’s folder was replaced or is no longer eligible. Scan again."
                         }
-                        if !Downloads.isComplete(keeper) { return "The retained download may be incomplete. Scan again." }
+                        if !Downloads.isComplete(keeper) {
+                            hold = .keeperTransferring
+                            return hold?.localizedDescription
+                        }
                         let matches = comparesImages
                             ? SimilarImages.matches(file, keeper)
                             : try Duplicates.identical(file, keeper)
-                        guard matches else { return "The retained file changed or no longer matches." }
+                        guard matches else {
+                            return comparesImages ? "The retained image changed or no longer matches."
+                                : "The retained copy changed or its contents or extended attributes no longer match."
+                        }
                     }
                     guard permits(file, comparing: keepers[file.url] != nil) else {
                         return "The folder is now excluded or inaccessible. Scan again."
                     }
                     if (scope != .cleanup || keepers[file.url] != nil ||
                         file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents)),
-                       !Downloads.isComplete(file) { return "This download may be incomplete. Try again after it finishes." }
+                       !Downloads.isComplete(file) {
+                        hold = .transferring
+                        return hold?.localizedDescription
+                    }
                     guard file.isCurrent() else { return "File changed or is no longer accessible. Scan again." }
-                    recovery = try move(file.url)
+                    do { recovery = try move(file.url) }
+                    catch {
+                        hold = FileUseFailure.moving(error)
+                        return hold?.localizedDescription ?? error.localizedDescription
+                    }
                     return nil
                 } catch {
                     return error.localizedDescription
                 }
             }
-            let receipt = Receipt(file: file, failure: error, recovery: recovery)
+            let receipt = Receipt(file: file, failure: error, recovery: recovery, fileUseFailure: hold)
             receipts.append(receipt)
             record(receipt)
             if receipts.count.isMultiple(of: 10) || receipts.count == files.count { progress(receipts.count) }

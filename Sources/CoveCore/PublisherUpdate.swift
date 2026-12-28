@@ -46,7 +46,15 @@ struct PublisherPackage: Equatable, Sendable {
     static let ice = Signer(bundleID: "com.jordanbaird.Ice", name: "Ice",
                             feed: "jordanbaird.github.io/ice-releases/appcast.xml",
                             key: "3nfIGMOD8DALPE8vIdFo2tUOIVc2MVbzhc+2J9JLn+Q=", team: "K2ATHQPJDP")
-    static let supported = [iTerm, appCleaner, sloth, latest, itsycal, keyboardCleanTool, codexBar, ice]
+    // rxhanson/Rectangle 24496c1 (Info.plist and Release project settings),
+    // iina/iina v1.5.2 (Info.plist and Configs/{iina,Deployment}.xcconfig).
+    static let rectangle = Signer(bundleID: "com.knollsoft.Rectangle", name: "Rectangle",
+                                  feed: "rectangleapp.com/downloads/updates.xml",
+                                  key: "lpt9M3PhocbZ3MZiLH+crEqRfU11kfoNzGxSqiEIdvM=", team: "XSYZ3E4B7D")
+    static let iina = Signer(bundleID: "com.colliderli.iina", name: "IINA", feed: "www.iina.io/appcast.xml",
+                             key: "UpwCRYfYOg0OGgQHY6RUdrV29yPcdkvxGlEfq46r6a0=", team: "67CQ77V27R")
+    static let diskImageSigners = [rectangle, iina]
+    static let supported = [iTerm, appCleaner, sloth, latest, itsycal, keyboardCleanTool, codexBar, ice] + diskImageSigners
 
     let signer: Signer
     let build: String
@@ -55,6 +63,7 @@ struct PublisherPackage: Equatable, Sendable {
     let url: URL
     let bytes: Int64
     let signature: Data
+    var isDiskImage: Bool { url.pathExtension == "dmg" }
 
     init?(enclosure: XMLElement, id: String, version: String, build: String, minimumSystem: String) {
         func attribute(_ name: String) -> String? {
@@ -64,6 +73,7 @@ struct PublisherPackage: Equatable, Sendable {
               AppVersion(minimumSystem) != nil, let enclosureURL = attribute("url"),
               id == Self.iTerm.bundleID || build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil else { return nil }
         let address: String
+        var portal: String?
         switch id {
         case Self.iTerm.bundleID:
             signer = Self.iTerm
@@ -77,9 +87,9 @@ struct PublisherPackage: Equatable, Sendable {
             let file = "AppCleaner_\(tag).zip"
             // Use the author's direct mirror. The GitHub enclosure redirects to a temporary URL.
             address = "https://freemacsoft.net/downloads/" + file
+            portal = "https://github.com/freemacsoft/appcleaner/releases/download/\(tag)/\(file)"
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
-                  attribute("sparkle:version") == build, attribute("sparkle:shortVersionString") == version,
-                  enclosureURL == "https://github.com/freemacsoft/appcleaner/releases/download/\(tag)/\(file)"
+                  attribute("sparkle:version") == build, attribute("sparkle:shortVersionString") == version
             else { return nil }
         case Self.sloth.bundleID:
             signer = Self.sloth
@@ -103,9 +113,22 @@ struct PublisherPackage: Equatable, Sendable {
             signer = Self.ice
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { return nil }
             address = "https://github.com/jordanbaird/ice-releases/releases/download/\(version)/Ice.zip"
+        case Self.rectangle.bundleID, Self.iina.bundleID:
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
+                  attribute("type") == "application/octet-stream" else { return nil }
+            if id == Self.rectangle.bundleID {
+                signer = Self.rectangle
+                address = "https://download.rectangleapp.com/Rectangle\(version).dmg"
+            } else {
+                signer = Self.iina
+                // Pin both the publisher's portal and the direct mirror. Never follow a portal redirect.
+                let file = "IINA.v\(version).dmg"
+                portal = "https://dl-portal.iina.io/" + file
+                address = "https://dl.iina.io/" + file
+            }
         default: return nil
         }
-        guard signer == Self.appCleaner || enclosureURL == address,
+        guard enclosureURL == (portal ?? address),
               let url = URL(string: address),
               let bytes = Int64(attribute("length") ?? ""), (1...134_217_728).contains(bytes),
               let signature = Data(base64Encoded: attribute("sparkle:edSignature") ?? ""), signature.count == 64
@@ -123,6 +146,10 @@ struct PublisherPackage: Equatable, Sendable {
               AppVersion(versionString) == AppVersion(version),
               plist["CFBundleVersion"] as? String == build
         else { return false }
+        if isDiskImage {
+            guard versionString == version, let minimum = plist["LSMinimumSystemVersion"] as? String,
+                  AppVersion(minimum) == AppVersion(minimumSystem) else { return false }
+        }
         return Self.compatible(plist)
     }
 
@@ -219,6 +246,12 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     public var installed: String { app.version }
     public var latest: String { package.version }
     public var bytes: Int64 { package.bytes }
+    public var isDiskImage: Bool { package.isDiskImage }
+    #if arch(arm64)
+    public static let requiredArchitecture = "Apple silicon (arm64)"
+    #else
+    public static let requiredArchitecture = "Intel (x86_64)"
+    #endif
     public var downloadHost: String {
         package.assetRepository == nil ? package.url.host ?? "" : "GitHub via release-assets.githubusercontent.com"
     }
@@ -265,7 +298,7 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
               apps.stillInstalled(app) else {
             return "The current copy, compatibility, publisher signature or update feed couldn’t be verified. Check the app’s own updater."
         }
-        if package.assetRepository != nil {
+        if package.isDiskImage || package.assetRepository != nil {
             guard let plist = try? apps.readPlist(app.url), plist.stamp == app.plistStamp,
                   let build = plist.dict["CFBundleVersion"] as? String,
                   build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil,
@@ -363,7 +396,16 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
                 try? FileManager.default.removeItem(at: stage)
             }
         }
-        try Self.extract(data, into: stage)
+        if package.isDiskImage {
+            do {
+                try PublisherDiskImage.extract(data, into: stage, appName: package.signer.name, authentic: package.authentic)
+            } catch PublisherError.inspect(let path) {
+                preserve = true
+                throw PublisherError.inspect(path)
+            }
+        } else {
+            try Self.extract(data, into: stage)
+        }
         let target = stage.appending(path: appURL.lastPathComponent, directoryHint: .isDirectory)
         guard let candidate = Applications().inspect(target), Self.trusted(candidate, signer: package.signer, replacement: package)
         else { throw PublisherError.untrusted }
@@ -401,19 +443,20 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     }
 
     static func run(_ path: String, _ arguments: [String], input: FileHandle = .nullDevice,
-                    timeout: Duration = .seconds(120)) throws {
-        try Task.checkCancellation()
+                    output: FileHandle = .nullDevice, timeout: Duration = .seconds(120),
+                    interruptible: Bool = true) throws {
+        if interruptible { try Task.checkCancellation() }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = arguments
         task.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         task.standardInput = input
-        task.standardOutput = FileHandle.nullDevice
+        task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         try task.run()
         let deadline = ContinuousClock.now + timeout
         while task.isRunning {
-            if Task.isCancelled || ContinuousClock.now >= deadline {
+            if (interruptible && Task.isCancelled) || ContinuousClock.now >= deadline {
                 task.terminate()
                 for _ in 0..<20 where task.isRunning { Thread.sleep(forTimeInterval: 0.05) }
                 if task.isRunning { _ = kill(task.processIdentifier, SIGKILL) }

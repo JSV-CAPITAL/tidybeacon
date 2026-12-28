@@ -48,6 +48,55 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertEqual(fresh, [item])
     }
 
+    func testTemporarySmartBlockersRequireFreshToolAndFileChecks() throws {
+        let (home, cleanup) = try prepare()
+        let selected = cleanup.sections.filter { $0.id != .mail }.flatMap(\.items)
+        let plan = try XCTUnwrap(cleanup.plan(selecting: Set(selected.map(\.url))))
+        let browser = BrowserStorage(home: home)
+        let xcode = XcodeStorage(home: home)
+        let results = plan.execute(ignoring: .init(), browsers: browser, xcode: xcode, mail: mail(in: home),
+            isRunning: { _ in true }, xcodeIsBusy: { true }, shouldStop: { false }, progress: { _, _ in },
+            moveFile: { _ in throw POSIXError(.EBUSY) }, moveFolder: { _ in XCTFail("Busy tool"); return nil })
+        let groups = CleanupRetry.smart(plan, results: results)
+        XCTAssertEqual(groups.count, 6)
+        XCTAssertEqual(CleanupOutcome(results)?.skipped, 6)
+        XCTAssertNil(CleanupOutcome(results)?.amount)
+        let folders = [home.appending(path: "Downloads", directoryHint: .isDirectory)]
+        func check(_ group: CleanupRetry, busy: Bool, enabled: Bool = true) throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: nil,
+                             applications: Applications(home: home, applications: home.appending(path: "Apps")),
+                             isRunning: { _ in busy }, isKnown: { _ in false }, xcodeIsBusy: { busy },
+                             smartFolders: enabled ? folders : [])
+        }
+        for group in groups {
+            let current = try XCTUnwrap(check(group, busy: false))
+            XCTAssertEqual(current.count, 1)
+            switch current {
+            case .files(.browser, let items):
+                XCTAssertEqual(group.items.first?.reason, .browserRunning)
+                XCTAssertNil(try check(group, busy: true))
+                let held = browser.clean(items, isRunning: { _ in true }) { _ in XCTFail("Reopened browser"); return nil }
+                XCTAssertEqual(held.first?.fileUseFailure, .browserRunning)
+            case .files(.xcode, let items):
+                XCTAssertEqual(group.items.first?.reason, .buildBusy)
+                XCTAssertNil(try check(group, busy: true))
+                let held = xcode.clean(items, isBusy: { true }) { _ in XCTFail("Build restarted"); return nil }
+                XCTAssertEqual(held.first?.fileUseFailure, .buildBusy)
+            case .trash(let retry, smart: true):
+                XCTAssertEqual(group.items.first?.reason, .moveBusy)
+                XCTAssertEqual(retry.files.map(\.url), group.items.map(\.url))
+                if retry.files.first?.url.deletingLastPathComponent() == folders.first {
+                    XCTAssertNil(try check(group, busy: false, enabled: false))
+                }
+                XCTAssertNil(retry.execute { _ in }.first?.failure)
+            default: XCTFail("Unexpected retry tool")
+            }
+        }
+        try Data("new".utf8).write(to: home.appending(path: chrome + "/item"))
+        try Data("new".utf8).write(to: home.appending(path: modules + "/object"))
+        for group in groups where group.tool != nil { XCTAssertNil(try check(group, busy: false)) }
+    }
+
     func testOneTotalAcrossSevenCategoriesAndExplicitOptIns() throws {
         let (home, review) = try prepare()
         XCTAssertEqual(review.sections.map(\.id), [.caches, .logs, .copies, .browser, .installers, .xcode, .mail])

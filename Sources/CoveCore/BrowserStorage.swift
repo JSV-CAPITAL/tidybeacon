@@ -136,17 +136,29 @@ public struct BrowserStorage: Sendable {
         clean(items, isRunning: isRunning, move: TrashRecovery.moveToTrash)
     }
 
+    func retryCandidate(_ url: URL, isRunning: (String) -> Bool) throws -> ToolItem? {
+        guard let browser = browser(for: url), !browser.bundleIDs.contains(where: isRunning),
+              permitted(url, browser: browser) else { return nil }
+        let relative = url.pathComponents.dropFirst(root.appending(path: browser.folder).pathComponents.count)
+        guard let profile = relative.first, let kind = browser.targets[relative.dropFirst().joined(separator: "/")],
+              let item = try ToolItem.capture(url, label: "\(browser.name) · \(profile) · \(kind)"),
+              (item.bytes ?? 0) > 0 else { return nil }
+        return item
+    }
+
     func clean(_ items: [ToolItem], isRunning: (String) -> Bool, move: (URL) throws -> URL?) -> [ToolReceipt] {
         items.map { item in
             guard let browser = browser(for: item.url), permitted(item.url, browser: browser), item.isCurrent()
             else { return ToolReceipt(item: item, failure: "Cache changed or is unavailable. Scan again.") }
             guard !browser.bundleIDs.contains(where: isRunning) else {
-                return ToolReceipt(item: item, failure: "Quit \(browser.name) before clearing this cache.")
+                return ToolReceipt(item: item, failure: "Quit \(browser.name) before clearing this cache.",
+                                   fileUseFailure: .browserRunning)
             }
             do {
                 let receipt = try TrashRecovery.recordFolder(item, home: home, move: move)
                 return ToolReceipt(item: item, failure: nil, recovery: receipt)
             } catch {
+                if let reason = FileUseFailure.moving(error) { return .held(item, reason) }
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }
         }

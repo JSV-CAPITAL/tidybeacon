@@ -204,9 +204,15 @@ struct ProgressPanel: View {
 struct ReportLine: View {
     let report: Report
     @State private var showDetails = false
+    private var title: String {
+        if report.targetedRescan { return "Skipped paths only" }
+        if report.roots.count > 1 { return "\(report.roots.count) folders" }
+        return report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Text(report.roots.count > 1 ? "\(report.roots.count) folders" : report.scope.folder.map(shortPath) ?? "\(bytes(report.groups.reduce(0) { $0 + $1.bytes })) to review")
+            Text(title)
                 .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
             Text("·  \(report.examined.formatted()) \(report.examined == 1 ? "entry" : "entries") checked").foregroundStyle(.secondary)
             if report.ignored > 0 {
@@ -222,6 +228,9 @@ struct ReportLine: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan details").font(.headline)
                     Text(report.date.formatted())
+                    if report.targetedRescan {
+                        Text("Only the requested paths were checked again. Review each file before selecting it. Rescan the folder for a complete inventory.")
+                    }
                     if report.roots.count > 1 {
                         ScrollView {
                             VStack(alignment: .leading) {

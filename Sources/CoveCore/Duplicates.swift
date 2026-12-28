@@ -91,16 +91,77 @@ public enum Duplicates {
     }
 
     public static func identical(_ a: FileItem, _ b: FileItem) throws -> Bool {
-        do { return try sameBytes(a, b) }
+        do { return try sameBytes(a, b, checkMetadata: true) }
         catch is Unreadable { return false }
     }
 
-    private static func sameBytes(_ a: FileItem, _ b: FileItem) throws -> Bool {
+    public enum Protection: String, Sendable {
+        case different = "Permissions or extended attributes differ, including possible Finder tags or resource forks."
+        case unavailable = "Metadata changed, was unreadable or exceeded the comparison limit."
+    }
+
+    // Read only through the verified descriptor. Keep one reference per group, never persist attribute values.
+    private struct Attributes: Equatable {
+        let mode: mode_t
+        let group: gid_t
+        let flags: UInt32
+        var values = [Data: Data]()
+
+        init?(_ handle: FileHandle, _ info: stat) {
+            mode = info.st_mode
+            group = info.st_gid
+            flags = info.st_flags
+            let fd = handle.fileDescriptor
+            let count = flistxattr(fd, nil, 0, 0)
+            guard (0...65_536).contains(count) else { return nil }
+            if count == 0 { return }
+            var names = [CChar](repeating: 0, count: count)
+            guard flistxattr(fd, &names, count, 0) == count, names.last == 0 else { return nil }
+            var budget = 1_048_576
+            var start = 0
+            for i in names.indices where names[i] == 0 {
+                guard i > start, values.count < 256, !Task.isCancelled else { return nil }
+                let key = names.withUnsafeBytes { Data($0[start..<i]) }
+                guard values[key] == nil else { return nil }
+                let value: Data? = names.withUnsafeBufferPointer { buffer in
+                    guard let name = buffer.baseAddress?.advanced(by: start) else { return nil }
+                    let size = fgetxattr(fd, name, nil, 0, 0, 0)
+                    guard (0...budget).contains(size) else { return nil }
+                    var data = Data(count: size)
+                    guard data.withUnsafeMutableBytes({ fgetxattr(fd, name, $0.baseAddress, size, 0, 0) }) == size
+                    else { return nil }
+                    return data
+                }
+                guard let value else { return nil }
+                values[key] = value
+                budget -= value.count
+                start = i + 1
+            }
+        }
+    }
+
+    static func protection(in group: [FileItem]) throws -> Protection? {
+        var reference: Attributes?
+        for file in group {
+            do {
+                guard let attributes = try withFile(file, Attributes.init) else { return .unavailable }
+                if let reference, attributes != reference { return .different }
+                reference = attributes
+            } catch is Unreadable { return .unavailable }
+        }
+        return nil
+    }
+
+    private static func sameBytes(_ a: FileItem, _ b: FileItem, checkMetadata: Bool = false) throws -> Bool {
         try Task.checkCancellation()
         guard a.url != b.url, a.size > 0, a.size == b.size else { return false }
         return try withFile(a) { first, left in
             try withFile(b) { second, right in
                 guard left.st_dev != right.st_dev || left.st_ino != right.st_ino else { return false }
+                if checkMetadata {
+                    guard let original = Attributes(first, left), let retained = Attributes(second, right),
+                          original == retained else { return false }
+                }
                 for offset in stride(from: 0, to: a.size, by: chunkSize) {
                     let equal = try autoreleasepool {
                         try chunk(a, first, offset) == chunk(b, second, offset)

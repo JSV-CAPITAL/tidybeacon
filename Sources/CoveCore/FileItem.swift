@@ -45,7 +45,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
     public let size: Int64
     public let allocated: Int64
     public let modified: Date
-    private let stamp: Stamp
+    let stamp: Stamp
 
     static func eligible(_ info: stat) -> Bool {
         (info.st_mode & S_IFMT) == S_IFREG && info.st_nlink == 1 && info.st_size > 0

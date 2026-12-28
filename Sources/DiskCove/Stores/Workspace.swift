@@ -706,7 +706,7 @@ final class Workspace {
                     Task { @MainActor in if operationStop != nil { count = max(count, number) } }
                 }
             }.value
-            await finish(results, skipped: total - results.count, journal: journal)
+            await finish(results, skipped: total - results.count, journal: journal, trashPlan: plan)
         }
     }
 
@@ -723,18 +723,47 @@ final class Workspace {
 
     func reviewSkippedItems(_ group: CleanupRetry) {
         guard !locked, rulesAreCurrent(), cleanupRetries.contains(where: { $0.id == group.id }) else { return }
+        let folders = maintenance.folders
         runScan(.activity) { [history, applications, ignored] _, progress in
             progress("Rechecking skipped items", 0)
             return try group.review(ignoring: ignored, history: history, applications: applications,
-                                    isRunning: appIsRunning, isKnown: appIsKnown)
+                                    isRunning: appIsRunning, isKnown: appIsKnown,
+                                    xcodeIsBusy: xcodeIsBusy, smartFolders: folders)
         } receive: { [self] review in
-            guard page == .activity, rulesAreCurrent(), !reviewing,
-                  cleanupRetries.contains(where: { $0.id == group.id }) else { return }
-            guard let review else {
-                error = "No skipped items are ready for review. Files may have changed, become protected or still be in use. Nothing was changed."
+            guard page == .activity, rulesAreCurrent(), !reviewing else { return }
+            guard cleanupRetries.contains(where: { $0.id == group.id }) else {
+                error = "This reminder expired or was resolved. Run a new scan in the original tool."
                 return
             }
-            toolRequest = .review(review, for: group)
+            guard let review else {
+                let next = !group.canRescanPaths ? "Check the original tool and try again."
+                    : "Use Rescan Paths to start a new selection or run a fresh scan in the original tool."
+                error = "No items are ready. They may still be busy, changed or protected. \(next) Nothing was moved."
+                return
+            }
+            toolRequest = .review(review, for: group, smartFolders: folders)
+        }
+    }
+
+    func rescanSkippedItems(_ group: CleanupRetry) {
+        guard !locked, rulesAreCurrent(), let destination = group.fileScope?.page,
+              cleanupRetries.contains(where: { $0.id == group.id }) else { return }
+        let folders = maintenance.folders
+        runScan(.activity) { [ignored] _, progress in
+            progress("Scanning skipped paths", 0)
+            return try group.rescan(home: FileManager.default.homeDirectoryForCurrentUser,
+                                    ignoring: ignored, smartFolders: folders)
+        } receive: { [self] report in
+            guard page == .activity, rulesAreCurrent(), !reviewing else { return }
+            guard cleanupRetries.contains(where: { $0.id == group.id }) else {
+                error = "This reminder expired or was resolved. Run a new scan in the original tool."
+                return
+            }
+            guard let report, folders == maintenance.folders else {
+                error = "No eligible files found at the skipped paths. Check the folder settings or open \(destination.rawValue) to scan again."
+                return
+            }
+            review(report)
         }
     }
 
@@ -744,7 +773,7 @@ final class Workspace {
         guard rulesAreCurrent() else { return }
         if let retry = request.retry, !cleanupRetries.contains(where: {
             $0.id == retry.id && retry.records.isSubset(of: $0.items.map(\.id))
-        }) {
+        }) || retry.smartFolders.map({ $0 != maintenance.folders }) == true {
             error = "The skipped items changed. Review Activity again."
             return
         }
@@ -754,6 +783,7 @@ final class Workspace {
         }
         let total: Int?
         switch request.action {
+        case .retryFiles(let plan, _): total = plan.files.count
         case .smart(let plan):
             guard care != nil, plan.updates?.items.allSatisfy(eligibleUpgrades.contains) != false,
                   plan.helpers.allSatisfy(eligibleHelpers.contains),
@@ -855,6 +885,10 @@ final class Workspace {
                 }
                 let results: [ActivityRecord] = await FileUseChecks.$current.withValue(checks) {
                     switch request.action {
+                    case .retryFiles(let plan, _):
+                        return plan.moveRecording(ignoring: ignored, shouldStop: stopping, record: record) {
+                            progress($0, request.progress)
+                        }
                     case .smart(let plan):
                         return await plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
                                           startup: startup, malware: malware, brew: brew,
@@ -973,13 +1007,17 @@ final class Workspace {
     var checkingFileUse: Bool { phase.hasPrefix("Checking file use") }
 
     private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [], goal: Int64? = nil,
-                        journal: CleanupJournal? = nil, followUpID: UUID? = nil, request: ToolRequest? = nil) async {
+                        journal: CleanupJournal? = nil, followUpID: UUID? = nil, request: ToolRequest? = nil,
+                        trashPlan: TrashPlan? = nil) async {
         operationStop = nil
         phase = "Saving activity"
         moveTotal = nil
         count = -1
         await loadHistory()
-        let retries = journal?.failed == true ? [] : request?.skippedItems(in: results) ?? []
+        let retries: [CleanupRetry] = journal?.failed == true ? [] : await Task.detached(priority: .userInitiated) { () -> [CleanupRetry] in
+            if let trashPlan { return CleanupRetry.trash(trashPlan, results: results) }
+            return request?.skippedItems(in: results) ?? []
+        }.value
         history = await history?.adding(results, completing: journal, retries: retries)
         if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading

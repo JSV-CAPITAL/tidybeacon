@@ -73,6 +73,17 @@ public struct XcodeStorage: Sendable {
         clean(items, isBusy: isBusy, move: TrashRecovery.moveToTrash)
     }
 
+    func retryCandidate(_ url: URL, now: Date) throws -> ToolItem? {
+        guard permitted(url) else { return nil }
+        let relative = url.pathComponents.dropFirst(root.pathComponents.count)
+        guard let project = relative.first else { return nil }
+        let label = project == Self.moduleCache ? "Module cache" :
+            Self.outputs[relative.dropFirst().joined(separator: "/")].map { "\($0) · \(project)" }
+        guard let label, let item = try ToolItem.capture(url, label: label),
+              item.modified <= now.addingTimeInterval(-Self.age), (item.bytes ?? 0) > 0 else { return nil }
+        return item
+    }
+
     func clean(_ items: [ToolItem], isBusy: () -> Bool, move: (URL) throws -> URL?) -> [ToolReceipt] {
         items.map { item in
             guard permitted(item.url), item.modified <= Date().addingTimeInterval(-Self.age),
@@ -80,12 +91,13 @@ public struct XcodeStorage: Sendable {
                 return ToolReceipt(item: item, failure: "Folder changed or is no longer eligible. Scan again.")
             }
             guard !isBusy() else {
-                return ToolReceipt(item: item, failure: "Quit Xcode and finish active builds before cleanup.")
+                return .held(item, .buildBusy)
             }
             do {
                 let receipt = try TrashRecovery.recordFolder(item, home: home, move: move)
                 return ToolReceipt(item: item, failure: nil, recovery: receipt)
             } catch {
+                if let reason = FileUseFailure.moving(error) { return .held(item, reason) }
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }
         }

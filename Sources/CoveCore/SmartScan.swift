@@ -30,7 +30,7 @@ public struct SmartReport: Sendable {
         public let bytes: Int64
         public let keepers: [URL: FileItem]
 
-        fileprivate init(_ kind: Kind, groups: [Group]) throws {
+        fileprivate init(_ kind: Kind, groups: [Group], copySelection: CopySelection = .oldest) throws {
             var files = [FileItem]()
             var keepers = [URL: FileItem]()
             for group in groups where group.kind == kind {
@@ -38,7 +38,7 @@ public struct SmartReport: Sendable {
                 if kind == .copies {
                     // Keep installers in their own review, even if an identical file has a different extension.
                     guard !group.files.contains(where: { Downloads.category(of: $0) == .installers }),
-                          let kept = CopySelection.oldest.keeper(in: group) else { continue }
+                          let kept = copySelection.keeper(in: group) else { continue }
                     for file in group.files where file.url != kept.url {
                         files.append(file)
                         keepers[file.url] = kept
@@ -73,13 +73,13 @@ public struct SmartReport: Sendable {
 }
 
 extension Scanner {
-    public func smartScan(fileFolders: [URL]? = nil, includeSimilar: Bool = false,
+    public func smartScan(fileFolders: [URL]? = nil, includeSimilar: Bool = false, copySelection: CopySelection = .oldest,
                           progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SmartReport {
-        try smartScan(fileFolders: fileFolders, includeSimilar: includeSimilar, previous: nil,
+        try smartScan(fileFolders: fileFolders, includeSimilar: includeSimilar, copySelection: copySelection, previous: nil,
                       tools: Set(CareTool.allCases), progress: progress)
     }
 
-    func smartScan(fileFolders: [URL]?, includeSimilar: Bool, previous: SmartReport?, tools: Set<CareTool>,
+    func smartScan(fileFolders: [URL]?, includeSimilar: Bool, copySelection: CopySelection, previous: SmartReport?, tools: Set<CareTool>,
                    progress: @Sendable (String, Int) -> Void) throws -> SmartReport {
         try Task.checkCancellation()
         if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer]) { return previous }
@@ -114,6 +114,7 @@ extension Scanner {
                     }
                 }
                 duplicates = try comparison(files, scope: .duplicates(root), progress: progress)
+                duplicates?.copySelection = copySelection
                 if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
             }
         }
@@ -130,7 +131,7 @@ extension Scanner {
         let suggestions = try [
             SmartReport.Suggestion(.caches, groups: cleanup.groups),
             SmartReport.Suggestion(.logs, groups: cleanup.groups),
-            SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [])
+            SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [], copySelection: copySelection)
         ].filter { !$0.files.isEmpty }
         try Task.checkCancellation()
         return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,

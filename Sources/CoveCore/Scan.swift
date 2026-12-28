@@ -51,11 +51,13 @@ public struct Group: Identifiable, Sendable {
     public let title: String
     public let files: [FileItem]
     public let bytes: Int64
+    public let copyProtection: Duplicates.Protection?
     public var id: URL { files[0].url }
-    init(kind: Kind, title: String, files: [FileItem]) {
+    init(kind: Kind, title: String, files: [FileItem], copyProtection: Duplicates.Protection? = nil) {
         self.kind = kind
         self.title = title
         self.files = files
+        self.copyProtection = copyProtection
         bytes = files.reduce(0) { $0 + $1.allocated }
     }
 }
@@ -67,9 +69,11 @@ public struct Report: Sendable {
     var folders: [(url: URL, stamp: Stamp)] = []
     public var roots: [URL] { folders.map(\.url) }
     public internal(set) var groups: [Group] = []
+    public internal(set) var copySelection: CopySelection = .oldest
     public internal(set) var photoDetails: [URL: PhotoQuality] = [:]
     public internal(set) var files: [FileItem] = []
     public var examined = 0
+    public internal(set) var targetedRescan = false
     public internal(set) var ignored = 0
     public internal(set) var excluded = 0
     public internal(set) var accessDenied = 0
@@ -95,7 +99,8 @@ public struct Report: Sendable {
             let remaining = group.files.filter(kept)
             let comparing = group.kind == .copies || group.kind == .similar
             guard remaining.count >= (comparing ? 2 : 1) else { return nil }
-            return Group(kind: group.kind, title: comparing ? remaining[0].url.lastPathComponent : group.title, files: remaining)
+            return Group(kind: group.kind, title: comparing ? remaining[0].url.lastPathComponent : group.title,
+                         files: remaining, copyProtection: group.copyProtection)
         }
         return result
     }
@@ -158,9 +163,18 @@ public struct Scanner: Sendable {
             progress("Comparing file contents", 0)
             result = try Duplicates.find(in: files) { progress("Comparing file contents", $0) }
         }
-        report.groups = result.groups.map { Group(kind: kind, title: $0[0].url.lastPathComponent, files: $0) }
+        report.groups = try result.groups.map { files in
+            try Task.checkCancellation()
+            let protection = kind == .copies ? try Duplicates.protection(in: files) : nil
+            return Group(kind: kind, title: files[0].url.lastPathComponent, files: files, copyProtection: protection)
+        }
         report.skipped += result.skipped
         if result.skipped > 0 { report.issues.append("\(result.skipped) files couldn’t be compared.") }
+        let unavailable = report.groups.filter { $0.copyProtection == .unavailable }.count
+        if unavailable > 0 {
+            report.skipped += unavailable
+            report.issues.append("Metadata unavailable in \(unavailable) duplicate groups. These groups are protected.")
+        }
     }
 
     public func allowed(_ root: URL) -> Bool {

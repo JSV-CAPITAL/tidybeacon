@@ -128,3 +128,34 @@ public struct UpdateCheck: Sendable {
         return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed)
     }
 }
+
+extension UpdateRow {
+    /// Every visible installation has exactly one outcome, including inconclusive checks.
+    public enum Coverage: String, CaseIterable, Sendable {
+        case publisherImage = "Publisher · signed disk image"
+        case publisherZIP = "Publisher · signed ZIP"
+        case brew = "Homebrew"
+        case manual = "Manual update"
+        case incompatible = "Requires newer macOS"
+        case unchecked = "No reliable comparison"
+        case current = "No newer version found"
+    }
+
+    public var coverage: Coverage {
+        if incompatible { return .incompatible }
+        if let installer = installable {
+            switch installer {
+            case .publisher(let update): return update.isDiskImage ? .publisherImage : .publisherZIP
+            case .brew: return .brew
+            }
+        }
+        if available { return .manual }
+        return checked ? .current : .unchecked
+    }
+}
+
+extension UpdateCheck {
+    public var coverage: [UpdateRow.Coverage: Int] {
+        rows.reduce(into: [:]) { $0[$1.coverage, default: 0] += 1 }
+    }
+}

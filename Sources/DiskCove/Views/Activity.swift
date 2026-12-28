@@ -83,7 +83,7 @@ struct Activity: View {
     private func retrySkippedItems(_ groups: [CleanupRetry]) -> some View {
         let count = groups.reduce(0) { $0 + $1.count }
         return HStack(spacing: 12) {
-            Label("File-use checks blocked \(count.formatted()) \(count == 1 ? "item" : "items").",
+            Label("\(count.formatted()) skipped \(count == 1 ? "item" : "items") available for review.",
                   systemImage: "clock.arrow.circlepath")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer()
@@ -107,6 +107,21 @@ struct Activity: View {
                                         Spacer()
                                         if group.count > 1 { retryActions(group, label: "Review \(group.count)…") }
                                     }
+                                    if let destination = destination(for: group) {
+                                        HStack {
+                                            if group.canRescanPaths {
+                                                Button("Rescan Paths…") {
+                                                    showingSkips = false
+                                                    workspace.rescanSkippedItems(group)
+                                                }
+                                                .help("Check only these paths again and start with nothing selected.")
+                                            }
+                                            Button("Open \(destination.rawValue)") {
+                                                showingSkips = false
+                                                workspace.page = destination
+                                            }
+                                        }
+                                    }
                                     ForEach(group.items) { item in
                                         HStack(spacing: 12) {
                                             VStack(alignment: .leading, spacing: 4) {
@@ -128,6 +143,18 @@ struct Activity: View {
                     }.font(.callout).frame(width: 530, height: 380).padding(18)
                 }
         }.disabled(workspace.locked)
+    }
+
+    private func destination(for group: CleanupRetry) -> Page? {
+        switch group.tool {
+        case .browser: .browser
+        case .xcode: .developer
+        case .advanced: .advanced
+        case .ai: .ai
+        case .mail: .mail
+        case .leftovers: .leftovers
+        case nil: group.fileScope?.page
+        }
     }
 
     private func retryActions(_ selection: CleanupRetry, label: String) -> some View {
@@ -222,7 +249,7 @@ struct Activity: View {
         let detail: String = switch outcome.kind {
         case .upgrade: "Review each result below. Check the installation source before retrying an unconfirmed update."
         case _ where outcome.completed == 0 && outcome.failed > 0: "Check the errors below before trying again."
-        case _ where outcome.completed == 0 && !workspace.cleanupRetries.isEmpty: "Review the file-use checks below."
+        case _ where outcome.completed == 0 && !workspace.cleanupRetries.isEmpty: "Review the skipped items below."
         case _ where outcome.completed == 0: "Scan again to review the remaining files."
         case .trash: "Trash still uses space. Review recovery options before emptying it."
         case .permanent: "Deleted files cannot be restored. The free-space reading covers your Mac, excluding external drives."
@@ -264,6 +291,8 @@ struct Activity: View {
 
     @ViewBuilder private func results(_ records: [ActivityRecord], restored: Set<UUID>, deleted: Set<UUID>) -> some View {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reasons = Dictionary(workspace.cleanupRetries.flatMap(\.items).map { ($0.id, $0.reason) },
+                                 uniquingKeysWith: { first, _ in first })
         let matches = records.filter { record in
             if filter == .failed && !record.failed { return false }
             if filter == .updates && record.kind != .upgrade { return false }
@@ -293,7 +322,7 @@ struct Activity: View {
                             }
                             if let reason = item.updateSkip {
                                 Label("Skipped · \(reason)", systemImage: "forward.end").foregroundStyle(.secondary)
-                            } else if let reason = item.fileUseFailure {
+                            } else if let reason = item.fileUseFailure ?? reasons[item.id] {
                                 Label("Skipped · \(reason.localizedDescription)", systemImage: "pause.circle")
                                     .foregroundStyle(.orange).textSelection(.enabled)
                             } else if item.failed {

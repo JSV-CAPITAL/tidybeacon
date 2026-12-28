@@ -144,9 +144,12 @@ extension CareCheck {
 
     static func duplicates(_ smart: SmartReport) -> Self {
         guard let report = smart.duplicates else { return noFolders(.duplicates, smart) }
-        let extras = report.groups.lazy.map { Optional(CopySelection.oldest.savings(in: $0)) }
+        let extras = report.groups.lazy.map { Optional(report.copySelection.savings(in: $0)) }
+        let protected = report.groups.filter { $0.copyProtection != nil }.count
+        let detail = protected == 0 ? "Matching groups. Size excludes one copy in each group."
+            : "\(protected) groups protected by metadata checks. Size excludes protected groups and retained copies."
         return findings(.duplicates, count: report.groups.count, bytes: CleanupOutcome.total(extras),
-                        skipped: report.skipped, "Matching groups. Size excludes one copy in each group.")
+                        skipped: report.skipped, detail)
     }
 
     static func similar(_ smart: SmartReport, enabled: Bool) -> Self {

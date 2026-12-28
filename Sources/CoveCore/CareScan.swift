@@ -7,6 +7,7 @@ public struct CareOptions: Sendable, Equatable {
     public var includeMalware: Bool
     public var fileFolders: [URL]?
     public var includeSimilar: Bool
+    public var copySelection: CopySelection
     public var includeAdvanced = false
     public var includeTrash = false
     public var includeStore = false
@@ -14,13 +15,15 @@ public struct CareOptions: Sendable, Equatable {
     public var ignoredUpdates: Set<String> = []
 
     public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true,
-                includeMalware: Bool = false, fileFolders: [URL]? = nil, includeSimilar: Bool = false) {
+                includeMalware: Bool = false, fileFolders: [URL]? = nil, includeSimilar: Bool = false,
+                copySelection: CopySelection = .oldest) {
         self.includeMail = includeMail
         self.includeUpdates = includeUpdates
         self.includeIntegrity = includeIntegrity
         self.includeMalware = includeMalware
         self.fileFolders = fileFolders
         self.includeSimilar = includeSimilar
+        self.copySelection = copySelection
     }
 }
 
@@ -141,7 +144,7 @@ public extension Scanner {
         }
 
         let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar,
-                                  previous: previous?.smart, tools: tools, progress: progress)
+                                  copySelection: options.copySelection, previous: previous?.smart, tools: tools, progress: progress)
         if tools.contains(.cleanup) { record(.cleanup(smart.cleanup)) }
         if tools.contains(.files) {
             record(.files(smart))

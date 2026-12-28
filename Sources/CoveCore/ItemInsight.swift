@@ -68,7 +68,7 @@ public struct ItemInsight: Sendable {
             return Self(.remove, source, "This file in the cache folder is at least 30 days old. Apps usually rebuild caches, so the next launch may be slower or require a download. Quit the app first.", .receipt, bundle: hint)
         }
         if kind == .copies {
-            return Self(.review, "Exact content match", "Another file had identical bytes during the scan. Tags and other metadata can differ. Keep the copy in the location your apps use.", .receipt, document: file, confidence: .high)
+            return Self(.review, "Exact content match", "Another file had identical bytes during the scan. Differences or uncertainty in extended attributes protect the whole group. Keep the copy in the location your apps use.", .receipt, document: file, confidence: .high)
         }
         let category = Downloads.category(of: file)
         var source = category == .other ? "Personal file" : "\(category.rawValue) · by extension"

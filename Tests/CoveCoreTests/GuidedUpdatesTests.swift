@@ -78,4 +78,18 @@ final class GuidedUpdatesTests: XCTestCase {
         XCTAssertFalse(allows(shared, 0, 80, 0o777))
         XCTAssertFalse(allows(local.appending(path: "Other"), getuid(), 80, 0o755))
     }
+
+    func testCoverageSeparatesUnsupportedAndManualFromNoUpdate() throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        let manual = try row(apps, in: home, version: "1")
+        let current = try row(apps, in: home, version: "3", status: .noNewer)
+        let missing = UpdateRow(app: manual.app, catalog: nil, upgrade: nil, release: nil)
+        let listing = AppRelease(source: "App Store", version: "3", minimumSystem: "999",
+                                 destination: URL(filePath: "/"), notes: nil, notesURL: nil)
+        let blocked = UpdateRow(app: manual.app, catalog: nil, upgrade: nil, release: listing)
+        let check = UpdateCheck(rows: [manual, current, missing, blocked], warnings: [], date: .now, catalogFailed: false)
+        XCTAssertEqual(check.coverage, [.manual: 1, .current: 1, .unchecked: 1, .incompatible: 1])
+        XCTAssertTrue(check.excluding([manual.app.bundleID.lowercased()]).coverage.isEmpty)
+    }
 }

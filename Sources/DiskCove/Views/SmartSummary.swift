@@ -7,7 +7,7 @@ extension SmartCleanup.Category {
         switch self {
         case .caches: "Temporary app files unchanged for 30 days. Apps may rebuild them."
         case .logs: "Diagnostic records at least 30 days old. Keep any needed for troubleshooting."
-        case .copies, .personalCopies: "Keep the oldest exact copy. Tags and other metadata can differ."
+        case .copies, .personalCopies: "Check each retained path. Change which copy to keep in Scan Options before scanning."
         case .largeFiles: "Check each personal file. Large files and old files may still be useful."
         case .browser: "Saved web resources. Quit browsers first. Pages may load more slowly."
         case .installers: "Setup files at least a week old. Keep offline installers and eject mounted disks."
@@ -91,7 +91,7 @@ struct SmartSummary: View {
                         if let copies = report.duplicates {
                             row(.duplicates, "Exact duplicates",
                                 "\(copies.groups.count.formatted()) \(copies.groups.count == 1 ? "group" : "groups") · one copy kept per group",
-                                copies.groups.reduce(0) { $0 + CopySelection.oldest.savings(in: $1) }, copies.skipped) {
+                                copies.groups.reduce(0) { $0 + copies.copySelection.savings(in: $1) }, copies.skipped) {
                                 workspace.review(copies)
                             }
                         }
@@ -203,6 +203,10 @@ struct SmartSummary: View {
             Text("Ignored paths, device backups, Xcode archives and managed virtual disks are excluded. Similar images need a separate review.")
             if let copies = report.duplicates, !copies.groups.isEmpty {
                 Text("At least one file stays in each of \(copies.groups.count.formatted()) exact duplicate groups.")
+                let protected = copies.groups.filter { $0.copyProtection != nil }.count
+                if protected > 0 {
+                    Text("\(protected) groups have different or unverified metadata. Inspect them in File reports → Exact duplicates.")
+                }
             }
             if !workspace.ignored.urls.isEmpty {
                 Button("Review Ignore List") { workspace.page = .ignored }.buttonStyle(.link)
@@ -279,7 +283,8 @@ struct SmartSummary: View {
                         }
                         Text(shortPath(file.url)).foregroundStyle(.secondary).font(.callout)
                         if let keeper = file.keeper {
-                            Text("Keep · \(shortPath(keeper.url))").font(.callout).foregroundStyle(.secondary).help(keeper.url.path)
+                            let reason = care.options.copySelection.reason(for: keeper)
+                            Text("Keep · \(reason) · \(shortPath(keeper.url))").font(.callout).foregroundStyle(.secondary).help(keeper.url.path)
                         }
                     }.lineLimit(1).truncationMode(.middle).help(file.url.path)
                     Spacer()

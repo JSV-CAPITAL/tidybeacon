@@ -7,6 +7,22 @@ struct Confirmation: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
+            TrashSelectionReview(plan: plan)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Move to Trash", role: .destructive, action: confirm)
+                    .buttonStyle(.borderedProminent).tint(.red)
+            }.controlSize(.large)
+        }.frame(width: 525).padding(25)
+    }
+}
+
+private struct TrashSelectionReview: View {
+    let plan: TrashPlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
             Text("Move \(plan.files.count.formatted()) \(plan.files.count == 1 ? "file" : "files") to Trash?")
                 .font(.title.bold())
             TrashImpact(amount: plan.bytes)
@@ -16,7 +32,7 @@ struct Confirmation: View {
                 Label("Similar images may have different details or edits. Check the image you’re keeping.", systemImage: "photo.stack")
                     .fixedSize(horizontal: false, vertical: true)
             } else if !plan.keepers.isEmpty {
-                Label("Check the copies you’re keeping. Tags, resource forks and other metadata can differ.", systemImage: "doc.on.doc")
+                Label("Review each retained copy. File contents and extended attributes must match again before a move.", systemImage: "doc.on.doc")
                     .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
@@ -38,13 +54,7 @@ struct Confirmation: View {
                     }
                 }.padding(14)
             }.frame(height: min(210, CGFloat(plan.files.count) * 70 + 44)).panel(12)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Move to Trash", role: .destructive, action: confirm)
-                    .buttonStyle(.borderedProminent).tint(.red)
-            }.controlSize(.large)
-        }.frame(width: 525).padding(25)
+        }
     }
 }
 
@@ -82,11 +92,14 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let retry = request.retry {
-                Label("Reviewing \(retry.reviewed) of \(retry.total) skipped items. TidyBeacon checks file use again when you confirm.",
+                Label("Reviewing \(retry.reviewed) of \(retry.total) skipped items. TidyBeacon rechecks eligibility when you confirm.",
                       systemImage: "arrow.clockwise")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             switch request.action {
+            case .retryFiles(let plan, _):
+                TrashSelectionReview(plan: plan)
+                actions("Move to Trash")
             case .smart(let plan):
                 Text("Review selected tasks").font(.title.bold())
                 if let cleanup = plan.cleanup {
@@ -297,6 +310,10 @@ struct ToolConfirmation: View {
                 Text(app.requirements).font(.callout).foregroundStyle(.secondary)
             case .publisher(let app):
                 let minimum = updates?.rows.first { $0.id == update.appURL }?.release?.minimumSystem
+                if app.isDiskImage {
+                    Text("Signed disk image · mounted read-only and ejected before replacement. No installer scripts will run.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Download \(bytes(app.bytes)) from \(app.downloadHost)\(minimum.map { " · macOS \($0) or later" } ?? ""). TidyBeacon checks the signature and compatibility before replacement, then moves the previous copy to Trash.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }

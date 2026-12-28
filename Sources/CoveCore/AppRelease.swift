@@ -71,10 +71,10 @@ public struct AppRelease: Sendable {
         "com.obsproject.obs-studio": .init(name: "OBS", format: .github,
             endpoint: "api.github.com/repos/obsproject/obs-studio/releases/latest", website: "obsproject.com",
             notes: "github.com/obsproject/obs-studio/releases"),
-        "com.knollsoft.Rectangle": .init(name: "Rectangle", format: .sparkle,
-            endpoint: "rectangleapp.com/downloads/updates.xml", website: "rectangleapp.com",
+        PublisherPackage.rectangle.bundleID: .init(name: PublisherPackage.rectangle.name, format: .sparkle,
+            endpoint: PublisherPackage.rectangle.feed, website: "rectangleapp.com",
             notes: "github.com/rxhanson/Rectangle/releases"),
-        "com.colliderli.iina": .init(name: "IINA", format: .sparkle, endpoint: "iina.io/appcast.xml",
+        PublisherPackage.iina.bundleID: .init(name: PublisherPackage.iina.name, format: .sparkle, endpoint: PublisherPackage.iina.feed,
             website: "iina.io", notes: "github.com/iina/iina/releases"),
         PublisherPackage.appCleaner.bundleID: .init(name: PublisherPackage.appCleaner.name, format: .sparkle,
             endpoint: PublisherPackage.appCleaner.feed, website: "freemacsoft.net/appcleaner/",
@@ -236,9 +236,10 @@ public struct AppRelease: Sendable {
                     minimumSystem: minimum, destination: page, notes: nil, notesURL: publisher.notes.flatMap { URL(string: "https://" + $0) },
                     package: package)
         if package == nil {
-            if ["org.m0k.transmission", "eu.exelban.Stats", "app.monitorcontrol.MonitorControl",
-                "com.knollsoft.Rectangle", "com.colliderli.iina"].contains(id) {
-                release.publisherBlock = "Direct updates require a verified ZIP. Use the publisher’s updater for disk images."
+            if PublisherPackage.diskImageSigners.contains(where: { $0.bundleID == id }) {
+                release.publisherBlock = "Direct updates require signed disk images with one matching stable release. Check the app’s own updater."
+            } else if ["org.m0k.transmission", "eu.exelban.Stats", "app.monitorcontrol.MonitorControl"].contains(id) {
+                release.publisherBlock = "This publisher’s disk images aren’t verified for direct installation. Use the app’s own updater."
             } else if PublisherPackage.supported.contains(where: { $0.bundleID == id }) {
                 release.publisherBlock = "This release lacks an unambiguous signed ZIP from the expected source. Check the app’s own updater."
             }
@@ -252,6 +253,7 @@ public struct AppRelease: Sendable {
               let doc = try? XMLDocument(xmlString: xml, options: .nodeLoadExternalEntitiesNever),
               let root = doc.rootElement(), root.name == "rss",
               let channel = root.elements(forName: "channel").first else { return nil }
+        let diskImage = PublisherPackage.diskImageSigners.contains { $0.bundleID == id }
         var newest: (version: AppVersion, display: String, minimum: String?, package: PublisherPackage?)?
         for item in channel.elements(forName: "item") {
             guard let enclosure = item.elements(forName: "enclosure").first else { continue }
@@ -272,7 +274,8 @@ public struct AppRelease: Sendable {
             let minimum = field("minimumSystemVersion")
             guard minimum.map({ AppVersion($0) != nil }) != false else { continue }
             let package: PublisherPackage?
-            if item.elements(forName: "enclosure").count == 1, let minimum, let build = field("version"),
+            if root.elements(forName: "channel").count == 1, item.elements(forName: "enclosure").count == 1,
+               !diskImage || supportedDiskImageFields(metadata), let minimum, let build = field("version"),
                ["version", "shortVersionString", "minimumSystemVersion", "os"].allSatisfy({ (fields["sparkle:" + $0]?.count ?? 0) <= 1 }) {
                 package = PublisherPackage(enclosure: enclosure, id: id, version: text, build: build, minimumSystem: minimum)
             } else {
@@ -281,5 +284,22 @@ public struct AppRelease: Sendable {
             newest = (version, text, minimum, package)
         }
         return newest.map { ($0.display, $0.minimum, $0.package) }
+    }
+
+    // Unknown Sparkle constraints (including phased rollouts and hardware requirements)
+    // leave the disk image advisory until their eligibility checks are implemented.
+    private static func supportedDiskImageFields(_ metadata: [XMLNode]) -> Bool {
+        metadata.allSatisfy { node in
+            guard let name = node.name, name.contains(":") else { return true }
+            guard node.uri == "http://www.andymatuschak.org/xml-namespaces/sparkle" else { return false }
+            switch name {
+            case "sparkle:version", "sparkle:shortVersionString", "sparkle:minimumSystemVersion",
+                 "sparkle:edSignature", "sparkle:dsaSignature", "sparkle:releaseNotesLink",
+                 "sparkle:deltas", "sparkle:os":
+                return true
+            default:
+                return false
+            }
+        }
     }
 }

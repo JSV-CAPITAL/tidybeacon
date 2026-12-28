@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import CoveCore
@@ -127,5 +128,89 @@ final class PublisherRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try resolve(record, restore: true, home: apps.home))
         XCTAssertEqual(apps.inspect(try XCTUnwrap(record.appURL))?.version, "2.0")
         XCTAssertEqual(apps.inspect(stage.appending(path: "Fixture.app"))?.version, "1.0")
+    }
+
+    func testDiskImageRejectsExtraInstallersAndAliases() throws {
+        let root = try fixture()
+        let app = root.appending(path: "Fixture.app")
+        try fm.createDirectory(at: app, withIntermediateDirectories: false)
+        let link = root.appending(path: "Applications")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "/Applications")
+        XCTAssertEqual(try PublisherDiskImage.payload(at: root, appName: signer.name).path, app.path)
+        for name in ["Second.app", ".Hidden.app", "Setup.pkg", "Run me"] {
+            let extra = root.appending(path: name)
+            try Data().write(to: extra)
+            XCTAssertThrowsError(try PublisherDiskImage.payload(at: root, appName: signer.name))
+            try fm.removeItem(at: extra)
+        }
+        try fm.removeItem(at: link)
+        try fm.createSymbolicLink(at: link, withDestinationURL: app)
+        XCTAssertThrowsError(try PublisherDiskImage.payload(at: root, appName: signer.name))
+        try fm.removeItem(at: link)
+        try fm.removeItem(at: app)
+        try fm.createSymbolicLink(at: app, withDestinationURL: root)
+        XCTAssertThrowsError(try PublisherDiskImage.payload(at: root, appName: signer.name))
+    }
+
+    func testUnauthenticatedImageCannotCreateFiles() throws {
+        let stage = try fixture()
+        XCTAssertThrowsError(try PublisherDiskImage.extract(Data("invalid".utf8), into: stage,
+                                                           appName: signer.name, authentic: { _ in false }))
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: stage.path).isEmpty)
+    }
+
+    // Explicit opt-in. Create and mount only a disposable fixture inside the marked run's images directory.
+    func testSignedDiskImageExchangeAndRecovery() throws {
+        guard let path = ProcessInfo.processInfo.environment["TIDYBEACON_TEST_IMAGES"] else {
+            throw XCTSkip("Requires a disposable image directory in the active harness run.")
+        }
+        let images = URL(filePath: path, directoryHint: .isDirectory)
+        let marker = images.deletingLastPathComponent().appending(path: ".harness-run.json")
+        guard images.lastPathComponent == "images", directoryInfo(images) != nil,
+              let metadata = try JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? [String: Any],
+              metadata["schema"] as? String == "harness-run-v1", metadata["owner"] as? String == "codex-harness",
+              metadata["runId"] as? String == images.deletingLastPathComponent().lastPathComponent
+        else { return XCTFail("Missing harness marker") }
+        let home = images.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try fm.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let apps = Applications(home: home, applications: home.appending(path: "Shared"))
+        let parent = home.appending(path: "Applications", directoryHint: .isDirectory)
+        let input = home.appending(path: "input")
+        let slot = UUID()
+        let stage = parent.appending(path: ".TidyBeacon-\(slot.uuidString)", directoryHint: .isDirectory)
+        for folder in [home.appending(path: "Library/Application Support"), parent, stage, input] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let old = try makeApp(parent, version: "1.0", apps: apps)
+        let source = try makeApp(input, version: "2.0", apps: apps)
+        let raw = home.appending(path: "fixture.dmg")
+        let archive = home.appending(path: "signed.dmg")
+        try PublisherUpdate.run("/usr/bin/hdiutil", ["makehybrid", "-hfs", "-o", raw.path, input.path])
+        try PublisherUpdate.run("/usr/bin/hdiutil", ["convert", raw.path, "-format", "UDZO", "-o", archive.path])
+        let data = try Data(contentsOf: archive)
+        let key = Curve25519.Signing.PrivateKey()
+        let signature = try key.signature(for: data)
+        let verifyImage = { (bytes: Data) in key.publicKey.isValidSignature(signature, for: bytes) }
+        XCTAssertThrowsError(try PublisherDiskImage.extract(data + Data([0]), into: stage,
+                                                           appName: signer.name, authentic: verifyImage))
+        XCTAssertThrowsError(try PublisherDiskImage.extract(data, into: stage, appName: "Other", authentic: verifyImage))
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: stage.path).isEmpty)
+        try PublisherDiskImage.extract(data, into: stage, appName: signer.name, authentic: verifyImage)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: stage.path), ["Fixture.app"])
+        let candidate = try XCTUnwrap(apps.inspect(stage.appending(path: "Fixture.app")))
+        XCTAssertTrue(verify(source) && verify(candidate))
+        XCTAssertFalse(PublisherUpdate.trusted(candidate, signer: signer))
+        _ = try PublisherRecovery.begin(old, candidate, signer: signer, slot: slot, apps: apps)
+        XCTAssertThrowsError(try PublisherUpdate.swap(old, candidate) { _ in false }) { error in
+            guard case PublisherError.rolledBack = error else { return XCTFail("Unexpected failure: \(error)") }
+        }
+        XCTAssertEqual(apps.inspect(old.url)?.version, "1.0")
+        try PublisherUpdate.swap(XCTUnwrap(apps.inspect(old.url)), XCTUnwrap(apps.inspect(candidate.url)), verify: verify)
+        let pending = try XCTUnwrap(PublisherRecovery.pending(for: signer, apps: apps))
+        try resolve(pending, restore: true, home: home)
+        XCTAssertEqual(apps.inspect(old.url)?.version, "1.0")
+        XCTAssertEqual(apps.inspect(home.appending(path: "Retired.app"))?.version, "2.0")
+        XCTAssertNil(PublisherRecovery.pending(for: signer, apps: apps))
+        try fm.removeItem(at: home)
     }
 }

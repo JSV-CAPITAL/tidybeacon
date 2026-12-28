@@ -110,7 +110,7 @@ struct ContentView: View {
             Button("Replace Selection", role: .destructive) { workspace.review(report, replacingSelection: true) }
             Button("Cancel", role: .cancel) {}
         } message: { report in
-            Text("You already selected files in \(report.scope.page.rawValue). Opening these Smart Scan results clears that selection. Your files stay in place.")
+            Text("You already selected files in \(report.scope.page.rawValue). Opening these results clears that selection. Your files stay in place.")
         }
         .alert("TidyBeacon", isPresented: Binding(get: { workspace.error != nil }, set: { _ in workspace.error = nil })) {
             Button("OK") { workspace.error = nil }

@@ -11,10 +11,12 @@ struct ToolRequest: Identifiable, Sendable {
         let records: Set<UUID>
         let total: Int
         let reviewed: Int
+        let smartFolders: [URL]?
     }
 
     enum Action: Sendable {
         case smart(CarePlan)
+        case retryFiles(TrashPlan, smart: Bool)
         case uninstall(InstalledApp, Set<URL>)
         case leftovers([ToolItem])
         case browser([ToolItem])
@@ -34,6 +36,8 @@ struct ToolRequest: Identifiable, Sendable {
     func conflicts(with ignored: IgnoreList) -> Bool {
         switch action {
         case .smart(let plan): plan.conflicts(with: ignored)
+        case .retryFiles(let plan, _):
+            plan.files.contains { ignored.overlaps($0.url) } || plan.keepers.values.contains { ignored.overlaps($0.url) }
         case .uninstall(let app, let extras):
             ignored.overlaps(app.url) || extras.contains(where: ignored.overlaps)
         case .leftovers(let items), .ai(let items), .browser(let items), .xcode(let items), .mail(let items), .advanced(let items):
@@ -48,6 +52,7 @@ struct ToolRequest: Identifiable, Sendable {
     var progress: String {
         switch action {
         case .smart: "Preparing selected tasks"
+        case .retryFiles: "Rechecking skipped files before moving to Trash"
         case .uninstall(let app, _): "Checking and uninstalling \(app.name)"
         case .leftovers: "Rechecking apps and moving selected leftovers to Trash"
         case .browser: "Rechecking browsers and moving selected caches to Trash"
@@ -70,9 +75,13 @@ struct ToolRequest: Identifiable, Sendable {
 }
 
 extension ToolRequest {
-    static func review(_ review: CleanupRetry.Review, for group: CleanupRetry) -> Self {
+    static func review(_ review: CleanupRetry.Review, for group: CleanupRetry, smartFolders: [URL]) -> Self {
         let action: Action
+        var roots: [URL]?
         switch review {
+        case .trash(let plan, let smart):
+            action = .retryFiles(plan, smart: smart)
+            if smart { roots = smartFolders }
         case .app(let plan): action = .manageApps(plan)
         case .restore(let files): action = .restore(files)
         case .files(let tool, let items):
@@ -81,14 +90,20 @@ extension ToolRequest {
             case .ai: action = .ai(items)
             case .mail: action = .mail(items)
             case .leftovers: action = .leftovers(items)
+            case .browser: action = .browser(items)
+            case .xcode: action = .xcode(items)
             }
         }
-        return Self(action: action, retry: Retry(id: group.id, records: Set(group.items.map(\.id)), total: group.count, reviewed: review.count))
+        return Self(action: action, retry: Retry(id: group.id, records: Set(group.items.map(\.id)), total: group.count,
+                                                reviewed: review.count, smartFolders: roots))
     }
 
     func skippedItems(in results: [ActivityRecord]) -> [CleanupRetry] {
         guard results.contains(where: { $0.fileUseFailure != nil }) else { return [] }
         switch action {
+        case .retryFiles(let plan, let smart): return CleanupRetry.trash(plan, smart: smart, results: results)
+        case .browser(let items): return CleanupRetry.files(.browser, items, results: results)
+        case .xcode(let items): return CleanupRetry.files(.xcode, items, results: results)
         case .advanced(let items): return CleanupRetry.files(.advanced, items, results: results)
         case .ai(let items): return CleanupRetry.files(.ai, items, results: results)
         case .mail(let items): return CleanupRetry.files(.mail, items, results: results)

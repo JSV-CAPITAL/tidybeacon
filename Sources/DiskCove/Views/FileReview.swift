@@ -27,7 +27,7 @@ struct FileReview: View {
         self.workspace = workspace
         self.report = report
         var initial = FileQuery()
-        if report.scope == .downloads { initial.filter = .all }
+        if report.scope == .downloads || report.targetedRescan { initial.filter = .all }
         _query = State(initialValue: initial)
     }
 
