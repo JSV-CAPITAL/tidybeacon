@@ -18,6 +18,29 @@ public struct InstalledApp: Identifiable, Sendable {
     public var footprint: Int64? {
         CleanupOutcome.total([bytes] + extras.map(\.bytes) + protectedData.map(\.bytes))
     }
+    public var storageBreakdown: [(name: String, bytes: Int64?)] {
+        var rows: [(String, Int64?)] = []
+        if removed == nil { rows.append(("App", bytes)) }
+        for name in ["Caches", "Logs", "Preferences"] {
+            let items = extras.filter { item in
+                let folder = item.url.deletingLastPathComponent().lastPathComponent
+                return name == "Caches" ? !["Logs", "Preferences"].contains(folder) : folder == name
+            }
+            if !items.isEmpty { rows.append((name, CleanupOutcome.total(items.map(\.bytes)))) }
+        }
+        if !protectedData.isEmpty { rows.append(("Protected", CleanupOutcome.total(protectedData.map(\.bytes)))) }
+        return rows
+    }
+
+    public func isRunning(_ check: (String) -> Bool) -> Bool {
+        CleanupRules.running(bundleID, check: check)
+    }
+
+    static func retryReference(url: URL, bundleID: String, directory: Stamp, plist: Stamp) -> Self {
+        Self(url: url, name: url.deletingPathExtension().lastPathComponent, bundleID: bundleID,
+             version: "", declaresSparkle: false, directoryStamp: directory, plistStamp: plist)
+    }
+
     public fileprivate(set) var resettable: [ToolItem] = []
     let directoryStamp: Stamp
     let plistStamp: Stamp
@@ -250,17 +273,18 @@ public struct Applications: Sendable {
         return false
     }
 
-    func related(_ id: String) -> [(URL, String, reset: Bool)] {
+    func related(_ id: String, includeNamed: Bool = true) -> [(URL, String, reset: Bool)] {
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
-        return [
+        var items: [(URL, String, reset: Bool)] = [
             (library.appending(path: "Caches/\(id)", directoryHint: .isDirectory), "Cache", reset: true),
             (library.appending(path: "Logs/\(id)", directoryHint: .isDirectory), "Logs", reset: false),
-            (library.appending(path: "Preferences/\(id).plist", directoryHint: .notDirectory), "Preferences", reset: true),
-            (library.appending(path: "Application Support/\(id)/GPUCache", directoryHint: .isDirectory), "Graphics cache", reset: true),
-            (library.appending(path: "Application Support/\(id)/Cache/Cache_Data", directoryHint: .isDirectory), "Web cache", reset: true),
-            (library.appending(path: "Application Support/\(id)/Code Cache/js", directoryHint: .isDirectory), "JavaScript cache", reset: true),
-            (library.appending(path: "Application Support/\(id)/Code Cache/wasm", directoryHint: .isDirectory), "WebAssembly cache", reset: true)
+            (library.appending(path: "Preferences/\(id).plist", directoryHint: .notDirectory), "Preferences", reset: true)
         ]
+        items += CleanupRules.desktopPaths.map { (supportFolder(id).appending(path: $0.0, directoryHint: .isDirectory), $0.1, true) }
+        if includeNamed, let rule = CleanupRules.desktopApp(id) {
+            items += rule.caches(in: home).map { ($0.url, $0.label, true) }
+        }
+        return items
     }
 
     public func prepare(_ app: InstalledApp, ignoring ignored: IgnoreList = .init()) throws -> InstalledApp {
@@ -276,19 +300,7 @@ public struct Applications: Sendable {
             return review
         }
         review.bundle = bundle
-        review = try collect(review, ignoring: ignored)
-        (review.recoveryOwner, review.recoveryIssue) = try AppRecovery.assess(review, in: self)
-        review.recoveryPaths = []
-        if let owner = review.recoveryOwner {
-            review.recoveryPaths.insert(app.url)
-            for item in review.extras {
-                guard item.recoveryTree != nil, owner.destination(item.url.path, home: home) != nil,
-                      directoryInfo(item.url.deletingLastPathComponent())?.st_uid == getuid(),
-                      item.url.hasDirectoryPath || metadata(item.url).map(FileItem.eligible) == true else { continue }
-                review.recoveryPaths.insert(item.url)
-            }
-        }
-        return review
+        return try collect(review, ignoring: ignored)
     }
 
     // Measuring never creates a removal plan or reusable selection.
@@ -321,9 +333,11 @@ public struct Applications: Sendable {
     func sharesData(_ app: InstalledApp) throws -> Bool {
         let id = app.bundleID.lowercased()
         let inventory = Leftovers(apps: self)
-        guard inventory.permitted(id) else { return true }
+        guard inventory.permitted(id) || CleanupRules.desktopApp(app.bundleID) != nil else { return true }
         let other = try inventory.installedIdentifiers(except: app.url)
         if other.contains(where: { $0 == id || $0.hasPrefix(id + ".") || id.hasPrefix($0 + ".") }) { return true }
+        // Isolated inventories must not consult the host's Launch Services database.
+        guard home.path == FileManager.default.homeDirectoryForCurrentUser.path else { return false }
         return NSWorkspace.shared.urlsForApplications(withBundleIdentifier: app.bundleID).contains {
             $0.path != app.url.path && $0.path != app.removed?.url.path
                 && !AppRemoval(app: app, url: $0).isCurrent(in: self)
@@ -336,17 +350,31 @@ public struct Applications: Sendable {
         review.cacheParents = [:]
         review.resettable = []
         review.protectedData = []
+        review.recoveryPaths = []
         review.sharedData = measureOnly ? false : (try? sharesData(app)) ?? true
         try Task.checkCancellation()
+        if !measureOnly {
+            (review.recoveryOwner, review.recoveryIssue) = try AppRecovery.assess(review, in: self)
+            if review.recoveryOwner != nil, app.removed == nil { review.recoveryPaths.insert(app.url) }
+        }
         let id = app.bundleID
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
+        let direct = Leftovers(apps: self).permitted(id)
         for (url, label, resettable) in related(id) where !ignored.overlaps(url) {
-            if !measureOnly, !review.sharedData, let item = try captureExtra(url, id: id, label: label) {
+            let named = inSupport(url) && extraIdentifier(url) != id
+            if !measureOnly, !review.sharedData, (named ? review.recoveryOwner != nil : direct),
+               let item = try captureExtra(url, id: id, label: label) {
                 if inSupport(url) {
-                    guard let support = directoryInfo(supportFolder(id)),
+                    guard let support = directoryInfo(supportRoot(of: url)),
                           let parent = directoryInfo(url.deletingLastPathComponent()) else { continue }
                     review.cacheParents[url] = (Stamp(support), Stamp(parent))
                 }
+                if let owner = review.recoveryOwner, item.recoveryTree != nil,
+                   owner.destination(item.url.path, home: home) != nil,
+                   directoryInfo(item.url.deletingLastPathComponent())?.st_uid == getuid(),
+                   item.url.hasDirectoryPath || metadata(item.url).map(FileItem.eligible) == true {
+                    review.recoveryPaths.insert(item.url)
+                } else if named { continue }
                 review.extras.append(item)
                 if resettable { review.resettable.append(item) }
             } else if !inSupport(url) {
@@ -357,11 +385,15 @@ public struct Applications: Sendable {
                 review.protectedData.append(ToolItem(url: url, bytes: try ToolItem.allocatedSize(url), label: label))
             }
         }
-        for (relative, label) in [("Application Support/\(id)", "Application Support"),
-                                  ("Containers/\(id)", "Sandbox container"),
-                                  ("HTTPStorages/\(id)", "HTTP storage"),
-                                  ("WebKit/\(id)", "Web data"),
-                                  ("Saved Application State/\(id).savedState", "Saved state")] {
+        var protected = [("Application Support/\(id)", "Application Support"),
+                         ("Containers/\(id)", "Sandbox container"),
+                         ("HTTPStorages/\(id)", "HTTP storage"),
+                         ("WebKit/\(id)", "Web data"),
+                         ("Saved Application State/\(id).savedState", "Saved state")]
+        if let rule = CleanupRules.desktopApp(id) {
+            protected.append(("Application Support/\(rule.folder)", "\(rule.folder) · Application Support"))
+        }
+        for (relative, label) in protected {
             try Task.checkCancellation()
             let url = library.appending(path: relative, directoryHint: .isDirectory)
             guard !ignored.overlaps(url) else { continue }
@@ -369,9 +401,9 @@ public struct Applications: Sendable {
                 if errno != ENOENT { review.protectedData.append(ToolItem(url: url, bytes: nil, label: label)) }
                 continue
             }
-            var size = info.st_uid == getuid() ? try ToolItem.allocatedSize(url) : nil
-            if label == "Application Support", let total = size {
-                let offered = review.extras.filter { inSupport($0.url) }.reduce(0) { $0 + ($1.bytes ?? 0) }
+            var size = info.st_uid == getuid() && info.st_dev == directoryInfo(home)?.st_dev ? try ToolItem.allocatedSize(url) : nil
+            if inSupport(url), let total = size {
+                let offered = review.extras.filter { inSupport($0.url) && supportRoot(of: $0.url) == url }.reduce(0) { $0 + ($1.bytes ?? 0) }
                 size = offered <= total ? total - offered : nil
             }
             review.protectedData.append(ToolItem(url: url, bytes: size, label: label))
@@ -394,12 +426,15 @@ public struct Applications: Sendable {
         home.appending(path: "Library/Application Support/\(id)", directoryHint: .isDirectory)
     }
 
+    func supportRoot(of url: URL) -> URL { supportFolder(extraIdentifier(url)) }
+
     // Finder can rename a cache in Trash. Validate its contents against the original
     // cache kind, and require the same app-specific support folder on return.
     func cacheSupport(_ original: URL, contentsAt url: URL, id: String) -> stat? {
-        let support = supportFolder(id)
+        let support = supportRoot(of: original)
         let parent = original.deletingLastPathComponent()
         guard inSupport(original), related(id).contains(where: { $0.0 == original }),
+              AdvancedStorage(home: home).safe(parent),
               let folder = directoryInfo(url), folder.st_uid == getuid(),
               let owner = directoryInfo(support), owner.st_uid == getuid(), owner.st_dev == folder.st_dev,
               let direct = directoryInfo(parent), direct.st_uid == getuid(), direct.st_dev == folder.st_dev,
@@ -438,11 +473,11 @@ public struct Applications: Sendable {
     }
 
     func validExtra(_ item: ToolItem, app: InstalledApp, isRunning: (String) -> Bool) throws -> Bool {
-        guard !isRunning(app.bundleID) else { return false }
+        guard !app.isRunning(isRunning) else { return false }
         try FileUseChecks.requireIdle(item.url, regularFile: !item.url.hasDirectoryPath)
         guard try !sharesData(app), try captureExtra(item.url, id: app.bundleID, label: item.label) == item else { return false }
         try FileUseChecks.checkCancellation()
-        return !isRunning(app.bundleID)
+        return !app.isRunning(isRunning)
     }
 
     public func uninstall(_ app: InstalledApp, extras: Set<URL>,
@@ -468,11 +503,13 @@ public struct Applications: Sendable {
                     if app.bundle == nil || app.blocked != nil || app.removed != nil || extras.count != selected.count
                         || !extras.isSubset(of: allowed) || !stillInstalled(app) || !bundle.isCurrent() {
                         failure = stale
-                    } else if isRunning(app.bundleID) {
+                    } else if app.isRunning(isRunning) {
                         failure = running
                     } else {
+                        try FileUseChecks.requireIdle(bundle.url)
+                        guard bundle.isCurrent() else { throw CocoaError(.fileReadUnknown) }
                         recovery = try TrashRecovery.recordAppItem(bundle, app: app, home: home, validateApp: {
-                            !isRunning(app.bundleID) && stillInstalled(app)
+                            !app.isRunning(isRunning) && stillInstalled(app)
                         }, move: move)
                         failure = nil
                     }
@@ -481,8 +518,8 @@ public struct Applications: Sendable {
                 } else if try !validExtra(item, app: app, isRunning: isRunning) || metadata(app.url) != nil || errno != ENOENT {
                     failure = "Related item changed or is in use. Kept in place."
                 } else {
-                    recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, validateApp: {
-                        !isRunning(app.bundleID) && metadata(app.url) == nil && errno == ENOENT
+                    recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, movedApp: receipts.first?.recovery?.trashed, validateApp: {
+                        !app.isRunning(isRunning) && metadata(app.url) == nil && errno == ENOENT
                     }, move: move)
                     failure = nil
                 }

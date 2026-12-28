@@ -121,7 +121,7 @@ public struct ItemInsight: Sendable {
         let detail = switch item.label {
         case "Preferences": "These settings match the app’s bundle ID. Removing them may reset the app to defaults."
         case "Logs": "These diagnostics match the app’s bundle ID. Removing them loses the history of past issues."
-        default: "This cache matches the app’s bundle ID. The app may need to fetch or regenerate data the next time it runs."
+        default: "This cache matches the app’s bundle ID or a recognized generated cache layout. The app may need to fetch or regenerate data the next time it runs."
         }
         return Self(.review, source, detail, app.recoveryPaths.contains(item.url) ? .receipt : .finder)
     }

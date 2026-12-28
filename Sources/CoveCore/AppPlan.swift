@@ -58,11 +58,11 @@ extension Applications {
                 guard allowed.contains(item.url),
                       try validExtra(item, app: app, isRunning: isRunning),
                       app.removed?.isCurrent(in: self) ?? (stillInstalled(app) && app.bundle?.isCurrent() == true),
-                      !isRunning(app.bundleID), item.isCurrent() else {
+                      !app.isRunning(isRunning), item.isCurrent() else {
                     return ToolReceipt(item: item, failure: "App, ownership or files changed or in use. Kept in place.")
                 }
                 let recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, validateApp: {
-                    !isRunning(app.bundleID) && (app.removed?.isCurrent(in: self) ?? stillInstalled(app))
+                    !app.isRunning(isRunning) && (app.removed?.isCurrent(in: self) ?? stillInstalled(app))
                 }, move: move)
                 return ToolReceipt(item: item, failure: nil, recovery: recovery)
             } catch let reason as FileUseFailure {

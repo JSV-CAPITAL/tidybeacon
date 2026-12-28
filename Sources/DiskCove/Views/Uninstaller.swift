@@ -212,7 +212,7 @@ struct Uninstaller: View {
         if outdatedOnly { return "Known updates from your last check. Apps without a reliable match are excluded." }
         if copiesOnly { return "Copies share a bundle ID. Review each location before uninstalling." }
         if inactiveOnly { return "Based on Spotlight records. Running apps and unknown dates are excluded." }
-        if order == .footprint { return "Includes Library data, even if shared or protected. Cached app sizes can be up to a day old." }
+        if order == .footprint { return "Includes protected Library data. Duplicate apps are ranked by bundle size alone. Cached app sizes can be up to a day old." }
         return "Open an app for details or check several to uninstall together. Refresh to remeasure cached sizes."
     }
 
@@ -252,7 +252,7 @@ struct Uninstaller: View {
                                                 Text(scanning ? "Checking…" : "Incomplete").foregroundStyle(.secondary)
                                             }
                                             SwiftUI.Group {
-                                                if running.contains(app.bundleID) { Text("Running") }
+                                                if app.isRunning(running.contains) { Text("Running") }
                                                 else if let date = result.lastUsed[app.url] {
                                                     Text("Last used \(date.formatted(date: .abbreviated, time: .omitted))")
                                                 } else { Text("Last use unknown") }
@@ -284,7 +284,7 @@ struct Uninstaller: View {
             Spacer()
             if footprint {
                 let count = visible.filter { result.footprints[$0.url] != nil }.count
-                Text("\(count) \(count == 1 ? "footprint" : "footprints") measured · Shared data can appear twice")
+                Text("\(count) \(count == 1 ? "footprint" : "footprints") measured · Shared data excluded for copies")
             } else if showSizes {
                 let sizes = visible.compactMap { result.sizes[$0.url] }
                 if let total = CleanupOutcome.total(sizes.map(Optional.some)) {
@@ -370,7 +370,7 @@ struct AppReview: View {
             }
             Text(reset
                 ? "Keep the app. Choose caches or preferences to move to Trash. macOS may recreate settings."
-                : "Optional files match the bundle ID. Measured footprints include protected data, which stays in place.")
+                : "Optional files match the bundle ID or a verified app cache. Protected data stays in place.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -395,7 +395,7 @@ struct AppReview: View {
                             workspace.toolRequest = ToolRequest(action: .manageApps(plan))
                         }
                     }.buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(workspace.locked || plan == nil || apps.contains { running.contains($0.bundleID) })
+                        .disabled(workspace.locked || plan == nil || apps.contains { $0.isRunning(running.contains) })
                 }
             }
         }
@@ -417,9 +417,6 @@ struct AppReview: View {
                     else if app.bytes != nil {
                         Text("Partial footprint").foregroundStyle(.secondary)
                     }
-                    if let size = app.bytes {
-                        Text("\(bytes(size)) app").foregroundStyle(.secondary)
-                    }
                 }.fixedSize()
                 if app.removed == nil && !workspace.ignored.overlaps(app.url) {
                     IgnoreButton(workspace: workspace, url: app.url)
@@ -428,17 +425,21 @@ struct AppReview: View {
             }
             Text(shortPath(app.removed?.url ?? app.url)).textSelection(.enabled)
                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text(app.storageBreakdown.map { "\($0.name) \($0.bytes.map(bytes) ?? "unknown")" }.joined(separator: "   ·   "))
+                .font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             if let inventory, apps.count == 1, !workspace.ignored.overlaps(app.url) {
                 AppInformation(app: app, inventory: inventory, workspace: workspace)
             }
             if let blocked = app.blocked {
                 Label(blocked, systemImage: "lock").foregroundStyle(.secondary)
             } else {
-                if running.contains(app.bundleID) {
-                    Label("Quit \(app.name) before continuing.", systemImage: "exclamationmark.triangle")
+                if app.isRunning(running.contains) {
+                    Label("Quit \(app.name) and its helpers before continuing.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
-                if app.removed == nil {
+                if app.removed != nil {
+                    Text("Restore the original app before putting back its eligible files.").font(.callout)
+                } else {
                     if let reason = app.recoveryIssue {
                         Label("Manual recovery in Finder. \(reason)", systemImage: "folder")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

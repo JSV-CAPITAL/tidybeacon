@@ -155,12 +155,15 @@ extension Applications {
                 result.processed += 1
                 guard !ignored.overlaps(app.url), let info = directoryInfo(app.url),
                       Stamp(info) == app.directoryStamp else { continue }
-                if footprint {
+                if footprint, result.copies(of: app).isEmpty {
                     let item = try autoreleasepool { try self.measure(app, ignoring: ignored, bundleSize: result.sizes[app.url]) }
                     result.sizes[app.url] = item.bytes
                     result.footprints[app.url] = item.footprint
                 } else if result.sizes[app.url] == nil {
                     result.sizes[app.url] = try autoreleasepool { try ToolItem.allocatedSize(app.url) }
+                }
+                if footprint, !result.copies(of: app).isEmpty {
+                    result.footprints[app.url] = result.sizes[app.url]
                 }
                 if manager, !result.cached.contains(app.url), let size = result.sizes[app.url] {
                     keep[try BundleSize.key(app)] = BundleSize(bytes: size, date: now)

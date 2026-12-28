@@ -121,7 +121,8 @@ final class Workspace {
     var pendingReview: Report?
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
-    private(set) var cleanupRetries = [CleanupRetry]()
+    var cleanupRetries: [CleanupRetry] { history?.cleanupRetries ?? [] }
+    private(set) var blockingApps = [UUID: String]()
     private(set) var history: ActivityHistory?
     private var loadingHistory: Task<ActivityHistory, Never>?
     private(set) var scanner: CoveCore.Scanner
@@ -185,7 +186,7 @@ final class Workspace {
                 lastOutcome = nil
                 lastRun = nil
                 cleanupSession = nil
-                cleanupRetries.removeAll()
+                blockingApps.removeAll()
                 maintenance.invalidateTrashReminder()
                 trashRevision += 1
             }
@@ -498,16 +499,21 @@ final class Workspace {
     }
 
     func scanMalware(_ scope: MalwareScope) {
-        guard !locked, !maintenance.protection.refreshing else { return }
+        guard !locked, !maintenance.protection.refreshing, rulesAreCurrent() else { return }
         protectionNotice = nil
-        maintenance.protection.unfinished = .init(scope)
+        let target = ProtectionCoverage.Target(scope)
+        let resumable = target == nil || target == .quick
+        if resumable { maintenance.protection.unfinished = .init(scope) }
+        if let target { maintenance.protection.coverage.record(target, .interrupted) }
         runScan(.malware, failed: {
+            if let target { self.maintenance.protection.coverage.record(target, .failed) }
             self.maintenance.protection.history.record(.init(scope), failed: true)
             self.maintenance.protection.inspect(self.malware)
         }) { [malware] scanner, progress in
             try malware.scan(scope, ignoring: scanner.ignored, progress: progress)
         } receive: { report in
-            if !report.needsRetry { self.maintenance.protection.unfinished = nil }
+            if resumable, !report.needsRetry { self.maintenance.protection.unfinished = nil }
+            if let target { self.maintenance.completedRescan(target, report: report) }
             self.acceptMalware(report)
         }
     }
@@ -704,6 +710,17 @@ final class Workspace {
         }
     }
 
+    func dismissSkippedItems(_ group: CleanupRetry) {
+        guard !locked, let history else { return }
+        beginOperation("Dismissing skipped items")
+        Task {
+            self.history = await history.dismissingRetries(Set(group.items.map(\.id)))
+            for item in group.items { blockingApps[item.id] = nil }
+            moving = false
+            startedAt = nil
+        }
+    }
+
     func reviewSkippedItems(_ group: CleanupRetry) {
         guard !locked, rulesAreCurrent(), cleanupRetries.contains(where: { $0.id == group.id }) else { return }
         runScan(.activity) { [history, applications, ignored] _, progress in
@@ -725,7 +742,9 @@ final class Workspace {
         guard toolRequest?.id == request.id, !moving, !scanning else { return }
         toolRequest = nil
         guard rulesAreCurrent() else { return }
-        if let retry = request.retry, !cleanupRetries.contains(where: { $0.id == retry.id }) {
+        if let retry = request.retry, !cleanupRetries.contains(where: {
+            $0.id == retry.id && retry.records.isSubset(of: $0.items.map(\.id))
+        }) {
             error = "The skipped items changed. Review Activity again."
             return
         }
@@ -802,8 +821,8 @@ final class Workspace {
             let change: UpdateQueue.Change = { [self] item, result in
                 await noteUpdate(item, result: result)
             }
-            let results = await Task.detached(priority: .userInitiated) {
-                [self, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] () -> [ActivityRecord] in
+            let (results, holders) = await Task.detached(priority: .userInitiated) {
+                [self, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
                     Task { @MainActor in
                         guard operationStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
@@ -834,7 +853,7 @@ final class Workspace {
                 let checks = FileUseChecks(shouldStop: stopping) {
                     progress(journal?.count ?? 0, "Checking file use…")
                 }
-                return await FileUseChecks.$current.withValue(checks) {
+                let results: [ActivityRecord] = await FileUseChecks.$current.withValue(checks) {
                     switch request.action {
                     case .smart(let plan):
                         return await plan.execute(ignoring: ignored, browsers: browsers, xcode: xcode, mail: mail,
@@ -879,7 +898,18 @@ final class Workspace {
                         catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                     }
                 }
+                return (results, checks.blockingApps)
             }.value
+            var checked = [String: String]()
+            if case .restore(let receipts) = request.action {
+                for file in receipts { checked[file.original.path] = file.trashed.path }
+            }
+            blockingApps.removeAll()
+            for record in results where record.fileUseFailure == .inUse {
+                guard let path = record.detail else { continue }
+                let parent = URL(filePath: path).deletingLastPathComponent().path
+                blockingApps[record.id] = holders[checked[path] ?? path] ?? holders[parent]
+            }
             operationStop = nil
             updateRun = nil
             updatingApps = false
@@ -949,15 +979,8 @@ final class Workspace {
         moveTotal = nil
         count = -1
         await loadHistory()
-        history = await history?.adding(results, completing: journal)
-        if let retry = request?.retry {
-            cleanupRetries.removeAll { $0.id == retry.id }
-        } else {
-            cleanupRetries.removeAll()
-        }
-        if let request, journal?.failed != true {
-            cleanupRetries += request.skippedItems(in: results)
-        }
+        let retries = journal?.failed == true ? [] : request?.skippedItems(in: results) ?? []
+        history = await history?.adding(results, completing: journal, retries: retries)
         if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading
         let current = Disk()

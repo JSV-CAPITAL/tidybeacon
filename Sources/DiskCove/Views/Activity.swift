@@ -6,6 +6,7 @@ struct Activity: View {
     @State private var search = ""
     @State private var clearing = false
     @State private var latestOnly = false
+    @State private var showingSkips = false
     @State private var filter = Filter.all
 
     private enum Filter: String, CaseIterable {
@@ -32,7 +33,10 @@ struct Activity: View {
                     completion(outcome)
                 }
                 if !workspace.cleanupRetries.isEmpty {
-                    retrySkippedItems(workspace.cleanupRetries)
+                    TimelineView(.periodic(from: .now, by: 60)) { _ in
+                        let groups = workspace.cleanupRetries
+                        if !groups.isEmpty { retrySkippedItems(groups) }
+                    }
                 }
                 HStack {
                     Label("Last 30 days", systemImage: "clock.arrow.circlepath").font(.title2.bold())
@@ -71,7 +75,7 @@ struct Activity: View {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes saved paths and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
+                Text("This removes saved paths, skipped items and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
             }
         } else { ProgressView("Loading activity…") }
     }
@@ -79,20 +83,64 @@ struct Activity: View {
     private func retrySkippedItems(_ groups: [CleanupRetry]) -> some View {
         let count = groups.reduce(0) { $0 + $1.count }
         return HStack(spacing: 12) {
-            Label("File-use checks blocked \(count.formatted()) \(count == 1 ? "item" : "items"). Review again before making changes.",
+            Label("File-use checks blocked \(count.formatted()) \(count == 1 ? "item" : "items").",
                   systemImage: "clock.arrow.circlepath")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if groups.count == 1, let group = groups.first {
-                Button("Retry Skipped Items…") { workspace.reviewSkippedItems(group) }
-            } else {
-                Menu("Retry Skipped Items") {
-                    ForEach(groups) { group in
-                        Button("\(group.title) (\(group.count.formatted()))…") { workspace.reviewSkippedItems(group) }
-                    }
-                }.fixedSize()
-            }
+            Button("Retry Skipped Items…") { showingSkips = true }
+                .popover(isPresented: $showingSkips) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Skipped items").font(.title2.bold())
+                        Text("Review one item or a group. You’ll confirm again before anything moves. Dismiss removes the reminder only. Up to 500 skips are kept for seven days.")
+                        if let advice = FileUseChecks.highLoadAdvice {
+                            Label(advice, systemImage: "clock").foregroundStyle(.orange)
+                        }
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(groups) { group in
+                                    Divider()
+                                    HStack {
+                                        VStack(alignment: .leading) {
+                                            Text(verbatim: group.title).font(.headline)
+                                            Text("Expires \(group.expires.formatted())").foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if group.count > 1 { retryActions(group, label: "Review \(group.count)…") }
+                                    }
+                                    ForEach(group.items) { item in
+                                        HStack(spacing: 12) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(verbatim: item.url.path).lineLimit(1).truncationMode(.middle)
+                                                    .help(item.url.path)
+                                                if let name = workspace.blockingApps[item.id] {
+                                                    Text("Open during the last check by \(name)").fontWeight(.medium)
+                                                }
+                                                Text(item.reason.localizedDescription).foregroundStyle(.secondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Spacer()
+                                            if let single = group.selecting(item.id) { retryActions(single, label: "Review…") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.font(.callout).frame(width: 530, height: 380).padding(18)
+                }
         }.disabled(workspace.locked)
+    }
+
+    private func retryActions(_ selection: CleanupRetry, label: String) -> some View {
+        HStack {
+            Button(label) {
+                showingSkips = false
+                workspace.reviewSkippedItems(selection)
+            }
+            Button("Dismiss") {
+                showingSkips = false
+                workspace.dismissSkippedItems(selection)
+            }
+        }.fixedSize()
     }
 
     private func interruption(_ pending: InterruptedCleanup) -> some View {

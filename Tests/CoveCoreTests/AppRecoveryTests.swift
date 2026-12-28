@@ -57,9 +57,8 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertEqual(sign.terminationStatus, 0)
     }
 
-    private func sample(signed: Bool = true, framework: Bool = false) throws -> Sample {
+    private func sample(signed: Bool = true, framework: Bool = false, id: String = "org.example.Fixture") throws -> Sample {
         let home = try fixture()
-        let id = "org.example.Fixture"
         let system = home.appending(path: "Shared", directoryHint: .isDirectory)
         let bundle = home.appending(path: "Applications/Example.app", directoryHint: .isDirectory)
         let contents = bundle.appending(path: "Contents")
@@ -116,6 +115,122 @@ final class AppRecoveryTests: XCTestCase {
         try fm.copyItem(at: trash, to: s.review.url)
         XCTAssertNil(try review(related))
         XCTAssertNil(try review(reset))
+        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
+    }
+
+    func testOpenBundleAndRelaunchedRetryRecheckSignerAndSelection() async throws {
+        let s = try sample()
+        let plan = try XCTUnwrap(AppPlan([s.review], extras: [s.prefs]))
+        let executable = s.review.url.appending(path: "Contents/MacOS/Example")
+        let handle = try FileHandle(forReadingFrom: executable)
+        defer { try? handle.close() }
+        let results = s.apps.execute(plan, isRunning: { _ in false }) { _ in
+            XCTFail("A file held open in the bundle must block the uninstall and its data")
+            return nil
+        }.map(ActivityRecord.tool)
+        XCTAssertEqual(results.first?.fileUseFailure, .inUse)
+        try handle.close()
+        let original = await ActivityHistory.load(home: s.home)
+        _ = await original.adding(results, retries: CleanupRetry.apps(plan, results: results))
+        let history = await ActivityHistory.load(home: s.home)
+        let group = try XCTUnwrap(history.cleanupRetries.first)
+        func review() throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: history, applications: s.apps,
+                             isRunning: { _ in false }, isKnown: { _ in false })
+        }
+        guard case .app(let newPlan) = try review() else { return XCTFail("Missing retry review") }
+        XCTAssertEqual(newPlan.items.map(\.url), [s.review.url])
+        try Data("changed".utf8).write(to: executable)
+        XCTAssertNil(try review())
+        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
+    }
+
+    func testNamedCacheAcrossInventoryUninstallAndRecovery() async throws {
+        let s = try sample(id: "com.figma.Desktop")
+        let named = s.apps.supportFolder("Figma")
+        let direct = s.apps.supportFolder(s.review.bundleID)
+        let cache = named.appending(path: "Code Cache/js", directoryHint: .isDirectory)
+        let gpu = direct.appending(path: "GPUCache", directoryHint: .isDirectory)
+        let design = named.appending(path: "Documents/unique.fig")
+        let logs = s.home.appending(path: "Library/Logs/com.figma.Desktop", directoryHint: .isDirectory)
+        for file in [cache.appending(path: "index"), cache.appending(path: "index-dir/the-real-index"),
+                     gpu.appending(path: "index"), gpu.appending(path: "data_0"), design, logs.appending(path: "old.log")] {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 7, count: 8192).write(to: file)
+        }
+        let app = try s.apps.prepare(s.review)
+        let expected = try [app.url, named, direct, s.cache, s.prefs, logs].map { try XCTUnwrap(ToolItem.allocatedSize($0)) }.reduce(0, +)
+        XCTAssertEqual(app.footprint, expected)
+        XCTAssertEqual(try s.apps.measure(s.review, ignoring: .init()).footprint, expected)
+        XCTAssertEqual(app.storageBreakdown.map(\.name), ["App", "Caches", "Logs", "Preferences", "Protected"])
+        XCTAssertEqual(CleanupOutcome.total(app.storageBreakdown.map(\.bytes)), expected)
+        XCTAssertTrue(app.recoveryPaths.isSuperset(of: [cache, gpu]))
+        XCTAssertNil(AppPlan([app], extras: [named]))
+        XCTAssertNil(AppPlan([app], extras: [design]))
+        let ignore = IgnoreList(paths: [cache.appending(path: "index").path])
+        XCTAssertFalse(try s.apps.prepare(s.review, ignoring: ignore).recoveryPaths.contains(cache))
+        let reset = try XCTUnwrap(AppPlan([app], extras: [cache], reset: true))
+        XCTAssertNotNil(s.apps.execute(reset, isRunning: { $0.hasSuffix(".helper.GPU") }) { _ in
+            XCTFail("An active helper blocks reset")
+            return nil
+        }.first?.failure)
+        let moves = s.apps.execute(app, extras: [cache], isRunning: { _ in false }, move: s.move)
+        XCTAssertEqual(moves.compactMap(\.failure), [])
+        let history = await ActivityHistory.load(home: s.home)
+        _ = await history.adding(moves.map(ActivityRecord.tool))
+        let saved = await ActivityHistory.load(home: s.home)
+        let ready = saved.records.compactMap(\.recovery)
+        XCTAssertEqual(ready.count, 2)
+        let data = try XCTUnwrap(ready.first { $0.original == cache })
+        XCTAssertNil(TrashRecovery.reopen(data.ticket, path: s.apps.supportFolder("Slack").appending(path: "Code Cache/js").path, home: s.home))
+        XCTAssertThrowsError(try data.checkAndRestore(move: true, isRunning: { _ in false }))
+        try XCTUnwrap(ready.first(where: \.isAppBundle)).checkAndRestore(move: true, isRunning: { _ in false })
+        XCTAssertThrowsError(try data.checkAndRestore(move: true, isRunning: { $0.hasSuffix(".helper") }))
+        try data.checkAndRestore(move: true, isRunning: { _ in false })
+        XCTAssertTrue(fm.fileExists(atPath: cache.appending(path: "index").path))
+        XCTAssertTrue(fm.fileExists(atPath: design.path))
+        XCTAssertTrue(fm.fileExists(atPath: gpu.path))
+    }
+
+    func testNamedCacheNeedsSignedOwnerUniqueInstallationAndRecognizedContents() throws {
+        for signed in [false, true] {
+            let s = try sample(signed: signed, id: "notion.id")
+            let root = s.apps.supportFolder("Notion")
+            let cache = root.appending(path: "GPUCache", directoryHint: .isDirectory)
+            try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+            for name in ["index", "data_0"] { try Data("cache".utf8).write(to: cache.appending(path: name)) }
+            let app = try s.apps.prepare(s.review)
+            XCTAssertEqual(app.extras.map(\.url), signed ? [cache] : [])
+            XCTAssertTrue(app.protectedData.contains { $0.url == root })
+            guard signed else { continue }
+            let plan = try XCTUnwrap(AppPlan([app], extras: [cache], reset: true))
+            let copy = s.home.appending(path: "Applications/Copy.app")
+            try fm.copyItem(at: app.url, to: copy)
+            XCTAssertTrue(try s.apps.prepare(s.review).extras.isEmpty)
+            XCTAssertNotNil(s.apps.execute(plan, isRunning: { _ in false }) { _ in
+                XCTFail("A shared copy must protect the cache")
+                return nil
+            }.first?.failure)
+            try fm.removeItem(at: copy)
+            try Data("private".utf8).write(to: cache.appending(path: "notes.md"))
+            XCTAssertTrue(try s.apps.prepare(s.review).extras.isEmpty)
+        }
+    }
+
+    func testChangedSignedAppInTrashStopsRelatedPreferenceMove() throws {
+        let s = try sample()
+        let target = try XCTUnwrap(s.move(s.review.url))
+        let removal = try XCTUnwrap(s.apps.removals(since: [s.review], current: [], ignoring: .init()).first)
+        let review = try s.apps.prepare(removal, ignoring: .init())
+        XCTAssertTrue(review.recoveryPaths.contains(s.prefs))
+        let plan = try XCTUnwrap(AppPlan([review], extras: [s.prefs]))
+        try Data("changed".utf8).write(to: target.appending(path: "Contents/MacOS/Example"))
+        XCTAssertTrue(removal.isCurrent(in: s.apps))
+        let receipts = s.apps.execute(plan, isRunning: { _ in false }) { _ in
+            XCTFail("Changed app must leave the preference in place")
+            return nil
+        }
+        XCTAssertNotNil(receipts.first?.failure)
         XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
     }
 

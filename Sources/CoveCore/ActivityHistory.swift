@@ -69,6 +69,16 @@ public struct ActivityHistory: Sendable {
         let records: [ActivityRecord]
         let lastBatch: UUID?
         let interrupted: InterruptedCleanup?
+        let retryQueue: RetryQueue?
+    }
+
+    // Malformed or newer retry hints must never make unrelated Trash tickets unreadable.
+    private struct RetryQueue: Codable {
+        let groups: [CleanupRetry]
+
+        init(_ groups: [CleanupRetry]) { self.groups = groups }
+        init(from decoder: Decoder) throws { groups = (try? [CleanupRetry](from: decoder)) ?? [] }
+        func encode(to encoder: Encoder) throws { try groups.encode(to: encoder) }
     }
 
     private let file: SupportFile
@@ -79,6 +89,8 @@ public struct ActivityHistory: Sendable {
     private var stamp: Stamp?
     private var readable = true
     public private(set) var records: [ActivityRecord] = []
+    private var retries = [CleanupRetry]()
+    public var cleanupRetries: [CleanupRetry] { retries.filter { $0.expires > .now } }
     public private(set) var warning: String?
     public var canClear: Bool { stamp != nil || pending != nil || (readable && !records.isEmpty) }
     private static let limit = 10_000
@@ -100,11 +112,15 @@ public struct ActivityHistory: Sendable {
             var rows = archive.records.filter { now.timeIntervalSince($0.date) < lifetime }
             for index in rows.indices { try rows[index].reopen(home: home) }
             history.records = rows
+            let saved = archive.retryQueue?.groups ?? []
+            history.retries = CleanupRetry.retained(saved, records: rows, now: now)
             history.lastBatch = archive.lastBatch
             if let notice = archive.interrupted, now.timeIntervalSince(notice.date) < lifetime {
                 history.interrupted = notice
             }
-            if rows.count != archive.records.count { history.save() }
+            if rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
+                history.save()
+            }
             history.recover(now: now)
         } catch {
             history.readable = false
@@ -151,8 +167,17 @@ public struct ActivityHistory: Sendable {
         return next
     }
 
-    public func adding(_ entries: [ActivityRecord], now: Date = .now, completing batch: CleanupJournal? = nil) async -> Self {
+    public func dismissingRetries(_ ids: Set<UUID>) async -> Self {
         var next = self
+        next.retries = cleanupRetries.compactMap { $0.dismissing(ids) }
+        if next.readable { next.save() }
+        return next
+    }
+
+    public func adding(_ entries: [ActivityRecord], now: Date = .now, completing batch: CleanupJournal? = nil,
+                       retries: [CleanupRetry] = []) async -> Self {
+        var next = self
+        next.retries = retries + self.retries
         next.insert(entries, now: now)
         if let batch { next.lastBatch = batch.header.id }
         if next.readable, next.save(), let batch {
@@ -172,6 +197,7 @@ public struct ActivityHistory: Sendable {
         recent.append(contentsOf: records)
         records = Array(recent.lazy.filter { now.timeIntervalSince($0.date) < Self.lifetime }
             .prefix(max(Self.limit, entries.count)))
+        retries = CleanupRetry.retained(retries, records: Array(records.prefix(Self.limit)), now: now)
     }
 
     public func recoverable(cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [ActivityRecord] {
@@ -191,8 +217,16 @@ public struct ActivityHistory: Sendable {
                 if let stamp { try file.forget(stamp) }
                 stamp = nil
             } else {
-                let data = try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit)),
-                                                             lastBatch: lastBatch, interrupted: interrupted))
+                func encoded(_ queue: RetryQueue?) throws -> Data {
+                    try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit)),
+                                                     lastBatch: lastBatch, interrupted: interrupted, retryQueue: queue))
+                }
+                let data = try encoded(retries.isEmpty ? nil : RetryQueue(retries))
+                if data.count > SupportFile.limit, !retries.isEmpty {
+                    stamp = try file.write(encoded(nil), replacing: stamp)
+                    warning = "Activity saved. Skipped items are available for this session only because history is full."
+                    return true
+                }
                 stamp = try file.write(data, replacing: stamp)
             }
             warning = records.count > Self.limit

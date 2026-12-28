@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import os
@@ -21,6 +22,7 @@ public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
 public final class FileUseChecks: Sendable {
     @TaskLocal public static var current: FileUseChecks?
     private let stalled = OSAllocatedUnfairLock(initialState: false)
+    private let holders = OSAllocatedUnfairLock(initialState: [String: (pid: pid_t, checked: Date)]())
     private let stop: @Sendable () -> Bool
     private let progress: @Sendable () -> Void
 
@@ -30,12 +32,45 @@ public final class FileUseChecks: Sendable {
         self.progress = progress
     }
 
+    /// Resolve names after the check, keeping app lookup outside the lsof deadline.
+    public var blockingApps: [String: String] {
+        holders.withLock { $0 }.compactMapValues { holder in
+            guard let sample = AppUsage.read(pid: holder.pid),
+                  let app = NSRunningApplication(processIdentifier: holder.pid),
+                  !app.isTerminated, app.activationPolicy == .regular,
+                  app.bundleURL?.pathExtension == "app", let name = app.localizedName,
+                  let path = ProcessReport.path(holder.pid), path == app.executableURL?.path,
+                  let live = AppUsage.read(pid: holder.pid) else { return nil }
+            return Self.blockingName(name, sample: sample, live: live, checked: holder.checked)
+        }
+    }
+
+    static func blockingName(_ name: String, sample: AppUsage, live: AppUsage, checked: Date) -> String? {
+        let start = Double(sample.startSeconds) + Double(sample.startMicros) / 1_000_000
+        guard start < checked.timeIntervalSince1970, live.sameProcess(as: sample),
+              (1...100).contains(name.utf8.count), !name.contains("/"),
+              name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+              !name.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return name
+    }
+
+    public static var highLoadAdvice: String? {
+        var load = 0.0
+        guard getloadavg(&load, 1) == 1 else { return nil }
+        return highLoadAdvice(load: load, processors: ProcessInfo.processInfo.activeProcessorCount)
+    }
+
+    static func highLoadAdvice(load: Double, processors: Int) -> String? {
+        guard processors > 0, load.isFinite, load > Double(processors) else { return nil }
+        return "System load was high over the last minute. File checks may finish faster after busy tasks settle."
+    }
+
     static func checkCancellation() throws {
         if Task.isCancelled || current?.stop() == true { throw FileUseFailure.cancelled }
     }
 
     static func query(_ paths: [String], shouldStop: () -> Bool, stopOnMatch: Bool,
-                      timeout: Duration = .seconds(25)) throws -> Set<ino_t> {
+                      timeout: Duration = .seconds(25), item: URL? = nil) throws -> Set<ino_t> {
         let operation = current
         func checkStop() throws {
             if Task.isCancelled || shouldStop() || operation?.stop() == true { throw FileUseFailure.cancelled }
@@ -49,11 +84,15 @@ public final class FileUseChecks: Sendable {
         let fd = output.fileHandleForReading.fileDescriptor
         guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { throw FileUseFailure.unverified }
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-nPl", "-Fi"] + paths
+        // The caller already supervises a disposable process. Avoid a fork and IPC for
+        // each filesystem lookup without suppressing warnings or excluding any handles.
+        task.arguments = ["-nPl", "-O", "-Fi"] + paths
         task.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = output
         task.standardError = output
+        let deadline = ContinuousClock.now + timeout
+        let checked = Date.now
         do { try task.run() }
         catch { throw FileUseFailure.unverified }
         defer {
@@ -61,10 +100,10 @@ public final class FileUseChecks: Sendable {
                 task.terminate()
                 for _ in 0..<10 where task.isRunning { Thread.sleep(forTimeInterval: 0.01) }
                 if task.isRunning { _ = kill(task.processIdentifier, SIGKILL) }
-                task.waitUntilExit()
+                // A blocked kernel call may outlast SIGKILL. Foundation reaps asynchronously.
+                for _ in 0..<10 where task.isRunning { Thread.sleep(forTimeInterval: 0.01) }
             }
         }
-        let deadline = ContinuousClock.now + timeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
@@ -78,7 +117,9 @@ public final class FileUseChecks: Sendable {
             if n > 0 {
                 guard data.count + n <= 8_388_608 else { throw FileUseFailure.unverified }
                 data.append(contentsOf: buffer.prefix(n))
-                if stopOnMatch, let open = parseOpenInodes(data, status: 0), !open.isEmpty {
+                if stopOnMatch, let open = parseOpenInodes(data, status: 0, onMatch: { pid in
+                    if let item { operation?.holders.withLock { $0[item.path] = (pid, checked) } }
+                }), !open.isEmpty {
                     throw FileUseFailure.inUse
                 }
             } else if n < 0 && errno != EAGAIN && errno != EINTR {
@@ -114,9 +155,10 @@ public final class FileUseChecks: Sendable {
             guard !regularFile || FileItem.capture(item) != nil else { throw FileUseFailure.unverified }
             return Stamp(info)
         }
+        current?.holders.withLock { $0[url.path] = nil }
         let before = try urls.map(identity)
         let paths = regularFile ? ["--", url.path] : urls.flatMap { ["+D", $0.path] }
-        guard try query(paths, shouldStop: shouldStop, stopOnMatch: true).isEmpty else { throw FileUseFailure.inUse }
+        guard try query(paths, shouldStop: shouldStop, stopOnMatch: true, item: url).isEmpty else { throw FileUseFailure.inUse }
         guard try urls.map(identity) == before else { throw FileUseFailure.unverified }
         guard !shouldStop(), !Task.isCancelled, current?.stop() != true else { throw FileUseFailure.cancelled }
     }
@@ -127,17 +169,19 @@ func directoryIsIdle(_ dir: URL, regularFile: Bool = false, shouldStop: () -> Bo
 }
 
 // lsof +D can report open files AND exit 1 if another path had no match.
-func parseOpenInodes(_ data: Data, status: Int32) -> Set<ino_t>? {
+func parseOpenInodes(_ data: Data, status: Int32, onMatch: (pid_t) -> Void = { _ in }) -> Set<ino_t>? {
     if data.isEmpty { return status == 1 ? [] : nil }
     guard status == 0 || status == 1, data.last == 10,
           let text = String(data: data, encoding: .ascii) else { return nil }
     var inodes = Set<ino_t>()
+    var firstPID: pid_t?
     enum Field { case pid, file, inode }
     var last: Field?
     for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
         switch line.first {
         case "p" where last == nil || last == .inode:
-            guard Int32(line.dropFirst()) != nil else { return nil }
+            guard let pid = pid_t(line.dropFirst()), pid >= 0 else { return nil }
+            if firstPID == nil { firstPID = pid }
             last = .pid
         case "f" where last == .pid || last == .inode:
             guard line.count > 1 else { return nil }
@@ -149,5 +193,7 @@ func parseOpenInodes(_ data: Data, status: Int32) -> Set<ino_t>? {
         default: return nil
         }
     }
-    return last == .inode ? inodes : nil
+    guard last == .inode, let firstPID else { return nil }
+    onMatch(firstPID)
+    return inodes
 }

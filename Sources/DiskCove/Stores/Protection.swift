@@ -4,6 +4,9 @@ import CoveCore
 @MainActor @Observable
 final class Protection {
     private let defaults: UserDefaults
+    var coverage: ProtectionCoverage {
+        didSet { defaults.set(try? JSONEncoder().encode(coverage), forKey: "protectionCoverage") }
+    }
     var history: ProtectionHistory {
         didSet { defaults.set(try? JSONEncoder().encode(history), forKey: "protectionHistory") }
     }
@@ -28,6 +31,9 @@ final class Protection {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        coverage = defaults.data(forKey: "protectionCoverage").flatMap {
+            $0.count <= 4096 ? try? JSONDecoder().decode(ProtectionCoverage.self, from: $0) : nil
+        } ?? ProtectionCoverage()
         history = defaults.data(forKey: "protectionHistory").flatMap {
             try? JSONDecoder().decode(ProtectionHistory.self, from: $0)
         } ?? ProtectionHistory()

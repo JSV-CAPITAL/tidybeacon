@@ -37,19 +37,22 @@ public struct TrashRecovery: Identifiable, Sendable {
             return Self(original: original, trashed: bin.appending(component: ticket.name,
                         directoryHint: original.hasDirectoryPath ? .isDirectory : .notDirectory), ticket: ticket)
         }
-        guard ticket.support == nil, path.hasPrefix(home.path + "/") else { return nil }
+        guard path.hasPrefix(home.path + "/") else { return nil }
         let parts = path.dropFirst(home.path.count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2, parts.allSatisfy(safe) else { return nil }
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
         if let tree = ticket.tree {
             let original = URL(filePath: path, directoryHint: .isDirectory)
+            let desktop = AdvancedStorage(home: home).desktopCache(at: original) != nil
             guard tree.count == 32, original.path == path, path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  ticket.support == nil || desktop,
                   BrowserStorage(home: home).browser(for: original) != nil || XcodeStorage(home: home).isOutputPath(original)
-                    || AdvancedStorage(home: home).desktopCache(at: original) != nil
+                    || desktop
             else { return nil }
             return Self(original: original, trashed: bin.appending(component: ticket.name, directoryHint: .isDirectory), ticket: ticket)
         }
-        guard !parts.dropLast().contains(where: { ["applications", "node_modules", "deriveddata", "vendor"].contains($0.lowercased()) })
+        guard ticket.support == nil,
+              !parts.dropLast().contains(where: { ["applications", "node_modules", "deriveddata", "vendor"].contains($0.lowercased()) })
         else { return nil }
         if parts[0].lowercased() == "library" {
             let mail = ["Library", "Containers", "com.apple.mail", "Data", "Library", "Mail Downloads"]
@@ -77,6 +80,12 @@ public struct TrashRecovery: Identifiable, Sendable {
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
         guard let directory = directoryInfo(parent), directory.st_uid == getuid(),
               let before = directoryInfo(item.url), before.st_uid == getuid() else { throw RecoveryError.changed }
+        var support: Stamp?
+        if let cache = AdvancedStorage(home: home).desktopCache(at: item.url) {
+            guard let folder = AppRecovery.inventory(home).cacheSupport(item.url, contentsAt: item.url, id: cache.bundle),
+                  Stamp(before) == item.rootStamp, item.isCurrent() else { throw RecoveryError.cache }
+            support = Stamp(folder)
+        }
         // A successful move can still lack a receipt, e.g. linked frameworks or an inaccessible Trash.
         guard let target = try move(item.url), let tree = item.recoveryTree, target.isFileURL,
               target.deletingLastPathComponent().pathComponents == bin.pathComponents,
@@ -84,7 +93,7 @@ public struct TrashRecovery: Identifiable, Sendable {
               let after = directoryInfo(target), sameObject(Stamp(before), after),
               let current = directoryInfo(parent), sameObject(Stamp(directory), current) else { return nil }
         let ticket = Ticket(id: UUID(), name: target.lastPathComponent, parent: Stamp(directory),
-                            file: Stamp(after), size: after.st_size, tree: tree)
+                            file: Stamp(after), size: after.st_size, tree: tree, support: support)
         return reopen(ticket, path: item.url.path, home: home)
     }
 
@@ -190,7 +199,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         else { throw RecoveryError.occupied }
         let home = trashed.deletingLastPathComponent().deletingLastPathComponent()
         if let owner = ticket.app {
-            guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
+            guard !CleanupRules.running(owner.bundleID, check: isRunning) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
             if move { try FileUseChecks.requireIdle(trashed, regularFile: !isFolder) }
             if !isAppBundle, let tree = ticket.tree {
                 guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
@@ -205,14 +214,10 @@ public struct TrashRecovery: Identifiable, Sendable {
             } else {
                 guard try owner.matches(isAppBundle ? trashed : owner.bundle, home: home) else { throw RecoveryError.app }
             }
-            guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
+            guard !CleanupRules.running(owner.bundleID, check: isRunning) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
             if move, !isAppBundle {
                 guard let installed = directoryInfo(owner.bundle), Self.sameObject(owner.directory, installed)
                 else { throw RecoveryError.app }
-                if let support = ticket.support {
-                    guard let folder = directoryInfo(AppRecovery.inventory(home).supportFolder(owner.bundleID)),
-                          Self.sameObject(support, folder) else { throw RecoveryError.cache }
-                }
             }
         } else if let tree = ticket.tree {
             let browsers = BrowserStorage(home: home)
@@ -223,12 +228,17 @@ public struct TrashRecovery: Identifiable, Sendable {
                 guard browsers.safe(original.deletingLastPathComponent()) else { throw RecoveryError.changed }
                 guard !browser.bundleIDs.contains(where: isRunning) else { throw RecoveryError.busy(browser.name) }
             } else if let cache = advanced.desktopCache(at: original) {
-                guard advanced.safe(original.deletingLastPathComponent()) else { throw RecoveryError.changed }
+                guard AppRecovery.inventory(home).cacheSupport(original, contentsAt: trashed, id: cache.bundle) != nil
+                else { throw RecoveryError.cache }
                 guard !cache.running(isRunning) else { throw RecoveryError.busy("the app and its helpers") }
             } else {
                 guard XcodeStorage(home: home).validParent(of: original) else { throw RecoveryError.changed }
                 guard !xcodeBusy() else { throw RecoveryError.build }
             }
+        }
+        if let support = ticket.support {
+            guard let folder = directoryInfo(AppRecovery.inventory(home).supportRoot(of: original)),
+                  Self.sameObject(support, folder) else { throw RecoveryError.cache }
         }
         guard move else { return }
         let held = openat(from, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)

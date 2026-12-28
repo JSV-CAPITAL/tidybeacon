@@ -65,7 +65,7 @@ struct LeftoverReview: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 if showUnconfirmed && !result.unconfirmed.isEmpty {
-                    Label("Only one location matched. These settings or caches may still be in use.", systemImage: "lock")
+                    Label("A single location or named cache cannot establish ownership. These files stay protected.", systemImage: "lock")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     ScrollView {
                         LazyVStack(spacing: 0) {

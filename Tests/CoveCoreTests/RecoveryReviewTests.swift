@@ -60,9 +60,13 @@ final class RecoveryReviewTests: XCTestCase {
             TrashRecovery.restore(files, ignoring: .init())
         }
         XCTAssertEqual(results.compactMap(\.fileUseFailure), [.cancelled, .cancelled, .cancelled])
-        let retry = try XCTUnwrap(CleanupRetry.restore(files, results: results).first)
+        history = await history.adding(results, retries: CleanupRetry.restore(files, results: results))
+        history = await ActivityHistory.load(home: home)
+        let retry = try XCTUnwrap(history.cleanupRetries.first)
+        XCTAssertEqual(retry.count, 3)
         try Data("Keep".utf8).write(to: files[1].original)
         history = await history.adding([.init(.restore, title: "Resolved", receipt: files[2])])
+        XCTAssertEqual(history.cleanupRetries.first?.count, 2)
         let result = try retry.review(ignoring: .init(), history: history,
                                       applications: Applications(home: home, applications: home.appending(path: "Apps")),
                                       isRunning: { _ in false }, isKnown: { _ in false })

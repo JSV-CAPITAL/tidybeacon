@@ -93,7 +93,7 @@ public struct Leftovers: Sendable {
     private func evidence(_ id: String, minimum: Int = 2) throws -> [ToolItem] {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         var paths = [(URL, String)]()
-        for (url, label, _) in apps.related(id) {
+        for (url, label, _) in apps.related(id, includeNamed: false) {
             guard directoryInfo(url.deletingLastPathComponent()) != nil else {
                 if errno == ENOENT { continue }
                 return []
@@ -148,13 +148,24 @@ public struct Leftovers: Sendable {
         }
         var items = [ToolItem]()
         var unconfirmed = [URL]()
+        // A mapped folder cannot corroborate another location without the owner bundle.
+        if includeUnconfirmed {
+            let cutoff = Date().addingTimeInterval(-30 * 86_400)
+            for cache in AdvancedStorage(home: apps.home).desktopCaches {
+                try Task.checkCancellation()
+                guard !installed.contains(namespace(cache.bundle)), !ignored.overlaps(cache.url),
+                      let item = try apps.captureExtra(cache.url, id: cache.bundle, label: cache.label),
+                      item.modified <= cutoff, !cache.running(isKnown) else { continue }
+                unconfirmed.append(cache.url)
+            }
+        }
         var skipped = 0
         for key in ids.keys.sorted() {
             try Task.checkCancellation()
             // On case-insensitive volumes a spelling mismatch could offer the same file twice.
             guard let names = ids[key], let id = names.first, names.count >= 2 || reviewable.contains(id),
                   names.allSatisfy({ $0 == id }) else { skipped += 1; continue }
-            guard !apps.related(id).contains(where: { ignored.overlaps($0.0) }) else { continue }
+            guard !apps.related(id, includeNamed: false).contains(where: { ignored.overlaps($0.0) }) else { continue }
             if names.count == 1 {
                 // A single location never produces selectable items, even for several support caches.
                 let possible = try evidence(id, minimum: 1)
@@ -185,7 +196,7 @@ public struct Leftovers: Sendable {
             let url = item.url
             let id = apps.extraIdentifier(url)
             do {
-                guard permitted(id), apps.related(id).contains(where: { $0.0 == url }) else {
+                guard permitted(id), apps.related(id, includeNamed: false).contains(where: { $0.0 == url }) else {
                     return ToolReceipt(item: item, failure: "This path isn’t eligible for leftover cleanup.")
                 }
                 let current = try evidence(id, minimum: remaining[id] == nil ? 2 : 1)

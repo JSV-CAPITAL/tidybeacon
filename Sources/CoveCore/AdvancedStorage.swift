@@ -73,13 +73,8 @@ public struct AdvancedStorage: Sendable {
     }
 
     // Reuse the assistant cache validator for the same generated Electron layouts.
-    private var desktopCaches: [AIStorage.AssistantCache] {
-        CleanupRules.desktopApps.flatMap { app in
-            CleanupRules.desktopPaths.map { path in
-                let url = home.appending(path: "Library/Application Support/\(app.folder)/\(path)", directoryHint: .isDirectory)
-                return AIStorage.AssistantCache(url: url, label: "\(app.folder) · \(path)", bundle: app.bundle, network: false)
-            }
-        }
+    var desktopCaches: [AIStorage.AssistantCache] {
+        CleanupRules.desktopApps.flatMap { $0.caches(in: home) }
     }
 
     func desktopCache(at url: URL) -> AIStorage.AssistantCache? {
@@ -89,6 +84,7 @@ public struct AdvancedStorage: Sendable {
     func desktopCache(_ cache: AIStorage.AssistantCache, isRunning: (String) -> Bool) throws -> ToolItem? {
         let marker = cache.url.lastPathComponent == "GPUCache" ? "data_0" : "index-dir/the-real-index"
         guard !cache.running(isRunning), safe(cache.url), FileItem.capture(cache.url.appending(path: marker)) != nil,
+              AppRecovery.inventory(home).cacheSupport(cache.url, contentsAt: cache.url, id: cache.bundle) != nil,
               let item = try AIStorage(home: home, now: now).inspectCache(cache), !cache.running(isRunning) else { return nil }
         return item
     }

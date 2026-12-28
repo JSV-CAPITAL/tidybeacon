@@ -63,7 +63,7 @@ final class Maintenance {
     var canRefreshIntegrity: Bool { !integrityUnreadable && !checkingMalware && !running && !checkingVersions }
     @ObservationIgnored private var integrityWatch: MalwareWatch?
     @ObservationIgnored private var integrityChanges = MalwareChanges()
-    @ObservationIgnored private var nextIntegrity = Date.distantPast
+    private var nextIntegrity = Date.distantPast
     private enum Check: Hashable {
         case quick, downloads, applications, folder(WatchedFolder)
 
@@ -89,6 +89,7 @@ final class Maintenance {
     private var enabledWatches: [Check] {
         (watchDownloads ? [.downloads] : []) + (watchApps ? [.applications] : []) + watchedFolders.map(Check.folder)
     }
+    private var currentWatch: Check?
     private var lastWatch: [Check: Date] = [:]
     private var summariesByWatch: [Check: String] = [:]
     @ObservationIgnored private var watches: [Check: MalwareWatch] = [:]
@@ -420,6 +421,7 @@ final class Maintenance {
         let changes = integrityChanges
         let ignored = workspace.ignored
         checkingIntegrity = true
+        protection.coverage.record(.integrity, .interrupted)
         let job = Task.detached(priority: .background) { [integrityHistory, apps = workspace.applications,
                                                            startup = workspace.startup, verifier = workspace.integrity] in
             try integrityHistory.refreshing(applications: apps, startup: startup, verifier: verifier,
@@ -443,11 +445,16 @@ final class Maintenance {
                         body: "Open App Integrity to review app or helper changes. This is a signature check only.",
                         since: latest.date)
                 }
+                let changesFound = history.notices.filter { item in !integrityHistory.notices.contains { $0.id == item.id } }
+                let partial = history.unavailable > 0 || history.incompleteHelpers
+                protection.coverage.record(.integrity, partial ? .comparison : .complete,
+                                           checked: history.checked, alerts: changesFound.count)
                 integrityHistory = history
                 integrityProblem = nil
                 integrityChanges.acknowledge(through: changes.latestID, scanned: changes)
                 nextIntegrity = .now + 900
             } catch {
+                protection.coverage.record(.integrity, .failed)
                 integrityProblem = "Couldn’t complete the check or save results. Previous history kept. Retry after installations finish."
                 nextIntegrity = .now + 900
             }
@@ -753,6 +760,9 @@ final class Maintenance {
         scan = Task {
             for (action, scope) in scopes {
                 guard !Task.isCancelled else { return }
+                currentWatch = action
+                let target = coverageTarget(action)
+                protection.coverage.record(target, .interrupted)
                 let started = Date()
                 let through = MalwareWatch.currentID
                 let batch = changes[action] ?? .init()
@@ -764,6 +774,7 @@ final class Maintenance {
                 guard ignored == workspace.ignored else { break }
                 switch result {
                 case .success(let report):
+                    protection.coverage.record(target, .init(report), checked: report.checked, alerts: report.findings.count)
                     lastWatch[action] = started
                     let reasons = MalwareReport.Skip.allCases.compactMap { reason in
                         report.skipCounts[reason].map { "\(reason.rawValue) · \($0)" }
@@ -802,6 +813,7 @@ final class Maintenance {
                                                  : "Don’t open flagged items. Review findings in Malware Scan.", since: started)
                     }
                 case .failure(let error):
+                    protection.coverage.record(target, .failed)
                     protection.history.record(.init(scope), failed: true)
                     if case .folder(let folder) = action, !folder.valid(home: home, ignoring: ignored) {
                         watches[action] = nil
@@ -815,6 +827,7 @@ final class Maintenance {
                         body: "Open Malware Scan to review access, the engine and signatures.", since: started)
                 }
             }
+            currentWatch = nil
             checkingMalware = false
             scan = nil
             // The debounce timer may have fired while another folder was still scanning.
@@ -830,6 +843,7 @@ final class Maintenance {
         scan = nil
         if checkingIntegrity { checkingIntegrity = false; return }
         if checkingMalware {
+            currentWatch = nil
             checkingMalware = false
             return
         }
@@ -854,5 +868,94 @@ final class Maintenance {
         workspace.accept(pending, background: true)
         workspace.showResults(.overview)
         dismissReminder()
+    }
+}
+
+extension Maintenance {
+    private func coverageTarget(_ action: Check) -> ProtectionCoverage.Target {
+        switch action {
+        case .quick: .quick
+        case .downloads: recursiveDownloads ? .nestedDownloads : .downloads
+        case .applications: .applications
+        case .folder(let folder): folder.target
+        }
+    }
+
+    var coverageTargets: [ProtectionCoverage.Target] {
+        (monitorIntegrity ? [.integrity] : []) + (malwareSchedule == .off ? [] : [.quick]) +
+            enabledWatches.map(coverageTarget)
+    }
+
+    func coverageTitle(_ target: ProtectionCoverage.Target) -> String {
+        if let folder = watchedFolders.first(where: { $0.target == target }) { return shortPath(folder.url) }
+        return target.title
+    }
+
+    func coverageTiming(_ target: ProtectionCoverage.Target, at now: Date) -> (next: String, issue: String?, active: Bool) {
+        func expected(_ date: Date?) -> String {
+            guard let date, date != .distantPast else { return "When idle" }
+            if date <= now { return now.timeIntervalSince(date) > 60 ? "Overdue · waiting for idle time" : "Due when idle" }
+            return date.formatted(date: .abbreviated, time: .standard)
+        }
+        if target == .integrity {
+            let issue = integrityProblem ?? (integrityEventsUnavailable ? "File events unavailable. Periodic checks only." : nil)
+            return (integrityUnreadable ? "Paused" : expected(nextIntegrity), issue, checkingIntegrity)
+        }
+        guard let action = ([Check.quick] + enabledWatches).first(where: { coverageTarget($0) == target }) else {
+            return ("Off", nil, false)
+        }
+        if let reason = ProtectionCoverage.Outcome.engineIssue(installed: protection.installed, signatures: protection.signatures) {
+            return ("Paused", reason.message, false)
+        }
+        if let retry = retries[action] {
+            return (retry.until == .distantFuture ? "Paused" : expected(retry.until), retry.message, currentWatch == action)
+        }
+        if action == .quick { return (expected(nextMalware), nil, currentWatch == action) }
+        let issue: String?
+        if watchUnavailable.contains(action) { issue = "File events unavailable. Periodic checks only." }
+        else if eventGap.contains(action) { issue = "Missed events. Catch-up pending." }
+        else if action == .applications && missedAppEvents { issue = "Missed app events. Rescan to include older app files." }
+        else { issue = nil }
+        let interval: TimeInterval = if case .folder = action { 900 } else { 60 }
+        let next = changes[action] == nil ? expected(lastWatch[action].map { $0 + interval }) : "Queued when idle"
+        return (next, issue, currentWatch == action)
+    }
+
+    var coverageBusy: Bool { running || checkingVersions || checkingIntegrity || checkingMalware || protection.refreshing }
+
+    func rescan(_ target: ProtectionCoverage.Target, workspace: Workspace) {
+        guard !workspace.locked, !coverageBusy, !helper.isChecking, coverageTargets.contains(target),
+              workspace.ignored == IgnoreList(defaults: defaults) else {
+            workspace.error = "Monitoring settings changed or another check is running. Review settings and retry."
+            return
+        }
+        if target == .integrity {
+            pollIntegrity(workspace, force: true)
+            return
+        }
+        protection.inspect(workspace.malware)
+        guard protection.ready, !MalwareScanner.running else {
+            workspace.error = "Check ClamAV availability and signatures, then retry."
+            return
+        }
+        guard let scope = workspace.malware.rescanScope(target, enabled: Set(coverageTargets),
+            folders: watchedFolders, ignoring: workspace.ignored) else {
+            protection.coverage.record(target, .invalidFolder)
+            workspace.error = ProtectionCoverage.Outcome.invalidFolder.message
+            return
+        }
+        workspace.scanMalware(scope)
+    }
+
+    func completedRescan(_ target: ProtectionCoverage.Target, report: MalwareReport) {
+        protection.coverage.record(target, .init(report), checked: report.checked, alerts: report.findings.count)
+        if target == .applications, !report.partial { missedAppEvents = false }
+    }
+
+    func clearCoverage() throws {
+        guard !coverageBusy, !helper.isChecking else { throw CocoaError(.fileLocking) }
+        try helper.clearCoverage()
+        helperStatus = helper.status
+        protection.coverage = ProtectionCoverage()
     }
 }

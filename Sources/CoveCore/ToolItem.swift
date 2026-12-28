@@ -44,6 +44,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
     public let label: String
     public let modified: Date
     private let signature: SHA256.Digest?
+    var retryIdentity: Data? { signature.map { Data($0) } }
     private(set) var recoveryTree: Data?
     private(set) var rootStamp: Stamp?
 
@@ -99,7 +100,19 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         }
         guard let bytes else { return nil }
         // Moving the whole folder changes its name and ctime, but not its descendants' identities.
+        // Bind a review to its containing directory while allowing unrelated sibling moves.
+        let parent = url.deletingLastPathComponent()
+        let support = parent.deletingLastPathComponent()
+        var folders = [parent]
+        // Moving a whole Code Cache directory can preserve its children and their direct parent.
+        if support.deletingLastPathComponent().lastPathComponent == "Application Support",
+           CleanupRules.desktopFolders.contains(support.lastPathComponent) { folders.append(support) }
         var full = digest
+        for folder in folders {
+            guard let info = directoryInfo(folder) else { return nil }
+            let stamp = Stamp(info)
+            full.update(data: Data("\(stamp.device):\(stamp.inode):\(stamp.birth):\(stamp.birthNanos):\(info.st_uid)\n".utf8))
+        }
         full.update(data: rootRecord)
         var item = ToolItem(url: url, bytes: bytes, label: label, modified: modified, signature: full.finalize())
         item.rootStamp = rootStamp

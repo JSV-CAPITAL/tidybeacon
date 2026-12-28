@@ -4,6 +4,38 @@ import XCTest
 @testable import CoveCore
 
 final class FileUseTests: XCTestCase {
+    func testOnlyCompleteMatchesIdentifyAnOpenProcess() {
+        var holders = [pid_t]()
+        let match = "p42\nf2\ni7\np55\nf4\ni8\n"
+        XCTAssertEqual(parseOpenInodes(Data(match.utf8), status: 0) { holders.append($0) }, [7, 8])
+        XCTAssertNil(parseOpenInodes(Data((match + "warning\n").utf8), status: 1) { holders.append($0) })
+        XCTAssertNil(parseOpenInodes(Data("p57\nf4\n".utf8), status: 0) { holders.append($0) })
+        XCTAssertEqual(parseOpenInodes(Data(), status: 1) { holders.append($0) }, [])
+        XCTAssertEqual(holders, [42])
+        XCTAssertTrue(FileUseChecks().blockingApps.isEmpty)
+    }
+
+    func testBlockingAppRejectsReusedPIDsAndUnsafeNames() {
+        func sample(_ start: UInt64) -> AppUsage {
+            AppUsage(pid: 42, startSeconds: start, startMicros: 1, sampled: 100, busy: 1, residentBytes: 1)
+        }
+        let checked = Date(timeIntervalSince1970: 20)
+        let old = sample(10), new = sample(21)
+        XCTAssertEqual(FileUseChecks.blockingName("Editor", sample: old, live: old, checked: checked), "Editor")
+        XCTAssertNil(FileUseChecks.blockingName("Editor", sample: old, live: new, checked: checked))
+        XCTAssertNil(FileUseChecks.blockingName("Editor", sample: new, live: new, checked: checked))
+        for name in ["", "  ", "/bin/tool", "Editor\nOther", "Text\u{202E}hidden", String(repeating: "x", count: 101)] {
+            XCTAssertNil(FileUseChecks.blockingName(name, sample: old, live: old, checked: checked))
+        }
+    }
+
+    func testLoadAdviceRequiresAnElevatedKnownReading() {
+        XCTAssertNil(FileUseChecks.highLoadAdvice(load: .nan, processors: 8))
+        XCTAssertNil(FileUseChecks.highLoadAdvice(load: 20, processors: 0))
+        XCTAssertNil(FileUseChecks.highLoadAdvice(load: 8, processors: 8))
+        XCTAssertNotNil(FileUseChecks.highLoadAdvice(load: 20, processors: 8))
+    }
+
     func testAmbiguityAndPermissionsNeverApprove() {
         for (output, status, reason) in [
             ("", 0, FileUseFailure.unverified), ("p1\nf2\ni7", 1, .unverified),

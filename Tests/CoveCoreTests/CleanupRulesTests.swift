@@ -64,6 +64,62 @@ final class CleanupRulesTests: XCTestCase {
                                    moveFile: reject, moveFolder: reject).first?.failure)
     }
 
+    func testDesktopInventoryAndSmartScanAgreeWithoutDuplicatingPaths() throws {
+        let home = try fixture()
+        let storage = AdvancedStorage(home: home, now: { .now + 31 * 86_400 })
+        let apps = AppRecovery.inventory(home)
+        XCTAssertEqual(storage.desktopCaches.count, 36)
+        for cache in storage.desktopCaches {
+            let related = apps.related(cache.bundle)
+            XCTAssertEqual(related.filter { $0.0 == cache.url }.count, 1)
+            XCTAssertFalse(apps.related(cache.bundle, includeNamed: false).contains { $0.0 == cache.url })
+        }
+        let path = "Library/Application Support/Code/GPUCache/"
+        try write(home, path + "index")
+        let gpu = try write(home, path + "data_0").deletingLastPathComponent()
+        let entries = try storage.scan(includeManaged: false) { _ in false }.entries
+        let smart = try SmartCleanup(smart: CoveCore.Scanner(home: home).smartScan(), browsers: [], mail: [], advanced: entries + entries)
+        XCTAssertEqual(smart.sections.flatMap(\.items).map(\.url), [gpu])
+        XCTAssertEqual(smart.bytes, try ToolItem.allocatedSize(gpu))
+        XCTAssertTrue(try AdvancedStorage(home: home).scan(includeManaged: false) { _ in false }.entries.isEmpty)
+        try write(home, path + "0123456789abcdef_0")
+        XCTAssertTrue(try storage.scan(includeManaged: false) { _ in false }.entries.isEmpty)
+    }
+
+    func testDesktopCacheMoveAndRecoveryRequireSameSupportFolder() throws {
+        let home = try fixture()
+        let storage = AdvancedStorage(home: home, now: { .now + 31 * 86_400 })
+        let path = "Library/Application Support/Figma/Code Cache/js/"
+        try write(home, path + "index")
+        try write(home, path + "index-dir/the-real-index")
+        let cache = try XCTUnwrap(storage.scan { _ in false }.entries.first?.selection)
+        let parent = cache.url.deletingLastPathComponent()
+        let support = parent.deletingLastPathComponent()
+        func swap() throws {
+            let earlier = home.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try fm.moveItem(at: support, to: earlier)
+            try fm.createDirectory(at: support, withIntermediateDirectories: false)
+            try fm.moveItem(at: earlier.appending(path: "Code Cache"), to: parent)
+        }
+        try swap()
+        XCTAssertFalse(cache.isCurrent())
+        XCTAssertNotNil(storage.clean([cache], ignoring: .init(), isRunning: { _ in false },
+                                      moveFile: reject, moveFolder: reject).first?.failure)
+        let fresh = try XCTUnwrap(storage.scan { _ in false }.entries.first?.selection)
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+        let receipts = storage.clean([fresh], ignoring: .init(), isRunning: { _ in false }, moveFile: reject) { url in
+            let to = bin.appending(path: "renamed", directoryHint: .isDirectory)
+            try self.fm.moveItem(at: url, to: to)
+            return to
+        }
+        let ticket = try XCTUnwrap(receipts.first?.recovery)
+        try ticket.checkAndRestore(move: false, isRunning: { _ in false })
+        try swap()
+        XCTAssertThrowsError(try ticket.checkAndRestore(move: true, isRunning: { _ in false }))
+        XCTAssertTrue(fm.fileExists(atPath: ticket.trashed.path))
+    }
+
     func testPackagePatternsMatchOnlyInsideTheirRoots() throws {
         let home = try fixture()
         let hash = String(repeating: "f", count: 64)

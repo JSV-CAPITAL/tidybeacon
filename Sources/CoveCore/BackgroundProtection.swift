@@ -22,6 +22,7 @@ public struct BackgroundProtection: Sendable {
         public fileprivate(set) var lastFlaggedAt: Date?
         public fileprivate(set) var engineUnavailable = false
         public fileprivate(set) var incomplete = false
+        public fileprivate(set) var coverage: ProtectionCoverage?
 
         fileprivate init(date: Date, keepingAlertsFrom previous: Status?) {
             self.date = date
@@ -81,7 +82,9 @@ public struct BackgroundProtection: Sendable {
         defer { withExtendedLifetime(writer) {} }
         var saved = try read()
         try edit(&saved.record, saved.stamp)
-        return try file.write(JSONEncoder().encode(saved.record), replacing: saved.stamp)
+        let data = try JSONEncoder().encode(saved.record)
+        guard data.count <= 4096 else { throw CocoaError(.fileWriteOutOfSpace) }
+        return try file.write(data, replacing: saved.stamp)
     }
 
     public func setMode(_ mode: Mode) throws {
@@ -95,6 +98,11 @@ public struct BackgroundProtection: Sendable {
                 }
             }
         }
+    }
+
+    public func clearCoverage() throws {
+        guard try read().record.status?.coverage != nil else { return }
+        try update { record, _ in record.status?.coverage = nil }
     }
 
     public func acknowledge() throws {
@@ -140,6 +148,7 @@ public struct BackgroundProtection: Sendable {
         guard record.mode == .enabled else { return }
         let previous = record.status
         var result = Status(date: now, keepingAlertsFrom: previous)
+        result.coverage = previous?.coverage ?? ProtectionCoverage()
         let monitorIntegrity = preferences["monitorIntegrity"] as? Bool == true
         let cadence = Cadence(rawValue: preferences["malwareCadence"] as? String ?? "") ?? .off
         if monitorIntegrity {
@@ -180,6 +189,8 @@ public struct BackgroundProtection: Sendable {
             try mayContinue()
             let elapsed = now.timeIntervalSince(previous?.lastIntegrityCheck ?? .distantPast)
             if !(0..<86_400).contains(elapsed) {
+                result.coverage?.record(.integrity, .interrupted, at: now)
+                try save()
                 do {
                     let baseline: IntegrityHistory
                     if let raw = preferences["integrityHistory"] {
@@ -196,8 +207,13 @@ public struct BackgroundProtection: Sendable {
                     result.integrityChecked = refreshed.checked
                     result.lastIntegrityCheck = now
                     record.partialIntegrity = baseline.date == nil || refreshed.unavailable > 0 || refreshed.incompleteHelpers
+                    result.coverage?.record(.integrity, record.partialIntegrity ? .comparison : .complete,
+                                            checked: refreshed.checked, alerts: changes, at: now)
                 } catch is CancellationError { throw CancellationError() }
-                catch { record.partialIntegrity = true }
+                catch {
+                    record.partialIntegrity = true
+                    result.coverage?.record(.integrity, .failed, at: now)
+                }
                 try save()
             }
             if record.partialIntegrity { result.incomplete = true }
@@ -207,12 +223,16 @@ public struct BackgroundProtection: Sendable {
         let watches = scopes(preferences: preferences, rules: rules, now: now, through: record.watchThrough)
         result.watchCount = watches.scopes.count
         if watches.incomplete { result.incomplete = true }
+        for (target, reason) in watches.skipped { result.coverage?.record(target, reason, at: now) }
         var quickDue = false
         if cadence != .off {
             if let anchor = preferences["malwareAnchor"] as? Date, anchor <= now {
                 let last = result.lastQuickScan.flatMap { $0 <= now ? $0 : nil }
                 quickDue = cadence.due(since: max(anchor, last ?? .distantPast), now: now)
-            } else { result.incomplete = true }
+            } else {
+                result.incomplete = true
+                result.coverage?.record(.quick, .clock, at: now)
+            }
         }
         var findings = Set<URL>()
         var watchesComplete = !watches.scopes.isEmpty && !watches.incomplete
@@ -220,16 +240,24 @@ public struct BackgroundProtection: Sendable {
         for scope in (quickDue ? [MalwareScope.quick] : []) + watches.scopes {
             // A complete Quick Scan already included Downloads. If it was partial,
             // retain the narrower check and count a repeated detection only once.
-            if coveredDownloads, case .downloads = scope { continue }
+            guard let target = ProtectionCoverage.Target(scope) else { continue }
+            if coveredDownloads, case .downloads = scope {
+                result.coverage?.record(target, .viaQuick, at: now)
+                continue
+            }
             try mayContinue()
-            guard scanner.ready else {
+            if let issue = ProtectionCoverage.Outcome.engineIssue(installed: scanner.installed, signatures: scanner.signatures) {
                 result.engineUnavailable = true
                 result.incomplete = true
                 watchesComplete = false
-                break
+                result.coverage?.record(target, issue, at: now)
+                continue
             }
+            result.coverage?.record(target, .interrupted, at: now)
+            try save()
             do {
                 let report = try scanner.scan(scope, ignoring: rules)
+                result.coverage?.record(target, .init(report), checked: report.checked, alerts: report.findings.count, at: now)
                 result.checkedFiles += report.checked
                 findings.formUnion(report.findings.map(\.id))
                 if !findings.isEmpty {
@@ -243,6 +271,7 @@ public struct BackgroundProtection: Sendable {
                 } else if report.needsRetry || report.retriesUnfinished { watchesComplete = false }
             } catch is CancellationError { throw CancellationError() }
             catch {
+                result.coverage?.record(target, .failed, at: now)
                 result.incomplete = true
                 watchesComplete = false
             }
@@ -259,20 +288,24 @@ public struct BackgroundProtection: Sendable {
     }
 
     private func scopes(preferences: [String: Any], rules: IgnoreList, now: Date,
-                        through: Date?) -> (scopes: [MalwareScope], incomplete: Bool) {
+                        through: Date?) -> (scopes: [MalwareScope], incomplete: Bool,
+                                            skipped: [(ProtectionCoverage.Target, ProtectionCoverage.Outcome)]) {
         var scopes = [MalwareScope]()
+        var skipped = [(ProtectionCoverage.Target, ProtectionCoverage.Outcome)]()
         var incomplete = false
         let last = through.flatMap { $0 <= now ? $0 : nil } ?? .distantPast
-        if preferences["malwareDownloads"] as? Bool == true, !rules.contains(home.appending(path: "Downloads")) {
-            if let anchor = preferences["downloadsAnchor"] as? Date, anchor <= now {
-                scopes.append(.downloads(since: max(last, anchor),
-                                         recursive: preferences["malwareNestedDownloads"] as? Bool == true))
-            } else { incomplete = true }
+        if preferences["malwareDownloads"] as? Bool == true {
+            let nested = preferences["malwareNestedDownloads"] as? Bool == true
+            let target: ProtectionCoverage.Target = nested ? .nestedDownloads : .downloads
+            if rules.contains(home.appending(path: "Downloads")) { skipped.append((target, .ignored)) }
+            else if let anchor = preferences["downloadsAnchor"] as? Date, anchor <= now {
+                scopes.append(.downloads(since: max(last, anchor), recursive: nested))
+            } else { skipped.append((target, .clock)) }
         }
         if preferences["malwareApps"] as? Bool == true {
             if let anchor = preferences["appsAnchor"] as? Date, anchor <= now {
                 scopes.append(.applications(since: max(last, anchor)))
-            } else { incomplete = true }
+            } else { skipped.append((.applications, .clock)) }
         }
         if let raw = preferences["malwareFolders"] {
             if let data = raw as? Data, data.count <= 65_536,
@@ -282,7 +315,7 @@ public struct BackgroundProtection: Sendable {
                     let folder = location.folder
                     guard location.since <= now, !registered.overlaps(folder.url),
                           folder.valid(home: home, ignoring: rules) else {
-                        incomplete = true
+                        skipped.append((folder.target, location.since > now ? .clock : .invalidFolder))
                         continue
                     }
                     registered.insert(folder.url)
@@ -290,6 +323,6 @@ public struct BackgroundProtection: Sendable {
                 }
             } else { incomplete = true }
         }
-        return (scopes, incomplete)
+        return (scopes, incomplete || !skipped.isEmpty, skipped)
     }
 }

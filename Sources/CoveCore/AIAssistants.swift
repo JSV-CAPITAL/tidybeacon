@@ -9,6 +9,10 @@ extension AIStorage {
         let network: Bool
 
         func running(_ check: (String) -> Bool) -> Bool {
+            Self.running(bundle, check)
+        }
+
+        static func running(_ bundle: String, _ check: (String) -> Bool) -> Bool {
             ["", ".helper", ".launcher", ".helper.Renderer", ".helper.GPU", ".helper.Plugin"]
                 .contains { check(bundle + $0) }
         }
@@ -37,8 +41,7 @@ extension AIStorage {
             let folder = home.appending(path: "Library/Caches/\(bundle)", directoryHint: .isDirectory)
             caches.append(AssistantCache(url: folder, label: "\(name) · Network cache", bundle: bundle, network: true))
             if name == "Gemini" { continue }
-            for (path, description) in [("Cache/Cache_Data", "Web cache"), ("Code Cache/js", "JavaScript cache"),
-                                        ("Code Cache/wasm", "WebAssembly cache"), ("GPUCache", "Graphics cache")] {
+            for (path, description) in CleanupRules.desktopPaths {
                 let url = home.appending(path: "Library/Application Support/\(name)/\(path)", directoryHint: .isDirectory)
                 caches.append(AssistantCache(url: url, label: "\(name) · \(description)", bundle: bundle, network: false))
             }

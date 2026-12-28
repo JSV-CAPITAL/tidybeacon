@@ -3,7 +3,7 @@ import Foundation
 
 /// Compiled with the app. A rule can narrow an existing validator, never authorize a move by itself.
 public enum CleanupRules {
-    public static let revision = 1
+    public static let revision = 2
 
     struct DesktopApp: Sendable {
         let folder: String
@@ -12,6 +12,13 @@ public enum CleanupRules {
         init(_ folder: String, _ bundle: String) {
             self.folder = folder
             self.bundle = bundle
+        }
+
+        func caches(in home: URL) -> [AIStorage.AssistantCache] {
+            desktopPaths.map { path, label in
+                let url = home.appending(path: "Library/Application Support/\(folder)/\(path)", directoryHint: .isDirectory)
+                return AIStorage.AssistantCache(url: url, label: "\(folder) · \(label)", bundle: bundle, network: false)
+            }
         }
     }
 
@@ -27,7 +34,14 @@ public enum CleanupRules {
         .init("GitHub Desktop", "com.github.GitHubClient")
     ]
 
-    static let desktopPaths = ["Cache/Cache_Data", "Code Cache/js", "Code Cache/wasm", "GPUCache"]
+    static let desktopPaths = [("GPUCache", "Graphics cache"), ("Cache/Cache_Data", "Web cache"),
+                               ("Code Cache/js", "JavaScript cache"), ("Code Cache/wasm", "WebAssembly cache")]
+    static func desktopApp(_ id: String) -> DesktopApp? { desktopApps.first { $0.bundle == id } }
+
+    static func running(_ id: String, check: (String) -> Bool) -> Bool {
+        desktopApp(id) == nil ? check(id) : AIStorage.AssistantCache.running(id, check)
+    }
+
     public static let desktopFolders = desktopApps.map(\.folder)
     private static let reserved = Set(desktopApps.flatMap { [$0.folder.lowercased(), $0.bundle.lowercased()] })
 

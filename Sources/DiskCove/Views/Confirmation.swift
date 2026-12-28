@@ -180,7 +180,7 @@ struct ToolConfirmation: View {
             case .manageApps(let plan):
                 if plan.isLeftovers {
                     Text("Move related files to Trash?").font(.title.bold())
-                    Text("TidyBeacon will check that the app is still in Trash. Another copy might still use these files. Removing preferences can reset settings. Use Finder for recovery.")
+                    Text("TidyBeacon checks the original app in Trash. Removing preferences can reset settings. Restore that app first to put back eligible files.")
                 } else if plan.isReset {
                     Text("Reset selected app data?").font(.title.bold())
                     Text("The app stays installed. Only checked items move to Trash. Settings may be lost and macOS can recreate preferences. Quit the app first.")
@@ -188,7 +188,7 @@ struct ToolConfirmation: View {
                     Text("Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
                     Text("Quit the selected apps first. Each app moves to Trash before its checked files. If the app can’t move, its related files stay in place.")
                 }
-                trash(plan.items, recovery: plan.isLeftovers ? nil : plan.apps)
+                trash(plan.items, recovery: plan.apps)
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")

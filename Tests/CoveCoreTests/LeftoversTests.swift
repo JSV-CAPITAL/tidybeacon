@@ -201,4 +201,18 @@ final class LeftoversTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: personal.path))
         XCTAssertTrue(fm.fileExists(atPath: prefs.path))
     }
+
+    func testNamedCacheAloneRemainsReadOnlyEvenWithAnOldPreference() throws {
+        let (home, scan) = try setupScan()
+        try write(home, "Library/Application Support/Figma/GPUCache/index")
+        let gpu = try write(home, "Library/Application Support/Figma/GPUCache/data_0").deletingLastPathComponent()
+        let pref = try write(home, "Library/Preferences/com.figma.Desktop.plist")
+        let manual = try scan.review { _ in false }
+        XCTAssertEqual(Set(manual.unconfirmed), [gpu, pref])
+        XCTAssertTrue(manual.items.isEmpty)
+        XCTAssertTrue(try scan.scan { _ in false }.items.isEmpty)
+        XCTAssertTrue(try scan.review { $0 == "com.figma.Desktop" }.unconfirmed.isEmpty)
+        let ignore = IgnoreList(paths: [gpu.appending(path: "index").path])
+        XCTAssertEqual(try scan.review(ignoring: ignore) { _ in false }.unconfirmed, [pref])
+    }
 }

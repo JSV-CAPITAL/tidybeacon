@@ -8,6 +8,7 @@ struct ToolRequest: Identifiable, Sendable {
 
     struct Retry: Sendable {
         let id: UUID
+        let records: Set<UUID>
         let total: Int
         let reviewed: Int
     }
@@ -82,7 +83,7 @@ extension ToolRequest {
             case .leftovers: action = .leftovers(items)
             }
         }
-        return Self(action: action, retry: Retry(id: group.id, total: group.count, reviewed: review.count))
+        return Self(action: action, retry: Retry(id: group.id, records: Set(group.items.map(\.id)), total: group.count, reviewed: review.count))
     }
 
     func skippedItems(in results: [ActivityRecord]) -> [CleanupRetry] {

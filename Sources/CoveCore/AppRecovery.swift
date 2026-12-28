@@ -26,7 +26,7 @@ struct AppRecovery: Codable, Equatable, Sendable {
               !bundle.lastPathComponent.hasPrefix("."), bundle.pathExtension.lowercased() == "app",
               apps.roots.contains(where: { $0.appending(component: bundle.lastPathComponent).path == path }),
               signature == .verified || signature == .adHoc, tree.count == 32,
-              Leftovers(apps: apps).permitted(bundleID) else { return false }
+              Leftovers(apps: apps).permitted(bundleID) || CleanupRules.desktopApp(bundleID) != nil else { return false }
         return true
     }
 
@@ -78,10 +78,17 @@ struct AppRecovery: Codable, Equatable, Sendable {
         guard let parent = directoryInfo(app.url.deletingLastPathComponent()),
               parent.st_uid == getuid() || (parent.st_uid == 0 && app.url.deletingLastPathComponent().path == "/Applications")
         else { return (nil, "The Applications folder owner couldn’t be verified.") }
-        guard let tree = try app.bundle?.recoveryTree ?? ToolItem.appSnapshot(app.url)?.tree else {
+        let installed: InstalledApp
+        if let removal = app.removed {
+            guard removal.isCurrent(in: apps), let current = apps.inspect(removal.url) else {
+                return (nil, "The original app could not be verified in Trash.")
+            }
+            installed = current
+        } else { installed = app }
+        guard let tree = try installed.bundle?.recoveryTree ?? ToolItem.appSnapshot(installed.url)?.tree else {
             return (nil, "The bundle has unsupported links, shared files or files owned by another user.")
         }
-        let result = try AppIntegrity().check(app, in: apps)
+        let result = try AppIntegrity().check(installed, in: apps)
         let signature = result.status
         guard signature == .verified || signature == .adHoc else { return (nil, result.detail) }
         let owner = Self(path: app.url.path, bundleID: app.bundleID, directory: app.directoryStamp,
@@ -94,6 +101,9 @@ struct AppRecovery: Codable, Equatable, Sendable {
         let apps = Self.inventory(home)
         guard permitted(in: apps) else { return nil }
         if original == path { return bundle }
+        if !Leftovers(apps: apps).permitted(bundleID) {
+            return CleanupRules.desktopApp(bundleID)?.caches(in: home).first { $0.url.path == original }?.url
+        }
         return apps.related(bundleID).first { $0.0.path == original }?.0
     }
 
@@ -115,14 +125,14 @@ extension TrashRecovery {
     public var application: URL? { ticket.app?.bundle }
     public var isAppBundle: Bool { application?.path == original.path }
 
-    static func recordAppItem(_ item: ToolItem, app: InstalledApp, home: URL,
+    static func recordAppItem(_ item: ToolItem, app: InstalledApp, home: URL, movedApp: URL? = nil,
                               validateApp: () -> Bool, move: (URL) throws -> URL?) throws -> Self? {
         guard let parent = directoryInfo(item.url.deletingLastPathComponent()),
               let before = metadata(item.url), Stamp(before) == item.rootStamp,
               before.st_mode & S_IFMT == (item.url.hasDirectoryPath ? S_IFDIR : S_IFREG)
         else { throw CocoaError(.fileReadUnknown) }
         var owner: AppRecovery?
-        if app.recoveryPaths.contains(item.url), app.removed == nil {
+        if app.recoveryPaths.contains(item.url) {
             guard let reviewed = app.recoveryOwner, reviewed.destination(item.url.path, home: home) != nil,
                   parent.st_uid == getuid() || (parent.st_uid == 0 && item.url == app.url &&
                     item.url.deletingLastPathComponent().path == "/Applications"),
@@ -133,6 +143,14 @@ extension TrashRecovery {
         }
         var support: Stamp?
         let apps = AppRecovery.inventory(home)
+        let named = apps.inSupport(item.url) && apps.extraIdentifier(item.url) != app.bundleID
+        if named || (owner != nil && (app.removed != nil || movedApp != nil)) {
+            // Check the signed bundle even when it already moved to Trash.
+            let location = movedApp ?? app.removed?.url ?? app.url
+            guard let owner, try owner.matches(location, home: home), item.isCurrent() else {
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
         if apps.inSupport(item.url) {
             guard let reviewed = app.cacheParents[item.url], sameObject(reviewed.parent, parent),
                   let folder = apps.cacheSupport(item.url, contentsAt: item.url, id: app.bundleID),
@@ -143,7 +161,7 @@ extension TrashRecovery {
         // A cache walk can take long enough for a relaunch, reinstall or path swap.
         // Recheck both recoverable and Finder-only moves before handing the path to Trash.
         guard validateApp(),
-              support == nil || directoryInfo(apps.supportFolder(app.bundleID)).map(Stamp.init) == support,
+              support == nil || directoryInfo(apps.supportRoot(of: item.url)).map(Stamp.init) == support,
               directoryInfo(item.url.deletingLastPathComponent()).map(Stamp.init) == Stamp(parent),
               metadata(item.url).map(Stamp.init) == item.rootStamp else { throw CocoaError(.fileReadUnknown) }
         try Task.checkCancellation()

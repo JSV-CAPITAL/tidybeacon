@@ -130,6 +130,11 @@ final class AppTriageTests: XCTestCase {
         XCTAssertTrue(review.extras.isEmpty)
         XCTAssertNil(AppPlan([review], extras: []))
         XCTAssertTrue(try apps.prepare(XCTUnwrap(copies.first { $0.url == current })).sharedData)
+        let shared = root.appending(path: "Library/Application Support/org.example.Editor")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        try Data(repeating: 3, count: 65_536).write(to: shared.appending(path: "documents"))
+        let storage = try apps.manager(measuring: .footprint, ignoring: .init())
+        for copy in copies { XCTAssertEqual(storage.footprints[copy.url], storage.sizes[copy.url]) }
     }
 
     func testManagerStreamsInventoryThenUsesOnlyRecentMatchingBundleSizes() throws {
