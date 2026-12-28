@@ -45,9 +45,11 @@ struct SmartSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             summary
-            Picker("Review", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
+            if !care.options.isQuick {
+                Picker("Review", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     switch tab {
@@ -56,7 +58,7 @@ struct SmartSummary: View {
                     case .cleanup:
                         let review = cleanup.review(remaining: workspace.maintenance.remainingGoal, selecting: picked)
                         PlannerPanel(workspace: workspace, care: care, selected: picked, review: review)
-                        if cleanup.sections.isEmpty {
+                        if cleanup.sections.isEmpty && !care.options.isQuick {
                             Text("Review updates or maintenance tasks above.").foregroundStyle(.secondary)
                         } else {
                             ForEach(review.ranked) { section in
@@ -64,6 +66,11 @@ struct SmartSummary: View {
                             }
                         }
                         protected
+                        if care.options.isQuick {
+                            ForEach(care.checks.filter { $0.category != .cleanup }) { check in
+                                CheckRow(workspace: workspace, check: check)
+                            }
+                        }
                     case .reports:
                         Text("Individual file reports").font(.title2.bold()).padding(.top, 6)
                         Text("These reports have separate selections. Use Cleanup to include files in this run.")
@@ -118,7 +125,8 @@ struct SmartSummary: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picked.count)
                     let updates = workspace.selectedUpgrades.count
                     let maintenance = workspace.selectedHelpers.count + (workspace.refreshDefinitions ? 1 : 0)
-                    Text("\(updates) \(updates == 1 ? "app update" : "app updates") · \(maintenance) \(maintenance == 1 ? "maintenance task" : "maintenance tasks")")
+                    Text(care.options.isQuick ? "Review your choices before moving anything to Trash."
+                         : "\(updates) \(updates == 1 ? "app update" : "app updates") · \(maintenance) \(maintenance == 1 ? "maintenance task" : "maintenance tasks")")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -152,7 +160,8 @@ struct SmartSummary: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 5) {
-                Text(partial ? "Partial file scan" : "File checks complete").font(.headline)
+                Text(partial ? "Partial file scan" : care.options.isQuick ? "Caches and logs checked" : "File checks complete")
+                    .font(.headline)
                 if partial {
                     Button("What was skipped?") { showSkipped = true }
                         .buttonStyle(.link).popover(isPresented: $showSkipped) { skippedChecks }

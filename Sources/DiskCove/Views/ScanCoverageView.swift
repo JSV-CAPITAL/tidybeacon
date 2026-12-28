@@ -26,10 +26,10 @@ struct ScanCoverageView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button { workspace.showingCoverage = false; workspace.showingSuggestions = false } label: {
-                    Label("All five categories", systemImage: "chevron.left")
+                    Label(report.options.isQuick ? "Quick Scan results" : "All five categories", systemImage: "chevron.left")
                 }.buttonStyle(.link)
                 Spacer()
-                Text("Full scan · \(report.date.formatted(date: .abbreviated, time: .shortened))")
+                Text("\(report.options.isQuick ? "Quick Scan" : "Full scan") · \(report.date.formatted(date: .abbreviated, time: .shortened))")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
@@ -45,9 +45,11 @@ struct ScanCoverageView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    Text("Retries use the original settings. Review changed files, helpers and app updates again. Use Rescan to apply new options.")
+                    Text(report.options.isQuick
+                         ? "Only local Quick Scan checks are listed. Continue with Deep Scan for personal folders, Xcode, installed apps and enabled extras."
+                         : "Retries use the original settings. Review changed files, helpers and app updates again. Use Rescan to apply new options.")
                         .font(.callout).foregroundStyle(.secondary)
-                    FolderCoverage(report: report.smart)
+                    if !report.options.isQuick { FolderCoverage(report: report.smart) }
                     ForEach([CareStatus.unavailable, .partial, .complete, .off], id: \.self) { status in
                         ForEach(checks.filter { $0.status == status }) { check in
                             CheckRow(workspace: workspace, check: check, coverage: report)

@@ -99,7 +99,7 @@ def harness(reuse):
         yield run
     finally:
         try:
-            for name in ("pkg.log", "frozen.log", "node.log", "pkg.sha", "frozen.sha"):
+            for name in ("pkg.log", "frozen.log", "node.log", "pkg.sha", "frozen.sha", "upgrade.log"):
                 path = run / name
                 if path.is_file() and path.stat().st_size < 8_000_000:
                     shutil.copyfile(path, evidence / name)
@@ -316,6 +316,11 @@ def prepare(run, reuse):
     preflight()
     subprocess.run([sys.executable, "-B", "script/test_release.py"], check=True)
     verify_runs(run, files, run / "dist/TidyBeacon.zip")
+    # A handoff must succeed on the first attempt. A later open can hide a missed upgrade.
+    with (run / "upgrade.log").open("a") as log:
+        subprocess.run([sys.executable, "-B", "script/test_handoff.py", run], check=True,
+                       stdout=log, stderr=subprocess.STDOUT)
+    print("Disposable one-open upgrade, refusal and concurrent launch checks passed")
     # Repeat with the exact package. A missing test, empty filter or stale binary must fail.
     archive = run / "dist/TidyBeacon.zip"
     check = subprocess.run(["swift", "test", "--scratch-path", run / "build", "--cache-path", run / "cache",

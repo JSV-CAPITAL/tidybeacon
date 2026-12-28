@@ -55,6 +55,33 @@ extension Workspace {
     }
 }
 
+struct DeepScanPrompt: View {
+    let workspace: Workspace
+    let resuming: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(resuming ? "Continue your checkup" : "Quick Scan · local checks", systemImage: "bolt")
+                    .font(.headline)
+                Text(resuming
+                     ? "Only a reminder was saved. Deep Scan checks again with current Scan Options. No selections or approvals are restored."
+                     : "Review app and browser caches, logs, startup items and running apps. Deep Scan checks again and includes selected folders, apps and your optional checks.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: 7) {
+                Button("Continue with Deep Scan") { workspace.startSmartScan() }
+                if resuming {
+                    Button("Dismiss Reminder") { workspace.maintenance.resumeDeepScan = false }.buttonStyle(.link)
+                } else {
+                    Button("Scan Coverage") { workspace.showingCoverage = true }.buttonStyle(.link)
+                }
+            }
+        }.padding(14).panel(12).disabled(workspace.locked)
+    }
+}
+
 struct CareSummary: View {
     @Bindable var workspace: Workspace
     let report: CareReport
@@ -64,6 +91,11 @@ struct CareSummary: View {
     var body: some View {
         if workspace.showingCoverage {
             ScanCoverageView(workspace: workspace, report: report)
+        } else if report.options.isQuick {
+            VStack(alignment: .leading, spacing: 12) {
+                DeepScanPrompt(workspace: workspace, resuming: false)
+                SmartSummary(workspace: workspace, care: report)
+            }
         } else if workspace.showingSuggestions {
             VStack(alignment: .leading, spacing: 12) {
                 Button { workspace.showingSuggestions = false } label: {

@@ -24,6 +24,9 @@ final class ScanPerformanceTests: XCTestCase {
             }
         }
         try Data("partial".utf8).write(to: root.appending(path: "transfer.crdownload"))
+        let log = home.appending(path: "Library/Logs/old.log")
+        try Data(repeating: 19, count: 4096).write(to: log)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: log.path)
 
         let firstMap = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
         let firstCheck = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
@@ -32,6 +35,14 @@ final class ScanPerformanceTests: XCTestCase {
         let start = ContinuousClock.now
         let space = try explorer.explore(root)
         let middle = ContinuousClock.now
+        let quick = try await CareScanTests.scan(home, options: .quick)
+        let selection = Set(quick.cleanup.recommending(upTo: nil, keeping: [:]).keys)
+        let review = try XCTUnwrap(quick.cleanup.plan(selecting: selection))
+        let ready = ContinuousClock.now
+        XCTAssertEqual(selection, [log])
+        XCTAssertEqual(review.count, 1)
+        XCTAssertNil(quick.smart.files)
+        let deepStart = ContinuousClock.now
         let care = try await CareScanTests.scan(home, preview: { _ in firstCheck.withLock { $0 = $0 ?? .now } })
         let end = ContinuousClock.now
         let smart = care.smart
@@ -47,13 +58,15 @@ final class ScanPerformanceTests: XCTestCase {
         let groups = try XCTUnwrap(smart.duplicates?.groups)
         XCTAssertEqual(groups.count, folders)
         XCTAssertTrue(groups.allSatisfy { $0.files.count == 2 })
-        let picks = Set(smart.suggestions.flatMap(\.files).map(\.url))
+        XCTAssertEqual(care.cleanup.plan(selecting: selection)?.count, 1)
+        let picks = Set(smart.suggestions.filter { $0.id == .copies }.flatMap(\.files).map(\.url))
         XCTAssertEqual(picks.count, folders)
         XCTAssertEqual(TrashPlan(smart: smart, selection: picks)?.keepers.count, folders)
         let map = try XCTUnwrap(firstMap.withLock { $0 })
         let check = try XCTUnwrap(firstCheck.withLock { $0 })
-        print("TidyBeacon first previews map=\(map - start) check=\(check - middle)")
-        print("TidyBeacon benchmark files=\(files) space=\(middle - start) smart=\(end - middle) pairs=\(groups.count)")
+        print("TidyBeacon first previews map=\(map - start) check=\(check - deepStart)")
+        print("TidyBeacon first actionable Quick review=\(ready - middle) items=\(review.count) fixture=empty-app-inventory")
+        print("TidyBeacon benchmark files=\(files) space=\(middle - start) smart=\(end - deepStart) pairs=\(groups.count)")
 
         for phase in ["Reading Downloads", "Comparing file contents"] {
             let request = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)

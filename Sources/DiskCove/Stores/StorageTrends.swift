@@ -8,6 +8,9 @@ final class StorageTrends {
     private let store: StorageTrendStore
     private let defaults: UserDefaults
     private(set) var recording: Bool
+    private static let timelineKey = "storageTimeline.v1"
+    private(set) var timeline = StorageTimeline()
+    private(set) var timelineProblem: String?
     private(set) var watching: Set<TrackedFolder>
     private(set) var includeResources: Bool
     private(set) var unavailable = Set<TrackedFolder>()
@@ -88,7 +91,31 @@ final class StorageTrends {
         let restored = TrackedFolder.restore(defaults.stringArray(forKey: "storageFolders") ?? [], home: home)
         watching = restored
         includeResources = restored.contains(where: \.managed) && defaults.bool(forKey: "trackManagedStorage")
+        timeline = StorageTimeline(saved: defaults.data(forKey: Self.timelineKey))
+        if timeline.unreadable {
+            timelineProblem = "Couldn’t read the saved timeline. Clear it to start again."
+        } else if timeline.enabled {
+            saveTimeline()
+        }
         update()
+    }
+
+    func resetTimeline(enabled: Bool) {
+        timeline.reset(enabled: enabled)
+        saveTimeline()
+    }
+
+    private func saveTimeline() {
+        do {
+            if let data = try timeline.encoded() {
+                defaults.set(data, forKey: Self.timelineKey)
+            } else {
+                defaults.removeObject(forKey: Self.timelineKey)
+            }
+            timelineProblem = nil
+        } catch {
+            timelineProblem = "Couldn’t save the storage timeline. Some events may be missing after restart."
+        }
     }
 
     func setResourceTracking(_ enabled: Bool) {
@@ -101,10 +128,17 @@ final class StorageTrends {
         if enabled { measureFolders() }
     }
 
-    func observe(available: Int64?, total: Int64?, volume: UUID?, reserve: StorageReserve) {
-        guard recording, !clearing else { return }
+    func observe(available: Int64?, total: Int64?, volume: UUID?, reserve: StorageReserve, processes: ProcessReport? = nil) {
+        guard recording, !clearing else {
+            if timeline.observe(nil, volume: nil, threshold: 0, rapid: nil) { saveTimeline() }
+            return
+        }
         current = StorageTrend.Point(available: available, total: total)
         pace.observe(current, volume: volume, reserve: reserve)
+        if timeline.observe(current, volume: volume, threshold: Int64(limitGB) * 1_000_000_000,
+                            rapid: pace.warning, processes: processes) {
+            saveTimeline()
+        }
         if let current {
             livePeak.observe(current)
             hourlyPeak.observe(current)
@@ -133,6 +167,7 @@ final class StorageTrends {
         recording = enabled
         defaults.set(!enabled, forKey: "storageHistoryPaused")
         if !enabled {
+            if timeline.observe(nil, volume: nil, threshold: 0, rapid: nil) { saveTimeline() }
             setAutomaticChecks(false)
             if includeResources { resetInvestigation() }
             stopMeasuring()
@@ -354,6 +389,7 @@ final class StorageTrends {
             defer { clearing = false }
             do {
                 try await store.clear()
+                resetTimeline(enabled: false)
                 history = StorageTrend()
                 watching = []
                 includeResources = false

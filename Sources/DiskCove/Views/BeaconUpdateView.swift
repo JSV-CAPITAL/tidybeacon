@@ -5,6 +5,7 @@ struct BeaconUpdateView: View {
     let workspace: Workspace
     @State private var confirm = false
     @State private var rollback = false
+    @State private var launches = UserDefaults.standard.stringArray(forKey: "launchEvents") ?? []
 
     var body: some View {
         @Bindable var updates = workspace.beaconUpdates
@@ -70,6 +71,18 @@ struct BeaconUpdateView: View {
                     Spacer()
                     if let url = updates.source?.backups, FileManager.default.fileExists(atPath: url.path) {
                         Button("Show Backups") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                }
+            }
+            if !launches.isEmpty && !updates.installing {
+                DisclosureGroup("Recent launches") {
+                    ScrollView {
+                        Text(launches.joined(separator: "\n")).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 105).font(.callout)
+                    Button("Clear Launch History") {
+                        UserDefaults.standard.removeObject(forKey: "launchEvents")
+                        launches = []
                     }
                 }
             }

@@ -1,6 +1,13 @@
 import AppKit
 
 public struct CareOptions: Sendable, Equatable {
+    public private(set) var isQuick = false
+    public static let quick: Self = {
+        var options = Self(includeIntegrity: false, fileFolders: [])
+        options.isQuick = true
+        return options
+    }()
+
     public var includeMail: Bool
     public var includeUpdates: Bool
     public var includeIntegrity: Bool
@@ -131,7 +138,8 @@ public extension Scanner {
             try retry.report.validateRetry(retry.tool, options: options, home: home, ignored: ignored, usedBrew: brew != nil)
         }
         let previous = retry?.report
-        let tools = retry?.tool.retryGroup ?? Set(CareTool.allCases)
+        let tools = retry?.tool.retryGroup ?? (options.isQuick
+            ? [.cleanup, .browser, .startup, .agents, .running] : Set(CareTool.allCases))
         var checks = Dictionary(uniqueKeysWithValues: (previous?.checks ?? []).map { ($0.id, $0) })
         func record(_ check: CareCheck) {
             checks[check.id] = check
@@ -145,7 +153,8 @@ public extension Scanner {
             try Task.checkCancellation()
         }
 
-        let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar,
+        // Quick never enters personal folders, including Downloads for installer checks.
+        let smart = try smartScan(fileFolders: options.isQuick ? [] : options.fileFolders, includeSimilar: options.includeSimilar,
                                   copySelection: options.copySelection, previous: previous?.smart, tools: tools,
                                   completed: record, progress: progress)
         if tools.contains(.files) {

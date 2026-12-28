@@ -93,7 +93,7 @@ extension Scanner {
                 $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
             }
             cleanup = try scan(.cleanup, includeInstallers: installers, progress: progress)
-            completed(.cleanup(cleanup))
+            completed(.cleanup(cleanup, installers: installers))
             try Task.checkCancellation()
         }
         let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
@@ -128,8 +128,8 @@ extension Scanner {
             }
         }
         let xcode: (items: [ToolItem], skipped: Int)
-        if let previous, !tools.contains(.developer) {
-            xcode = (previous.xcode, previous.xcodeSkipped)
+        if !tools.contains(.developer) {
+            xcode = (previous?.xcode ?? [], previous?.xcodeSkipped ?? 0)
         } else {
             progress("Checking Xcode build folders", 0)
             do { xcode = try XcodeStorage(home: home).scan(ignoring: ignored) }

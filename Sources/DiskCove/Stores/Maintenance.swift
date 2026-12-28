@@ -21,6 +21,13 @@ final class Maintenance {
     private(set) var running = false
     private(set) var pending: CareReport?
     private(set) var summaries: [CleanupSnapshot]
+    // A reminder only. Never restore results, selections or authorization to run a scan.
+    var resumeDeepScan: Bool {
+        didSet {
+            if resumeDeepScan { defaults.set(true, forKey: "resumeDeepScan") }
+            else { defaults.removeObject(forKey: "resumeDeepScan") }
+        }
+    }
     var cleanupGoal: CleanupGoal? {
         didSet {
             if let cleanupGoal {
@@ -301,6 +308,7 @@ final class Maintenance {
     init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.defaults = defaults
         summaries = CleanupSnapshot.load(from: defaults.data(forKey: "cleanupSummaries"))
+        resumeDeepScan = defaults.bool(forKey: "resumeDeepScan")
         cleanupGoal = CleanupGoal.load(defaults.data(forKey: "cleanupGoal"))
         goalDisk = Disk()
         protection = Protection(defaults: defaults)

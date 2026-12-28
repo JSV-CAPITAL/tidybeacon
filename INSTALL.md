@@ -18,7 +18,11 @@ If you have a trusted copy of SHA256SUMS, compare the digest for your chosen fil
 1. Finish active cleanup, recovery or updates. Quit TidyBeacon from its app menu. Closing the window leaves the menu bar app running.
 2. Keep a backup of your prior app bundle before replacing it. Leave the DiskCove folder in Application Support in place. It holds history, receipts and recovery information.
 3. Open the copied app and check **About TidyBeacon** for the expected version and build. Local builds use manual updates.
-4. Try Smart Scan and review the explanations before selecting anything. Start with disposable samples. Files in Trash still take up space.
+4. Try Quick Scan in Smart Care and review the explanations before selecting anything. Start with disposable samples. Files in Trash still take up space.
+
+When opening a newer copy alongside an older one, let the old session close normally. If it is still busy after 30 seconds, choose **Keep Waiting** or **Cancel Launch**. Cancelling stops the new launch. It cannot undo a quit request the old copy already accepted.
+
+Versions through 0.40.0 cannot signal that they declined to quit. Finish any pending work there and quit normally while the new copy waits. If you cancelled the launch or the new copy returned you to the old session, reopen the new copy when ready. Check **App Updates → TidyBeacon → Recent launches** for the last startup stage.
 
 To stop testing, disable any optional helper you registered in Protection and check its status before quitting. Restore your saved app bundle if needed. Rolling back an app does not undo file operations or migrate settings. Use **Activity → Recovery Center** for eligible file recovery. Keep receipts and Trash items until you have checked the result.
 

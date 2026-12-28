@@ -281,7 +281,14 @@ struct ProgressPanel: View {
             } else {
                 Text("You can switch views while this scan runs. Scanning leaves files in place.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Cancel Scan") { workspace.cancel() }.keyboardShortcut(.cancelAction).controlSize(.large)
+                HStack {
+                    if workspace.continuingDeepScan {
+                        Button("Review Quick Results") { workspace.reviewQuickResults() }
+                            .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
+                    }
+                    Button(workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
+                        .keyboardShortcut(.cancelAction)
+                }.controlSize(.large).disabled(workspace.stoppingSmartScan)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

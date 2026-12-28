@@ -75,6 +75,7 @@ struct StorageTrendView: View {
     private var days: Int { trends.historyDays }
     @State private var confirming = false
     @State private var clearingChecks = false
+    @State private var showingTimeline = false
 
     private var end: Date { trends.current?.date ?? .now }
     private var start: Date { end.addingTimeInterval(-Double(days) * 86_400) }
@@ -100,6 +101,14 @@ struct StorageTrendView: View {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 if let warning = trends.rapid { rapidDrop(warning) }
+                HStack {
+                    Label("Storage Timeline", systemImage: "chart.line.downtrend.xyaxis").font(.headline)
+                    Text(trends.timeline.enabled
+                         ? (trends.recording ? "\(trends.timeline.events.count) events · 7 days" : "Paused")
+                         : "Off").foregroundStyle(.secondary)
+                    Spacer()
+                    Button(trends.timeline.enabled ? "Review Timeline…" : "Set Up Timeline…") { showingTimeline = true }
+                }.padding(14).panel()
                 StorageInvestigationPanel(trends: trends, start: start, days: days)
                 let checks = trends.history.recentRapidChecks()
                 if !checks.isEmpty { rapidHistory(checks) }
@@ -132,12 +141,13 @@ struct StorageTrendView: View {
             }.disabled(trends.clearing).padding(1)
         }
         .onChange(of: days) { trends.resetInvestigation() }
+        .sheet(isPresented: $showingTimeline) { StorageTimelineView(metrics: metrics) }
         .onChange(of: workspace.ignored, initial: true) { trends.checkExclusions(workspace.ignored) }
         .confirmationDialog("Clear storage history and pause recording?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Clear and Pause", role: .destructive) { trends.clear() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the saved storage readings and folder choices. Your files and Activity stay in place.")
+            Text("This removes the saved storage readings, Storage Timeline and folder choices. Your files and Activity stay in place.")
         }
     }
 
@@ -340,11 +350,11 @@ struct StorageTrendView: View {
                 Text("These are measured increases around the alert. Other disk changes can offset growth. Only a fresh review can estimate what’s removable.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if growth.unexplained > 0 {
-                Text("\(bytes(growth.unexplained)) beyond net tracked growth. Compare APFS volumes below or open Disk Health to inspect snapshots.")
+            if growth.drop > 0 {
+                Text("Folder checks and the drop can cover different intervals. Storage Timeline estimates unexplained loss only with aligned readings.")
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if growth.unexplained > 0 || growth.recurring.contains(where: { $0.folder == nil }) {
+            if growth.drop > 0 || growth.recurring.contains(where: { $0.folder == nil }) {
                 HStack {
                     Button("Review Disk Health") { workspace.monitorTab = .diagnostics }
                     Button("Plan Cleanup…") { workspace.settingGoal = true }

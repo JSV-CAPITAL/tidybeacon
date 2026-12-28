@@ -39,7 +39,9 @@ struct PlannerPanel: View {
                     rebuildOptions(gap: goal - picked - available)
                 }
                 if review.shortfall > 0 {
-                    Text("Even all Trash candidates fall \(bytes(review.shortfall)) short. Adjust Scan Options or check cloud downloads.")
+                    Text(care.options.isQuick
+                         ? "Quick Scan items fall \(bytes(review.shortfall)) short. Continue with Deep Scan for more options."
+                         : "Even all Trash candidates fall \(bytes(review.shortfall)) short. Adjust Scan Options or check cloud downloads.")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 if picked < goal {

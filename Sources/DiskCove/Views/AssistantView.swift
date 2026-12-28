@@ -24,7 +24,7 @@ struct ScanOptions: View {
                         else { checks }
                     }
                     Divider()
-                    Text("Settings are saved on this Mac and apply to your next scan.")
+                    Text("Settings are saved on this Mac. Quick Scan uses only its five local checks.")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(22).frame(width: 482, height: 515)
             }
@@ -100,9 +100,9 @@ struct AssistantView: View {
                         $0.id != .updates && ($0.id != .malware || workspace.detections.isEmpty) && ($0.count > 0 || $0.status == .partial || $0.status == .unavailable)
                     }
                     if checks.isEmpty {
-                        Label("No other findings from the enabled checks.", systemImage: "checkmark.circle")
+                        Label(report.options.isQuick ? "No other findings in Quick Scan." : "No other findings from the enabled checks.", systemImage: "checkmark.circle")
                     } else {
-                        Text("From Smart Scan · \(report.date.formatted()). Storage estimates can overlap. Open a review to decide what to keep.")
+                        Text("From \(report.options.isQuick ? "Quick Scan" : "Smart Scan") · \(report.date.formatted()). Storage estimates can overlap. Open a review to decide what to keep.")
                             .font(.callout).foregroundStyle(.secondary)
                         ForEach(checks) { check in CheckRow(workspace: workspace, check: check) }
                     }

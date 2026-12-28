@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.40.0
+## What’s new in 0.41.0
 
-- **Storage** can investigate rapid drops in free space using only folders you opted into tracking. If a cleanup goal is still out of reach, review individual browser caches and older Xcode build folders before adding them to the plan.
-- **Protection** can recheck the location behind a helper alert. You can continue an interrupted review or acknowledge the alert. A clean result requires a complete recheck of the same scope.
-- **Installation** now includes a disk image with an Applications shortcut. The local release workflow checks the exact app ZIP with a disposable signing key and prepares checksums for all four archives.
+- **Upgrades** show when the previous session is still closing. The new copy waits for a safe handoff, and you can check the launch history if it takes longer than expected.
+- **Smart Care** offers a Quick Scan for five local checks. Review the results right away or continue with a fresh Deep Scan using your current options.
+- **Storage Timeline** can record drops in free space for seven days. See how much came back, compare tracked folders and check how much of the drop remains unexplained.
 
 ## Get started
 
@@ -31,9 +31,9 @@ Use `./script/build_and_run.sh --universal` to build both Apple silicon and Inte
 
 TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `org.diskcove.app` and uses the existing `~/Library/Application Support/DiskCove` folder. Leave that folder in place for Activity, recovery, quarantine and storage history. Recheck login and folder access if macOS prompts after the upgrade.
 
-TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
+TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.40.0
+## Getting around in 0.41.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -46,6 +46,10 @@ Press **⌘1** for Smart Care. **Recommended next** prioritizes active health al
 Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Docker” or “Network” to go directly to those tabs. Return opens the first match and Escape clears the search. Use **View active scan** to return to a scan running in another view. A completion message links to the results.
 
 **Smart Scan** shows the current stage and elapsed time. A partial result identifies checks that were skipped. Scanning never moves files. TidyBeacon respects Reduce Motion for its scan animation and transitions.
+
+Choose **Quick Scan** in Smart Care to check old caches and logs, closed browsers’ caches, startup items, launch agents and running apps locally. You can review the results without scanning personal folders, finding duplicates or going online. **Run Smart Scan** starts the full Deep Scan directly.
+
+**Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. After Quick finishes or a manual Deep Scan is interrupted, only a reminder carries across launches. Continuing starts a fresh scan. Selections and approvals never carry over to a new scan.
 
 Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
 
@@ -328,6 +332,8 @@ Shared services, protected labels, ambiguous or unverified items and managed Mac
 
 Open **TidyBeacon → Check for TidyBeacon Updates** or **App Updates → TidyBeacon**. Local builds have no configured release channel and send no self-update requests. Build the next version from trusted source and open it to upgrade.
 
+Expand **Recent launches** here to review up to 18 local entries with times, build numbers and progress through dashboard startup. **Clear Launch History** removes these entries independently of Activity.
+
 A configured distribution build offers manual checks and optional daily checks while running. Review release notes and confirm before replacement. Installation needs a writable, user-owned TidyBeacon.app directly in Applications or ~/Applications and a private recovery folder on the same volume. TidyBeacon verifies the signed release, download, system compatibility, both architectures, bundle identity, Developer ID team and Gatekeeper assessment before exchanging the bundles. **Install and Reopen** and **Restore and Reopen** require confirmation. Unsaved selections close during restart. A temporary process from the displaced, verified bundle checks the saved identities before the current app quits. It waits for the old session to end and starts the exact replacement. No service or login item is installed.
 
 A failed post-install check attempts to reverse the exchange if both copies still match. **Restore** rechecks the most recent saved copy and asks before exchanging it back. **Show Backups** opens the retained copies under `~/Library/Application Support/DiskCove/Updates`. Older copies can use disk space. Rollback changes the app, leaving your saved data in place.
@@ -389,6 +395,10 @@ Free space is refreshed about every 20 seconds. The default warning is below 20 
 macOS notifications are off by default. Enable them under **System Monitor → Health**. Snooze for one hour or switch them off at any time. Each issue is announced once per continuous episode while running, and at most once an hour across launches. Settings and notification times stay on this Mac. Quitting stops these notifications and main-app checks until the next launch. The optional protection helper has separate controls.
 
 ## Assistant and storage history
+
+In **System Monitor → Storage**, choose **Set Up Timeline** to record rapid warnings and significant drops while storage history is on. This optional timeline keeps up to 32 events locally for seven days. Compare the starting, lowest and latest free space. A gap in readings, restart or volume change can leave recovery unknown.
+
+The timeline estimates the unexplained difference only when comparable tracked folders have readings close to both ends of the drop. Folder sizes and changes in free space can differ. Nearby disk writes and APFS snapshots provide context only. Managed disks, worktrees and Codex runs remain inspection-only. You can clear the timeline independently. Clearing all storage history also clears the timeline.
 
 **Assistant** brings together active alerts and findings from your last Smart Scan. A fresh tool check can differ from the original snapshot. Detailed scan results stay in memory during the session. Preferences and the last scan time are saved locally.
 

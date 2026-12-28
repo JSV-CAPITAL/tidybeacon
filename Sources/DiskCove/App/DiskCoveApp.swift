@@ -12,9 +12,17 @@ enum TidyBeaconMain {
                 return
             }
             // Acquire ownership before SwiftUI constructs Workspace and reads saved activity.
+            SingleInstance.diagnostic = { message in
+                let defaults = UserDefaults.standard
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+                let recent = defaults.stringArray(forKey: "launchEvents") ?? []
+                let entry = "\(Date.now.formatted(date: .abbreviated, time: .standard)) · Build \(build) · \(message)"
+                defaults.set([entry] + recent.prefix(17), forKey: "launchEvents")
+            }
             guard let lock = try SingleInstance.claim() else { return }
             withExtendedLifetime(lock) { TidyBeaconApp.main() }
         } catch {
+            SingleInstance.diagnostic("Couldn’t acquire session")
             let alert = NSAlert(error: error)
             alert.messageText = "TidyBeacon couldn’t establish a single session."
             alert.runModal()
@@ -38,6 +46,7 @@ struct TidyBeaconApp: App {
                 .frame(minWidth: 930, minHeight: 650)
                 .onAppear { [openWindow] in
                     delegate.workspace = workspace
+                    SingleInstance.dashboardReady()
                     workspace.beaconUpdates.dashboardReady()
                     delegate.health = metrics.health
                     delegate.showDashboard = { openWindow(id: "main", value: "dashboard") }
@@ -163,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace else { return .terminateNow }
         if workspace.moving || workspace.beaconUpdates.installing || workspace.maintenance.protection.refreshing {
+            SingleInstance.declineHandoff()
             workspace.error = "An operation is still running. Quit again once it finishes."
             return .terminateCancel
         }

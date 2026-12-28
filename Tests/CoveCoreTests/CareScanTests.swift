@@ -56,6 +56,57 @@ final class CareScanTests: XCTestCase {
             }, isKnown: { _ in false }, processContext: processContext, visibleApps: { [:] }, progress: progress)
     }
 
+    func testQuickReviewExcludesPersonalFilesAndNeverChecksOnline() async throws {
+        let home = try prepare()
+        let log = home.appending(path: "Library/Logs/old.log")
+        let installer = home.appending(path: "Downloads/Test.pkg")
+        for url in [log, installer] {
+            try Data(repeating: 5, count: 4096).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+        }
+        var quick = CareOptions.quick
+        quick.includeUpdates = true
+        quick.includeSimilar = true
+        quick.fileFolders = [home.appending(path: "Downloads")]
+        let report = try await Self.scan(home, options: quick)
+        XCTAssertTrue(report.options.isQuick)
+        XCTAssertEqual(report.checks.map(\.id), [.cleanup, .browser, .startup, .running, .agents])
+        XCTAssertEqual(report.cleanup.sections.map(\.id), [.logs, .browser])
+        XCTAssertEqual(report.cleanup.plan(selecting: [log])?.count, 1)
+        XCTAssertNil(report.cleanup.plan(selecting: [installer]))
+        XCTAssertNil(report.smart.files)
+        XCTAssertNil(report.smart.downloads)
+        XCTAssertNil(report.smart.duplicates)
+        XCTAssertNil(report.smart.similar)
+        XCTAssertTrue(report.smart.xcode.isEmpty)
+        XCTAssertNil(report.updates)
+        let retry = try await Self.scan(home, options: quick, retry: (report, .cleanup))
+        XCTAssertEqual(retry.cleanup.sections.map(\.id), [.logs, .browser])
+        do {
+            _ = try await Self.scan(home, options: quick, retry: (report, .duplicates))
+            XCTFail("A Quick retry must not expand its scope")
+        } catch CareRetryError.disabled {}
+    }
+
+    func testDeepAfterQuickRechecksDiskAndNeverCarriesSelections() async throws {
+        let home = try prepare()
+        let quick = try await Self.scan(home, options: .quick)
+        let cache = try XCTUnwrap(quick.cleanup.sections.first?.items.first)
+        let picks = [cache.url: cache.bytes]
+        let excluded = home.appending(path: "Downloads/A")
+        let changed = try await Self.scan(home, ignoring: IgnoreList(paths: [cache.url.path, excluded.path]))
+        XCTAssertFalse(changed.options.isQuick)
+        XCTAssertEqual(changed.checks.count, CareTool.allCases.count)
+        XCTAssertNil(changed.cleanup.plan(selecting: [cache.url]))
+        XCTAssertEqual(changed.smart.duplicates?.groups.count, 0)
+        let deep = try await Self.scan(home)
+        XCTAssertEqual(deep.smart.duplicates?.groups.count, 1)
+        XCTAssertTrue(deep.retainedPicks(picks, from: quick).isEmpty)
+        try Data("edited during review".utf8).write(to: excluded, options: .atomic)
+        let refreshed = try await Self.scan(home)
+        XCTAssertEqual(refreshed.smart.duplicates?.groups.count, 0)
+    }
+
     func testInterimCheckCountsMatchTheReportAndRetryOnlyPublishesFreshChecks() async throws {
         let home = try prepare()
         let checks = OSAllocatedUnfairLock(initialState: [CareCheck]())

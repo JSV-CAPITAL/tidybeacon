@@ -11,10 +11,11 @@ extension CareCheck {
                     notes.joined(separator: " "), count: count, bytes: bytes)
     }
 
-    static func cleanup(_ report: Report) -> Self {
+    static func cleanup(_ report: Report, installers: Bool) -> Self {
         findings(.cleanup, count: report.groups.reduce(0) { $0 + $1.files.count },
                  bytes: CleanupOutcome.total(report.groups.lazy.map { Optional($0.bytes) }), skipped: report.skipped,
-                 "Caches and logs at least 30 days old, installers at least a week old.")
+                 installers ? "Caches and logs at least 30 days old, installers at least a week old."
+                            : "Caches and logs at least 30 days old. Installers were not checked.")
     }
 
     static func advanced(_ report: AdvancedStorage.Report?, enabled: Bool) -> Self {

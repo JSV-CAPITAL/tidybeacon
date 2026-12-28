@@ -107,8 +107,8 @@ struct DiskDiagnosticsView: View {
             }
             Text("Other volumes, protected files and snapshots can leave gaps. Shared blocks can also make file totals look larger. Check the largest folders before deciding what to remove.")
                 .font(.callout).foregroundStyle(.secondary)
-            if let growth = metrics.trends.growth, growth.unexplained > 0 {
-                Text("\(bytes(growth.unexplained)) of the recent drop on your home volume is unexplained by tracked folders. Review recent disk writers in Storage.")
+            if let growth = metrics.trends.growth, growth.drop > 0 {
+                Text("Free space on your home volume fell by \(bytes(growth.drop)). Review tracked folders and recent writes in Storage.")
                     .foregroundStyle(.orange)
             }
             HStack {

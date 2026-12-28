@@ -97,7 +97,9 @@ struct ContentView: View {
             ToolConfirmation(request: request, updates: workspace.visibleUpdates) { workspace.confirm(request, quitTargets: $0) }
         }
         .confirmationDialog("Run a new Smart Scan?", isPresented: $workspace.confirmingRescan, titleVisibility: .visible) {
-            Button("Rescan", role: .destructive) { workspace.startSmartScan(replacingSelection: true) }
+            Button(workspace.requestedQuickScan ? "Run Quick Scan" : "Rescan", role: .destructive) {
+                workspace.startSmartScan(replacingSelection: true, quick: workspace.requestedQuickScan)
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("A completed scan replaces your Smart Scan selection. Your files stay in place.")
@@ -150,7 +152,10 @@ struct ContentView: View {
             } else if workspace.page == .overview && summary && !workspace.locked {
                 Button("Back to Smart Care") { workspace.showingSummary = false }
                 ScanOptions(workspace: workspace)
-                Button { workspace.startSmartScan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                let quick = workspace.care?.options.isQuick == true
+                Button { workspace.startSmartScan(quick: quick) } label: {
+                    Label(quick ? "Refresh Quick Scan" : "Rescan", systemImage: "arrow.clockwise")
+                }
             } else if workspace.page == .overview && !summary {
                 ScanOptions(workspace: workspace).disabled(workspace.locked)
                 Text("Updated \(metrics.updated.formatted(date: .omitted, time: .shortened))")

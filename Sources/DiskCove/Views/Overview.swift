@@ -13,6 +13,9 @@ struct Overview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                     banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
+                    if workspace.maintenance.resumeDeepScan && workspace.care?.options.isQuick != true {
+                        DeepScanPrompt(workspace: workspace, resuming: true)
+                    }
                     CleanupGoalStatus(workspace: workspace)
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 10) {
@@ -130,8 +133,9 @@ struct Overview: View {
         } else if workspace.maintenance.reminderDue {
             add(.assistant, "Time for a Mac checkup", "Open Assistant for your maintenance reminder.")
         }
+        let quick = workspace.care?.options.isQuick == true
         if workspace.selectedTaskCount > 0 {
-            add(.overview, "Continue Smart Scan", "\(workspace.selectedTaskCount.formatted()) selected for review")
+            add(.overview, quick ? "Continue Quick Scan" : "Continue Smart Scan", "\(workspace.selectedTaskCount.formatted()) selected for review")
         }
         for page in Page.allCases where page != .overview {
             guard let files = workspace.picks[page], !files.isEmpty else { continue }
@@ -140,7 +144,8 @@ struct Overview: View {
         }
         if let scan = workspace.smart, let cleanup = workspace.care?.cleanup {
             if cleanup.count > 0 {
-                add(.overview, "Review Smart Scan tasks", "Review cleanup, app updates and maintenance together",
+                add(.overview, quick ? "Review Quick Scan" : "Review Smart Scan tasks",
+                    quick ? "Check caches and logs before choosing what to clean" : "Review cleanup, app updates and maintenance together",
                     amount: cleanup.bytes)
             } else if workspace.care?.isPartial == true {
                 add(.overview, "Check skipped areas", "Smart Scan couldn’t check everything. See what was skipped.")
@@ -155,7 +160,7 @@ struct Overview: View {
             }
         }
         if let report = workspace.care, workspace.checks(for: report).contains(where: { $0.count > 0 && $0.category != .storage }) {
-            add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")
+            add(.assistant, "Review your recommendations", quick ? "See findings from your local checks." : "See suggested next steps across all five categories.")
         }
         add(.space, "Explore storage", "See which files and folders grew.")
         add(.advanced, "Review developer storage", "Inspect caches, backups and old installers.")
@@ -183,21 +188,33 @@ struct Overview: View {
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.82)).padding(.top, 3)
                 } else { Text("Storage unavailable").font(.title.bold()).padding(.top, 10) }
                 Spacer(minLength: 15)
-                Button {
-                    if let busy = workspace.busy { workspace.page = busy }
-                    else if workspace.smart != nil { workspace.showingSummary = true }
-                    else { workspace.startSmartScan() }
-                } label: {
-                    Label(workspace.scanning ? "View scan" : workspace.smart == nil ? "Run Smart Scan" : "Review Smart Scan",
-                          systemImage: "viewfinder")
-                }.buttonStyle(BeaconButton(onNavy: true))
-                    .help("Review files, app signatures, startup items, resource use and storage. Adjust optional checks in Scan Options.")
+                HStack(spacing: 14) {
+                    Button {
+                        if let busy = workspace.busy { workspace.page = busy }
+                        else if workspace.smart != nil { workspace.showingSummary = true }
+                        else { workspace.startSmartScan() }
+                    } label: {
+                        Label(scanTitle, systemImage: "viewfinder")
+                    }.buttonStyle(BeaconButton(onNavy: true))
+                        .help("Review the last check or run a full scan with your Scan Options.")
+                    if !workspace.scanning {
+                        Button("Quick Scan") { workspace.startSmartScan(quick: true) }
+                            .buttonStyle(.link).tint(.lantern).disabled(workspace.locked)
+                            .help("Check caches, logs, startup items and running apps locally. Skip personal folders and online checks.")
+                    }
+                }
             }
             .foregroundStyle(.white).frame(maxWidth: 300, alignment: .leading)
             .padding(.vertical, 23).padding(.leading, 28)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.lantern.opacity(0.15)))
+    }
+
+    private var scanTitle: String {
+        if workspace.scanning { return "View scan" }
+        if workspace.care?.options.isQuick == true { return "Review Quick Scan" }
+        return workspace.smart == nil ? "Run Smart Scan" : "Review Smart Scan"
     }
 }
 

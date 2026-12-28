@@ -116,6 +116,9 @@ final class Workspace {
     private var retrying: CareTool?
     private var scheduledReport = false
     var confirmingRescan = false
+    private(set) var requestedQuickScan = false
+    private(set) var continuingDeepScan = false
+    private(set) var stoppingSmartScan = false
     var showingSummary = false
     var showingGuide = !UserDefaults.standard.bool(forKey: "hasSeenGuide")
     var lastOutcome: CleanupOutcome?
@@ -352,7 +355,8 @@ final class Workspace {
 
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
-    private func scanOptions(background: Bool) -> CareOptions {
+    private func scanOptions(background: Bool, quick: Bool = false) -> CareOptions {
+        if quick { return .quick }
         var settings = maintenance.options(background: background)
         settings.includeStore = !background && settings.includeUpdates && includeStore
         settings.includePublishers = !background && settings.includeUpdates && includePublishers
@@ -362,8 +366,8 @@ final class Workspace {
         return settings
     }
 
-    func careOperation(background: Bool, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
-        let options = scanOptions(background: background)
+    func careOperation(background: Bool, quick: Bool = false, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
+        let options = scanOptions(background: background, quick: quick)
         let processContext: @MainActor @Sendable () -> CarePerformance.Context = { [weak scanHealth] in
             scanHealth?.scanContext ?? .init()
         }
@@ -376,20 +380,34 @@ final class Workspace {
         }
     }
 
-    func startSmartScan(replacingSelection: Bool = false, openPlanner: Bool = false) {
-        guard !locked else { return }
-        if maintenance.malware && maintenance.protection.refreshing {
+    func startSmartScan(replacingSelection: Bool = false, openPlanner: Bool = false, quick: Bool = false) {
+        guard !locked, rulesAreCurrent() else { return }
+        if !quick && maintenance.malware && maintenance.protection.refreshing {
             error = "A signature update is in progress. Wait for it to finish before including ClamAV in Smart Scan."
             return
         }
         if !replacingSelection && selectedTaskCount > 0 {
+            requestedQuickScan = quick
             confirmingRescan = true
             return
         }
-        runScan(.overview, operation: careOperation(background: false)) { result in
-            self.maintenance.completed(result, background: false, ignoring: self.ignored)
+        continuingDeepScan = !quick && care?.options.isQuick == true
+        if !quick { maintenance.resumeDeepScan = true }
+        let brewEnabled = includeBrew
+        // Deep always rebuilds the inventory and its keeper relationships from current options.
+        runScan(.overview, operation: careOperation(background: false, quick: quick)) { result in
+            guard self.rulesAreCurrent() else { return }
+            guard result.options == self.scanOptions(background: false, quick: quick),
+                  !result.options.includeUpdates || self.includeBrew == brewEnabled else {
+                self.error = "Scan settings changed. Start a new Smart Scan."
+                return
+            }
+            self.maintenance.resumeDeepScan = quick
+            if !quick {
+                self.maintenance.completed(result, background: false, ignoring: self.ignored)
+            }
             self.accept(result)
-            self.showingSuggestions = openPlanner
+            self.showingSuggestions = openPlanner || quick
         }
     }
 
@@ -400,7 +418,7 @@ final class Workspace {
             error = "Wait for the signature update to finish before retrying."
             return
         }
-        let operation = careOperation(background: scheduledReport, retry: (original, tool))
+        let operation = careOperation(background: scheduledReport, quick: original.options.isQuick, retry: (original, tool))
         let selected = picks[.overview] ?? [:]
         let brewEnabled = includeBrew
         retrying = tool
@@ -410,7 +428,7 @@ final class Workspace {
             return (refreshed, refreshed.retainedPicks(selected, from: original))
         }) { result, retained in
             guard self.rulesAreCurrent(), self.care?.date == original.date else { return }
-            guard self.scanOptions(background: self.scheduledReport) == result.options,
+            guard self.scanOptions(background: self.scheduledReport, quick: original.options.isQuick) == result.options,
                   tool != .updates || self.includeBrew == brewEnabled else {
                 self.error = "Scan settings changed. Start a new Smart Scan."
                 return
@@ -677,6 +695,12 @@ final class Workspace {
                 await job.result
             } onCancel: { job.cancel() }
             guard token == id else { return }
+            if stoppingSmartScan {
+                retrying = nil
+                finishScan()
+                scanNotice = ScanNotice(page: destination, cancelled: true)
+                return
+            }
             do {
                 receive(try result.get())
                 if page != destination { scanNotice = ScanNotice(page: destination, cancelled: false) }
@@ -688,6 +712,8 @@ final class Workspace {
     }
 
     private func finishScan() {
+        continuingDeepScan = false
+        stoppingSmartScan = false
         token = nil
         previewChecks = []
         previewSpace = nil
@@ -696,12 +722,25 @@ final class Workspace {
         startedAt = nil
     }
 
+    func reviewQuickResults() {
+        guard continuingDeepScan, busy == .overview, care?.options.isQuick == true else { return }
+        page = .overview
+        showingSummary = true
+        showingSuggestions = true
+        cancel()
+    }
+
     func cancel() {
         guard let busy = self.busy else { return }
         scanTask?.cancel()
         if let retrying {
             coverageNotice = "\(retrying.rawValue) retry cancelled. Previous results and selections kept."
             self.retrying = nil
+        }
+        // A cancelled file comparison may still be unwinding. Keep review actions locked until it ends.
+        if busy == .overview {
+            stoppingSmartScan = true
+            return
         }
         finishScan()
         scanNotice = ScanNotice(page: busy, cancelled: true)
@@ -1153,7 +1192,8 @@ final class Metrics {
 
     func refresh() {
         disk = Disk()
-        trends.observe(available: disk?.available, total: disk?.total, volume: disk?.volume, reserve: health.reserve)
+        trends.observe(available: disk?.available, total: disk?.total, volume: disk?.volume, reserve: health.reserve,
+                       processes: health.processes)
         updated = Date()
     }
 
