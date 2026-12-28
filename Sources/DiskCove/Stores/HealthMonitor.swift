@@ -17,6 +17,13 @@ final class HealthMonitor {
     private(set) var checked: Date?
     private(set) var processes: ProcessReport?
     private(set) var incidents = PerformanceIncidents()
+    private static let historyKey = "performanceHistory.v1"
+    private(set) var diagnostics = PerformanceHistory()
+    private(set) var patterns = [PerformanceHistory.Summary]()
+    private(set) var historyProblem: String?
+    @ObservationIgnored private var versions = [String: PerformanceHistory.App]()
+    @ObservationIgnored private var checkedInstances = Set<String>()
+    @ObservationIgnored private var historyGeneration = UUID()
     var requestedIncident: UUID?
     var requestedWriter: ProcessLoad?
     private(set) var appAlerts: AppAlertPreferences
@@ -28,7 +35,7 @@ final class HealthMonitor {
             responseHistory.removeAll()
         }
     }
-    @ObservationIgnored private var responseHistory = [String: (checked: Date, timeout: Bool)]()
+    @ObservationIgnored private var responseHistory = [String: (checked: Date, timeout: Bool, generation: UUID)]()
     @ObservationIgnored private var probing = false
     @ObservationIgnored private var lastProbe = Date.distantPast
     var processAdvice: String? {
@@ -101,6 +108,12 @@ final class HealthMonitor {
             }
         }
         pressureSource.activate()
+        diagnostics = PerformanceHistory(saved: defaults.data(forKey: Self.historyKey))
+        if diagnostics.unreadable {
+            historyProblem = "Saved diagnostics could not be read. Recording is off. Clear history to start again."
+        } else if diagnostics.enabled {
+            saveHistory()
+        }
     }
 
     func check(_ sample: MacSample, freeBytes: Int64?, now: Date = .now) {
@@ -161,6 +174,28 @@ final class HealthMonitor {
 
     func clearIncidents() { incidents.clearRecent() }
 
+    func resetHistory(enabled: Bool) {
+        historyGeneration = UUID()
+        versions.removeAll()
+        checkedInstances.removeAll()
+        diagnostics.reset(enabled: enabled)
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        patterns = diagnostics.summaries
+        do {
+            if let data = try diagnostics.archive() {
+                defaults.set(data, forKey: Self.historyKey)
+            } else {
+                defaults.removeObject(forKey: Self.historyKey)
+            }
+            historyProblem = nil
+        } catch {
+            historyProblem = "Couldn’t save performance history. Some observations may be unavailable after restart."
+        }
+    }
+
     func setAppSilence(_ key: String, until: Date?) {
         appAlerts.set(key, until: until)
         defaults.set(try? JSONEncoder().encode(appAlerts), forKey: "appAlertPreferences")
@@ -170,11 +205,19 @@ final class HealthMonitor {
         guard !sampling else { return }
         sampling = true
         let apps = ProcessReport.visibleApps()
-        let job = Task.detached(priority: .utility) { [apps, previous = processes] in
-            ProcessReport.read(apps: apps, previous: previous)
+        let generation = diagnostics.enabled ? historyGeneration : nil
+        let job = Task.detached(priority: .utility) { [apps, previous = processes, checkedInstances] in
+            let report = ProcessReport.read(apps: apps, previous: previous)
+            var identified = [String: PerformanceHistory.App]()
+            if generation != nil {
+                for load in report.apps where !checkedInstances.contains(load.main.instance) {
+                    identified[load.main.instance] = PerformanceHistory.identify(load, bundle: apps[load.id]?.bundle)
+                }
+            }
+            return (report, identified)
         }
         Task {
-            let report = await job.value
+            let (report, identified) = await job.value
             processes = report
             sampling = false
             checkResponses(report)
@@ -182,6 +225,22 @@ final class HealthMonitor {
                 value.timeout && (0...90).contains(report.date.timeIntervalSince(value.checked)) ? key : nil
             })
             incidents.observe(report, pressure: active[.memory] != nil, timeouts: timeouts)
+            if generation == historyGeneration {
+                checkedInstances = Set(report.apps.map { $0.main.instance })
+                versions = versions.filter { checkedInstances.contains($0.key) }
+                for load in report.apps {
+                    let key = load.main.instance
+                    if let app = identified[key], load.current?.bundleIdentifier == app.bundleID { versions[key] = app }
+                }
+                // A probe begun before enabling or clearing can finish after the change.
+                let timedOut = responseHistory.filter { $0.value.timeout && $0.value.generation == historyGeneration }
+                    .mapValues { $0.checked }
+                var next = diagnostics
+                if next.observe(report, apps: versions, pressure: active[.memory] != nil, timeouts: timedOut) {
+                    diagnostics = next
+                    saveHistory()
+                }
+            }
             guard notifications, !paused else { return }
             for issue in incidents.active {
                 guard let app = incidents.liveApp(for: issue.id, in: report),
@@ -208,11 +267,12 @@ final class HealthMonitor {
         guard let app = eligible.min(by: { due($0) < due($1) }), due(app) <= report.date else { return }
         probing = true
         lastProbe = report.date
+        let generation = historyGeneration
         Task {
             defer { probing = false }
             let result = await Task.detached(priority: .utility) { app.main.response() }.value
             guard automaticResponses, app.current != nil, Date.now.timeIntervalSince(report.date) < 10 else { return }
-            responseHistory[app.main.instance] = (.now, result == .timeout)
+            responseHistory[app.main.instance] = (.now, result == .timeout, generation)
         }
     }
 

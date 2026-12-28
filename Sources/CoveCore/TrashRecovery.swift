@@ -11,6 +11,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         let file: Stamp
         let size: Int64
         var tree: Data?
+        var app: AppRecovery?
     }
 
     public var id: UUID { ticket.id }
@@ -24,7 +25,17 @@ public struct TrashRecovery: Identifiable, Sendable {
         func safe(_ name: String) -> Bool {
             !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\0")
         }
-        guard safe(ticket.name), ticket.size > 0, path.hasPrefix(home.path + "/") else { return nil }
+        guard safe(ticket.name), ticket.size > 0 else { return nil }
+        if let owner = ticket.app {
+            guard let original = owner.destination(path, home: home),
+                  ticket.name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  original.hasDirectoryPath ? ticket.tree?.count == 32 : ticket.tree == nil,
+                  path != owner.path || ticket.tree == owner.tree else { return nil }
+            let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+            return Self(original: original, trashed: bin.appending(component: ticket.name,
+                        directoryHint: original.hasDirectoryPath ? .isDirectory : .notDirectory), ticket: ticket)
+        }
+        guard path.hasPrefix(home.path + "/") else { return nil }
         let parts = path.dropFirst(home.path.count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2, parts.allSatisfy(safe) else { return nil }
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
@@ -102,19 +113,23 @@ public struct TrashRecovery: Identifiable, Sendable {
     public func isAvailable() async -> Bool { canRestore }
 
     public func unavailableReason(ignoring ignored: IgnoreList) -> String? {
+        unavailableReason(ignoring: ignored, accompanying: nil)
+    }
+
+    func unavailableReason(ignoring ignored: IgnoreList, accompanying: AppRecovery?) -> String? {
         guard !isIgnored(by: ignored) else { return RecoveryError.ignored.localizedDescription }
-        do { try checkAndRestore(move: false); return nil }
+        do { try checkAndRestore(move: false, accompanying: accompanying); return nil }
         catch { return error.localizedDescription }
     }
 
     public func restore() throws { try checkAndRestore(move: true) }
 
     public func isIgnored(by ignored: IgnoreList) -> Bool {
-        ignored.overlaps(original) || ignored.overlaps(trashed)
+        ignored.overlaps(original) || ignored.overlaps(trashed) || application.map(ignored.overlaps) == true
     }
 
     public static func restore(_ files: [Self], ignoring ignored: IgnoreList) -> [ActivityRecord] {
-        files.map { file in
+        restoreOrder(files).map { file in
             let failure: String?
             do {
                 try Task.checkCancellation()
@@ -130,13 +145,17 @@ public struct TrashRecovery: Identifiable, Sendable {
         }
     }
 
+    public static func restoreOrder(_ files: [Self]) -> [Self] {
+        files.filter(\.isAppBundle) + files.filter { !$0.isAppBundle }
+    }
+
     private func eligible(_ info: stat) -> Bool {
         if !isFolder { return FileItem.eligible(info) }
         return info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid()
             && info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0
     }
 
-    func checkAndRestore(move: Bool,
+    func checkAndRestore(move: Bool, accompanying: AppRecovery? = nil,
                          isRunning: (String) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty },
                          xcodeBusy: () -> Bool = XcodeStorage.isBusy) throws {
         func openFolder(_ url: URL) throws -> Int32 {
@@ -154,15 +173,29 @@ public struct TrashRecovery: Identifiable, Sendable {
         var item = stat()
         let name = trashed.lastPathComponent
         guard fstat(from, &dir) == 0, dir.st_uid == getuid(),
-              fstat(to, &dir) == 0, dir.st_uid == getuid(), Self.sameObject(ticket.parent, dir),
+              fstat(to, &dir) == 0, Self.sameObject(ticket.parent, dir),
+              dir.st_uid == getuid() || (isAppBundle && dir.st_uid == 0 && original.deletingLastPathComponent().path == "/Applications"),
               fstatat(from, name, &item, AT_SYMLINK_NOFOLLOW) == 0, eligible(item),
               Stamp(item) == ticket.file, item.st_size == ticket.size else {
             throw RecoveryError.changed
         }
         guard fstatat(to, original.lastPathComponent, &item, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
         else { throw RecoveryError.occupied }
-        if let tree = ticket.tree {
-            let home = trashed.deletingLastPathComponent().deletingLastPathComponent()
+        let home = trashed.deletingLastPathComponent().deletingLastPathComponent()
+        if let owner = ticket.app {
+            guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
+            if move && !directoryIsIdle(trashed, regularFile: !isFolder) { throw RecoveryError.inUse }
+            if !isAppBundle, let tree = ticket.tree {
+                guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
+            }
+            if !move && !isAppBundle && accompanying == owner {
+                // Only a verified bundle in this same cleanup can satisfy a preview dependency.
+                guard metadata(owner.bundle) == nil, errno == ENOENT else { throw RecoveryError.occupied }
+            } else {
+                guard try owner.matches(isAppBundle ? trashed : owner.bundle, home: home) else { throw RecoveryError.app }
+            }
+            guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
+        } else if let tree = ticket.tree {
             let browsers = BrowserStorage(home: home)
             let advanced = AdvancedStorage(home: home)
             if move && !directoryIsIdle(trashed) { throw RecoveryError.inUse }
@@ -193,7 +226,9 @@ public struct TrashRecovery: Identifiable, Sendable {
         // Rename changes ctime. Compare the destination to the pinned file's new stamp.
         // If the outcome is ambiguous, never rename another item back over the source.
         guard restoredFileMatches(held, destination: to, before: item) else { throw RecoveryError.unverified }
-        if let tree = ticket.tree, (try? ToolItem.capture(original, label: "")?.recoveryTree) != tree {
+        if isAppBundle, let owner = ticket.app {
+            guard (try? owner.matches(original, home: home)) == true else { throw RecoveryError.unverified }
+        } else if let tree = ticket.tree, (try? ToolItem.capture(original, label: "")?.recoveryTree) != tree {
             throw RecoveryError.unverified
         }
     }
@@ -212,15 +247,16 @@ public struct TrashRecovery: Identifiable, Sendable {
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed, ignored, unverified, busy(String), build, inUse
+        case occupied, changed, ignored, unverified, busy(String), build, inUse, app
 
         var errorDescription: String? {
             switch self {
+            case .app: "Couldn’t verify the original app, signature or ownership. Restore the app first or review in Finder."
             case .unverified: "Put Back couldn’t be verified. Check the original location and Trash in Finder before retrying."
             case .ignored: "The item or its location is on the Ignore List."
-            case .busy(let app): "Quit \(app) before putting this folder back."
-            case .build: "Quit Xcode and finish active builds before putting this folder back."
-            case .inUse: "Couldn’t confirm that the folder is idle. Close any open files and try again."
+            case .busy(let app): "Quit \(app) before putting this item back."
+            case .build: "Quit Xcode and finish active builds before putting this item back."
+            case .inUse: "Couldn’t confirm that the item is idle. Close any open files and try again."
             case .occupied: "Another item already uses that name. Nothing was replaced. Review both copies in Finder."
             case .changed: "The item, its contents or its original folder changed or is unavailable. Check Trash in Finder."
             }

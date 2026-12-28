@@ -39,13 +39,11 @@ public struct AppPlan: Sendable {
 
 extension Applications {
     public func execute(_ plan: AppPlan, isRunning: @Sendable (String) -> Bool, batch: ToolBatch = .init()) -> [ToolReceipt] {
-        execute(plan, isRunning: isRunning, batch: batch) { url in
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        }
+        execute(plan, isRunning: isRunning, batch: batch, move: TrashRecovery.moveToTrash)
     }
 
     func execute(_ plan: AppPlan, isRunning: (String) -> Bool, batch: ToolBatch = .init(),
-                 move: (URL) throws -> Void) -> [ToolReceipt] {
+                 move: (URL) throws -> URL?) -> [ToolReceipt] {
         if !plan.isReset && !plan.isLeftovers {
             let picked = Set(plan.items.map(\.url))
             return plan.apps.flatMap { app in
@@ -63,8 +61,8 @@ extension Applications {
                       !isRunning(app.bundleID), item.isCurrent() else {
                     return ToolReceipt(item: item, failure: "App, ownership or files changed or in use. Kept in place.")
                 }
-                try move(item.url)
-                return ToolReceipt(item: item, failure: nil)
+                let recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, move: move)
+                return ToolReceipt(item: item, failure: nil, recovery: recovery)
             } catch {
                 return ToolReceipt(item: item, failure: error.localizedDescription)
             }

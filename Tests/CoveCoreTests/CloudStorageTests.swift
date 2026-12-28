@@ -46,6 +46,73 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertTrue(report.files.allSatisfy { fm.fileExists(atPath: $0.url.path) })
     }
 
+    func testGoalScanExcludesTrashCandidatesKeepersAndOtherSelections() throws {
+        let home = try fixture()
+        // Simulate a sync root also covered by the local scan.
+        let root = home.appending(path: "Downloads", directoryHint: .isDirectory)
+        let original = try write(root, "Original.txt")
+        let copy = try write(root, "Copy.txt")
+        let setup = try write(root, "Setup.pkg", count: 16_384)
+        for (index, url) in [original, copy, setup].enumerated() {
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 100 + Double(index))], ofItemAtPath: url.path)
+        }
+        let cleanup = try SmartCleanup(smart: CoveCore.Scanner(home: home).smartScan(), browsers: [], mail: [])
+        let items = cleanup.sections.flatMap(\.items)
+        XCTAssertEqual(Set(items.map(\.url)), [copy, setup])
+        XCTAssertEqual(items.compactMap(\.keeper).map(\.url), [original])
+        let selected = try write(root, "Selected/Document.txt")
+        let ignored = try write(root, "Ignored.txt")
+        let available = try write(root, "Personal/Local.pdf", count: 32_768)
+        let storage = CloudStorage(root: root, status: { url in
+            XCTAssertEqual(url, available)
+            return .downloaded
+        }, evict: { _ in XCTFail("The planner never removes files") })
+        let goal = try XCTUnwrap(CleanupGoal(amount: 2_000_000, start: .init(available: 0, total: 5_000_000), volume: UUID()))
+        let report = try storage.scanForGoal(goal, home: home, cleanup: cleanup,
+                                             selected: [selected.deletingLastPathComponent()], ignoring: .init(paths: [ignored.path]))
+        XCTAssertEqual(report.goalStart, goal.start.date)
+        XCTAssertEqual(report.files.map(\.url), [available])
+        XCTAssertEqual(report.total.eligible, FileItem.capture(available)?.allocated)
+        XCTAssertNil(cleanup.plan(selecting: [available]))
+        XCTAssertEqual(cleanup.review(remaining: goal.amount, selecting: [:]).shortfall, goal.amount - cleanup.bytes)
+    }
+
+    func testGoalCountsOnlyVerifiedDownloadsAndMeasuresProgressSeparately() throws {
+        let home = try fixture()
+        let root = home.appending(path: "iCloud", directoryHint: .isDirectory)
+        let providers = home.appending(path: "CloudStorage", directoryHint: .isDirectory)
+        let eligible = try write(root, "Local.pdf")
+        let pinned = try write(root, "Pinned")
+        let remote = try write(root, "CloudOnly")
+        let uncertain = try write(root, "SyncError")
+        try write(root, "Unfinished.part")
+        let others = try ["OneDrive", "GoogleDrive-Personal", "Dropbox"].map { try write(providers, $0 + "/Shared.pdf") }
+        let offline = try write(providers, "Dropbox/KeepOffline")
+        try write(providers, "OneDrive/Unfinished.part")
+        let storage = CloudStorage(root: root, providers: providers, pinned: { $0 == pinned || $0 == offline },
+            status: { url in
+                if url == remote { return .cloudOnly }
+                if url == uncertain { throw CocoaError(.fileReadUnknown) }
+                return .downloaded
+            }, evict: { url in XCTAssertEqual(url, eligible) })
+        let volume = UUID()
+        let goal = try XCTUnwrap(CleanupGoal(amount: 1_000_000, start: .init(available: 100, total: 2_000_000), volume: volume))
+        let report = try storage.scanForGoal(goal, home: home, cleanup: nil, selected: [], ignoring: .init())
+        XCTAssertEqual(Set(report.files.map(\.url)), Set(others + [eligible]))
+        XCTAssertEqual(report.total.eligible, FileItem.capture(eligible)?.allocated)
+        XCTAssertGreaterThan(report.total.local, report.total.eligible)
+        let changed = CloudStorage(root: root, status: { _ in .uncertain }, evict: { _ in XCTFail() })
+        XCTAssertTrue(changed.release(report.files).allSatisfy { $0.failure != nil })
+        let receipts = storage.release(report.files)
+        XCTAssertEqual(receipts.filter { $0.failure == nil }.map(\.file.url), [eligible])
+        XCTAssertTrue(report.files.allSatisfy { fm.fileExists(atPath: $0.url.path) })
+        XCTAssertEqual(goal.remaining(at: goal.start, volume: volume), goal.amount)
+        XCTAssertEqual(goal.remaining(at: .init(available: 600, total: 2_000_000), volume: volume), goal.amount - 500)
+        XCTAssertNil(goal.remaining(at: goal.start, volume: UUID()))
+        XCTAssertThrowsError(try storage.scanForGoal(goal, home: home.appending(path: "Missing"),
+                                                     cleanup: nil, selected: [], ignoring: .init()))
+    }
+
     func testRestrictsRootsSkipsLinksPackagesRepositoriesAndProtectedItems() throws {
         let base = try fixture()
         let root = base.appending(path: "Drive", directoryHint: .isDirectory)

@@ -160,7 +160,7 @@ private struct TrashResults: View {
                     })).toggleStyle(.checkbox).labelsHidden()
             } else {
                 Image(systemName: item.folder ? "folder" : "lock").foregroundStyle(.secondary)
-                    .accessibilityLabel(item.canRestore ? "Eligible for Put Back" : "Review in Finder only")
+                    .accessibilityLabel(item.canRestore ? "Eligible for Put Back" : "Protected")
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.id.lastPathComponent).font(.headline)
@@ -174,6 +174,11 @@ private struct TrashResults: View {
             Spacer()
             if item.canRestore, let receipt = item.receipt {
                 Button("Put Back…") { putBack([receipt]) }.tint(.ocean).help(receipt.original.path)
+            } else if item.receipt?.application != nil {
+                Button("Recovery Center") {
+                    workspace.page = .activity
+                    workspace.showingRecovery = true
+                }.disabled(workspace.locked)
             }
             Text(bytes(item.bytes)).monospacedDigit().fixedSize()
             if item.canPreview {

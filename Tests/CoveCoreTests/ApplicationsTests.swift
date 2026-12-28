@@ -129,12 +129,13 @@ final class ApplicationsTests: XCTestCase {
         XCTAssertNil(review.blocked)
         XCTAssertNotNil(review.bytes)
         XCTAssertEqual(Set(review.extras.map(\.url)), [cache.deletingLastPathComponent(), plist])
-        let invalid = apps.execute(review, extras: [unrelated], isRunning: { _ in false }) { _ in XCTFail() }
+        let invalid = apps.execute(review, extras: [unrelated], isRunning: { _ in false }) { _ in XCTFail(); return nil }
         XCTAssertNotNil(invalid.first?.failure)
         var moved: [URL] = []
         let results = apps.execute(review, extras: [plist], isRunning: { _ in false }) { url in
             try fm.moveItem(at: url, to: home.appending(path: url.lastPathComponent))
             moved.append(url)
+            return nil
         }
         XCTAssertEqual(moved, [app, plist])
         XCTAssertTrue(results.compactMap(\.failure).isEmpty)
@@ -148,10 +149,10 @@ final class ApplicationsTests: XCTestCase {
         let app = try install(root)
         let prefs = try write(home, "Library/Preferences/\(id).plist")
         let scanned = try XCTUnwrap(apps.scan().apps.first)
-        let noPlan = apps.execute(scanned, extras: [], isRunning: { _ in false }) { _ in XCTFail() }
+        let noPlan = apps.execute(scanned, extras: [], isRunning: { _ in false }) { _ in XCTFail(); return nil }
         XCTAssertNotNil(noPlan.first?.failure)
         let prepared = try apps.prepare(scanned)
-        let active = apps.execute(prepared, extras: [prefs], isRunning: { $0 == id }) { _ in XCTFail() }
+        let active = apps.execute(prepared, extras: [prefs], isRunning: { $0 == id }) { _ in XCTFail(); return nil }
         XCTAssertEqual(active.compactMap(\.failure).count, 2)
         let denied = apps.execute(prepared, extras: [prefs], isRunning: { _ in false }) { url in
             XCTAssertEqual(url, app)
@@ -168,13 +169,13 @@ final class ApplicationsTests: XCTestCase {
         let selected = try XCTUnwrap(apps.scan().apps.first)
         let prepared = try apps.prepare(selected)
         try write(bundle, "Contents/Resources/new")
-        let changed = apps.execute(prepared, extras: [], isRunning: { _ in false }) { _ in XCTFail() }
+        let changed = apps.execute(prepared, extras: [], isRunning: { _ in false }) { _ in XCTFail(); return nil }
         XCTAssertNotNil(changed.first?.failure)
         let relocated = home.appending(path: "Replaced.app")
         try fm.moveItem(at: bundle, to: relocated)
         try fm.createSymbolicLink(at: bundle, withDestinationURL: relocated)
         XCTAssertNotNil(try apps.prepare(selected).blocked)
-        let swapped = apps.execute(prepared, extras: [], isRunning: { _ in false }) { _ in XCTFail() }
+        let swapped = apps.execute(prepared, extras: [], isRunning: { _ in false }) { _ in XCTFail(); return nil }
         XCTAssertNotNil(swapped.first?.failure)
     }
 
@@ -209,6 +210,7 @@ final class ApplicationsTests: XCTestCase {
         let results = apps.execute(prepared, extras: [prefs], isRunning: { _ in false }) { url in
             XCTAssertEqual(url, bundle)
             try fm.moveItem(at: url, to: home.appending(path: "Moved.app"))
+            return nil
         }
         XCTAssertEqual(results.map { $0.failure == nil }, [true, false])
         XCTAssertTrue(fm.fileExists(atPath: prefs.path))
@@ -244,7 +246,7 @@ final class ApplicationsTests: XCTestCase {
         let protected = try write(gpu, "notes.rtf")
         XCTAssertTrue(reset.conflicts(with: IgnoreList(paths: [protected.path])))
         XCTAssertFalse(try apps.prepare(app).extras.contains(where: { $0.url == gpu }))
-        let receipts = apps.execute(reset, isRunning: { _ in false }) { _ in XCTFail("Changed cache") }
+        let receipts = apps.execute(reset, isRunning: { _ in false }) { _ in XCTFail("Changed cache"); return nil }
         XCTAssertNotNil(receipts.first?.failure)
     }
 
@@ -262,12 +264,13 @@ final class ApplicationsTests: XCTestCase {
         XCTAssertNil(AppPlan([review], extras: [log], reset: true))
         let reset = try XCTUnwrap(AppPlan([review], extras: [prefs, cache], reset: true))
         XCTAssertEqual(reset.items.map(\.url), [cache, prefs])
-        let active = apps.execute(reset, isRunning: { _ in true }) { _ in XCTFail() }
+        let active = apps.execute(reset, isRunning: { _ in true }) { _ in XCTFail(); return nil }
         XCTAssertEqual(active.compactMap(\.failure).count, 2)
         let receipts = apps.execute(reset, isRunning: { _ in false }) { target in
             XCTAssertEqual(target, cache)
             try self.fm.moveItem(at: target, to: home.appending(path: "moved"))
             _ = try self.install(root, name: "Nested/Other", identifier: self.id.lowercased())
+            return nil
         }
         XCTAssertEqual(receipts.map { $0.failure == nil }, [true, false])
         XCTAssertTrue(try apps.prepare(app).sharedData)
@@ -290,6 +293,7 @@ final class ApplicationsTests: XCTestCase {
         let receipts = apps.execute(batch, isRunning: { $0 == self.id }) { target in
             XCTAssertEqual(target, b)
             try self.fm.moveItem(at: target, to: home.appending(path: "gone"))
+            return nil
         }
         XCTAssertEqual(receipts.map { $0.failure == nil }, [false, false, true])
         XCTAssertTrue(fm.fileExists(atPath: prefs.path))
@@ -323,7 +327,7 @@ final class ApplicationsTests: XCTestCase {
         try fm.moveItem(at: destination, to: original)
         XCTAssertFalse(removal.isCurrent(in: apps))
         XCTAssertThrowsError(try apps.prepare(removal, ignoring: .init()))
-        let receipts = apps.execute(plan, isRunning: { _ in false }) { _ in XCTFail("Reinstalled") }
+        let receipts = apps.execute(plan, isRunning: { _ in false }) { _ in XCTFail("Reinstalled"); return nil }
         XCTAssertNotNil(receipts.first?.failure)
     }
 }

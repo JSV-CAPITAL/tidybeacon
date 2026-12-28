@@ -122,10 +122,17 @@ struct CleanupGoalEditor: View {
                 Button("Quick Options") {
                     if save() { checking = true }
                 }.disabled(issue != nil || workspace.locked)
+                Button("Check Cloud Downloads") {
+                    guard save() else { return }
+                    dismiss()
+                    workspace.scanGoalDownloads()
+                }.disabled(issue != nil || workspace.locked)
             }
             Text("Build a unified plan with a fresh Smart Scan. Review caches, installers, Xcode data, duplicates and large or old files together. Scan Options controls folders, Advanced Cleanup, Mail and online checks.")
                 .font(.callout).foregroundStyle(.secondary)
             Text("Quick Options checks common caches, Xcode, Downloads installers and Trash receipts separately. Nothing is selected or moved.")
+                .font(.callout).foregroundStyle(.secondary)
+            Text("Check Cloud Downloads scans file details in recognized drives on this volume. Review iCloud downloads here and other providers in Finder. macOS may request access.")
                 .font(.callout).foregroundStyle(.secondary)
         }
         Divider()

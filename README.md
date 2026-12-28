@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.31.0
+## Getting around in 0.32.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -52,6 +52,10 @@ The rules use the scan category and local metadata. A matching app identifier, d
 Choose **Plan Cleanup** in Smart Care, Assistant or System Monitor → Storage. Set how much **additional** free space you want in whole MB or GB. A Health shortfall, if present, can fill the amount for you. Use **Scan Options** to choose locations and optional checks, including Advanced Cleanup, Mail and online version checks. **Build Unified Plan** runs a fresh Smart Scan and opens a combined review. If tasks are already selected, confirm before replacing them. **Review Last Scan** uses existing results and keeps the selections. **Quick Options** checks common caches, Xcode build data, installers and Trash receipts separately.
 
 **Unified Cleanup** ranks old app caches and logs first, then browser caches and Xcode build data, then Advanced Cleanup and installers, then personal files including extra copies, Mail downloads and large or old files. Only eligible results from enabled checks appear. A busy Xcode build can prevent coverage. Review the scan gaps before relying on the estimate. Each path contributes once, a whole folder covers its descendants and retained duplicate copies are protected.
+
+If the goal is still out of reach, choose **Check Cloud Downloads** in the planner or the unified review. This separate metadata scan looks at recognized sync roots on the home volume. It excludes the unified Trash candidates, their duplicate keepers, existing file selections and ignored paths. It starts with nothing selected. Only eligible iCloud downloads contribute to the download estimate. Review their paths and confirm separately. TidyBeacon checks the goal, sync status and file again before requesting removal of local downloads.
+
+For Google Drive, Dropbox and OneDrive, reveal the file in Finder, verify sync and use the provider’s online-only control if available. Never delete a synced file to free just the local space. Click **Check Space** to measure the change. Provider totals, estimates and requests to remove downloads never count as confirmed progress. See [Cloud Cleanup](#cloud-cleanup) for eligibility and offline access limitations.
 
 The review shows what you selected, what remains recommended, what needs a manual decision and any estimated shortfall. **Check Trash Receipts** verifies outstanding home Trash receipts since the goal began. This runs automatically if Trash was included. **Check Space** refreshes measured progress and any requested receipt check. Trash contents still use storage. APFS sharing and other disk activity can affect the final change. After a cleanup, review the receipts in Activity or continue the goal with a fresh plan.
 
@@ -145,6 +149,10 @@ After moving items to Trash, **Activity → Review This Cleanup** checks only th
 
 Open **Activity → Recovery Center** to see cleanup sessions across launches. **Undo Cleanup** previews all eligible items in a session. You can also select individual items and choose **Review Put Back**. Check the paths in Trash and the original destinations before confirming. If several versions share a destination, choose one. **Recheck** clears the selection and refreshes availability.
 
+For **Uninstall** and **Reset App**, check the recovery label beside each path before confirming. **Review App and Files** previews one app and its eligible related files. **Undo Cleanup** can include multiple apps. For individual selections include the app before restoring its data. TidyBeacon restores bundles first, leaves them closed and checks each item separately. A conflict can leave a partial result. Review Activity and recheck remaining items before retrying.
+
+App recovery is limited to directly installed, user-owned apps in `/Applications` or `~/Applications` with verified signatures or valid local ad hoc seals and unambiguous ownership. An ad hoc seal does not establish publisher trust. The original app must still match before its preferences, direct caches or logs can return. A reinstallation, running app, changed signature or tree, links inside a bundle, shared resources or regenerated settings can block recovery. Nested Application Support caches and unsupported installations require manual review in Finder. App receipts use the same local Activity retention as other moves. They contain no preference contents. Clearing Activity or emptying Trash ends in-app recovery.
+
 Recovery still supports earlier verified file receipts. Starting with v0.22.0, eligible folders can also receive receipts. Those folders include recognized browser caches, eligible Xcode build outputs and recognized app caches in Advanced Cleanup. Quit the affected apps and finish builds first. Folder receipts use a fingerprint of descendant paths and file metadata. Linked or shared files, changed contents, open files, a changed original parent, an occupied destination or restricted access can prevent recovery. TidyBeacon never merges folders or overwrites an existing item. Check unavailable items in Finder. Restoring synced files can affect other devices.
 
 ### What Activity saves
@@ -155,7 +163,7 @@ The local, owner-only file can include action names, dates, paths, sizes, app id
 
 During batch actions TidyBeacon records completed results in `Cleanup.jsonl` beside the history file. After saving the history it removes this private log. If the app quits partway through, **Activity** shows the number of recorded results on reopening. Nothing restarts automatically. Check the last item in Finder in case the action finished just before the log was written. Rescan and confirm the remaining work. If a log cannot be verified, reopen the app and review the warning before clearing history.
 
-Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Unsupported folders, app uninstalls, Docker prunes, cloud download removal and settings changes have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
+Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Unsupported folders, unverified app removals, Docker prunes, cloud download removal and changes to system settings have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
 
 ## Ignore List
 
@@ -429,7 +437,15 @@ Select an app’s name to review its helpers and the last 1, 5 or 10 minutes of 
 
 Open **Incidents** for active issues and the last 40 ended incidents this session. Compare the first and latest readings or see when sampling stopped. A confirmed quit can add a separate whole-Mac comparison. CPU alerts require a minute of sustained use. App memory alerts also require a macOS memory pressure warning. A notification opens the matching app instance or the incident record if it has ended. **Clear ended** leaves current issues intact.
 
-With notifications enabled, an app with a bundle ID can notify at most once per hour. Use **App alerts** in its detail to snooze for one hour or mute that app. Resume notifications from **Incidents** even if the app has quit. Bundle IDs and notification preferences are local. The incident history is never saved to disk.
+With notifications enabled, an app with a bundle ID can notify at most once per hour. Use **App alerts** in its detail to snooze for one hour or mute that app. Resume notifications from **Incidents** even if the app has quit. Bundle IDs and notification preferences are local. Live incident cards and raw readings remain in memory for the current session.
+
+#### Optional seven-day history
+
+Choose **7-Day History** in Running Apps or Smart Scan’s Performance results. Recording starts only when you turn on **Keep daily summaries on this Mac**. For identifiable foreground-capable apps in the system and user Applications folders, TidyBeacon stores the app name, bundle ID, version, observed day and warning types in local preferences. It checks the running executable and installation metadata to reduce mistaken version matches. Missing metadata, brief launches and gaps can limit coverage.
+
+The review shows how many observed days included sustained CPU load, high memory use during system pressure, repeated high disk writes or repeated response timeouts. Each signal counts at most once per app version per day. Timeouts need the separately enabled automatic response checks and macOS Accessibility access. Compare observed versions before drawing conclusions. Writes can overwrite existing data and a version change alone cannot establish why performance changed. History never quits an app.
+
+The current day and six preceding days are kept, up to 1,024 app-version days. Older observations expire during sampling and on reopening. **Clear History** here clears only these summaries after confirmation and keeps recording enabled. Turning recording off also clears them after confirmation. Live incidents, notification choices and Activity are separate.
 
 **Automatically check app responsiveness** in Incidents is optional. TidyBeacon rotates through running apps one at a time while enabled and authorized. **Check response** uses existing Accessibility permission and requests only the app role. Two timeouts suggest an app may be unresponsive. Unsupported checks and missing permission are shown separately. TidyBeacon never force-quits an app.
 
@@ -445,7 +461,7 @@ App Manager lists app bundles in `/Applications`, `~/Applications` and one level
 
 Select **App size** to measure bundles or **Total footprint** to include identifiable Library data. Open a row for a fresh breakdown of optional files and protected data such as Application Support, containers, HTTP storage, WebKit and saved state. Shared data can appear under multiple copies. A footprint can be incomplete and is never a promise of recoverable space. Only confirmed selections enter the Trash estimate.
 
-Quit affected apps first. Check apps in the list to review a batch or open one for **Uninstall** or **Reset App**. Review all paths before confirming. Uninstall moves each app first and leaves its related files alone if that move fails. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Use Finder to put items back before emptying Trash.
+Quit affected apps first. Check apps in the list to review a batch or open one for **Uninstall** or **Reset App**. Review all paths before confirming. Uninstall moves each app first and leaves its related files alone if that move fails. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Before emptying Trash, use [Recovery Center](#recovery-center) for eligible items or review them in Finder.
 
 Related items start unchecked. TidyBeacon checks for exact bundle-ID paths, other copies, related app identifiers and changes to the reviewed data. It withholds cleanup when it cannot establish ownership. Eligible items include caches, logs, preferences and recognized graphics or code caches in Application Support. Other support data, sandbox containers, documents and system components remain protected. Use the vendor’s uninstaller for software with privileged helpers or extensions.
 

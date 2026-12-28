@@ -58,7 +58,8 @@ public struct CloudReport: Sendable {
     public let total: CloudTotals
     public let possibleCopies: Set<URL>
     public internal(set) var comparison: CloudComparison?
-    let date = Date()
+    public internal(set) var goalStart: Date?
+    public let date = Date()
 
     public enum Filter: String, CaseIterable, Sendable {
         case all = "All files"

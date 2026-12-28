@@ -36,8 +36,15 @@ struct PlannerPanel: View {
                     .accessibilityLabel("Estimated selection toward remaining goal")
                 Text("Unselected · \(bytes(available)) recommended · \(bytes(review.manual)) for manual review")
                 if review.shortfall > 0 {
-                    Text("Even all candidates fall \(bytes(review.shortfall)) short. Use Continue Goal to adjust Scan Options and scan again.")
+                    Text("Even all Trash candidates fall \(bytes(review.shortfall)) short. Adjust Scan Options or check cloud downloads.")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                if picked < goal {
+                    HStack {
+                        Button("Check Cloud Downloads") { workspace.scanGoalDownloads() }.disabled(workspace.locked)
+                        Text("Scan metadata separately. Review local downloads while keeping cloud originals.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 receipts
             }

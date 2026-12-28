@@ -178,6 +178,30 @@ public struct CloudStorage: Sendable {
 
     public func scan(_ folder: URL? = nil, ignoring ignored: IgnoreList = .init(),
                      progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
+        try scan(folder, ignoring: ignored, goalDevice: nil, progress: progress)
+    }
+
+    /// Review cloud downloads separately from the Trash plan. Only iCloud contributes
+    /// eligible bytes. Other providers have no verifiable upload state here.
+    public func scanForGoal(_ goal: CleanupGoal, home: URL, cleanup: SmartCleanup?, selected: Set<URL>,
+                            ignoring rules: IgnoreList, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
+        guard let device = directoryInfo(home)?.st_dev else { throw CloudError.unavailable }
+        var excluded = rules
+        for url in selected { excluded.insert(url) }
+        for section in cleanup?.sections ?? [] {
+            for item in section.items {
+                try Task.checkCancellation()
+                excluded.insert(item.url)
+                if let keeper = item.keeper { excluded.insert(keeper.url) }
+            }
+        }
+        var report = try scan(nil, ignoring: excluded, goalDevice: device, progress: progress)
+        report.goalStart = goal.start.date
+        return report
+    }
+
+    private func scan(_ folder: URL?, ignoring ignored: IgnoreList, goalDevice: dev_t?,
+                      progress: @Sendable (String, Int) -> Void) throws -> CloudReport {
         try Task.checkCancellation()
         var files = [CloudFile]()
         var totals = [CloudProvider: CloudTotals]()
@@ -191,7 +215,7 @@ public struct CloudStorage: Sendable {
             try Task.checkCancellation()
             let start = folder ?? base
             if ignored.contains(start) { skipped += 1; continue }
-            guard let device = safeFolder(start, under: base) else {
+            guard let device = safeFolder(start, under: base), goalDevice == nil || goalDevice == device else {
                 if folder != nil { throw CloudError.unavailable }
                 skipped += 1
                 continue
@@ -220,6 +244,10 @@ public struct CloudStorage: Sendable {
                     guard let file = inspect(url, info: info, account: account),
                           file.allocated <= Int64.max - total.local, file.size <= Int64.max - total.logical
                     else { skipped += 1; continue }
+                    if goalDevice != nil {
+                        guard file.allocated > 0, file.complete,
+                              file.canRelease || (provider != .iCloud && !pinned(url)) else { continue }
+                    }
                     files.append(file)
                     totals[provider]?.add(file)
                     accounts[account]?.add(file)

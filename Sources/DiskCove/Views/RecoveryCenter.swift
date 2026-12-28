@@ -33,7 +33,7 @@ struct RecoveryCenter: View {
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
             }
-            Text("Review files, eligible browser and desktop app caches, and Xcode build folders still in Trash. Emptying Trash ends recovery. Updates, settings changes and permanent removals can’t be undone here.")
+            Text("Put back verified files, folders, apps and app data. Select an app before its related files. Existing items are never replaced. Emptying Trash ends recovery.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let warning = history.warning {
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -62,6 +62,13 @@ private struct RecoveryRows: View {
     var body: some View {
         let eligible = sessions.flatMap { $0.items.compactMap(\.ready) }
         let unique = Set(eligible.map(\.destinationKey)).count == eligible.count
+        let selectedIDs = Set(selected.values)
+        let missingApp = sessions.contains { session in
+            session.items.contains { item in
+                guard let required = item.requiresBundle, let ready = item.ready else { return false }
+                return selectedIDs.contains(ready.id) && !selectedIDs.contains(required)
+            }
+        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ForEach(sessions) { session in
@@ -69,6 +76,12 @@ private struct RecoveryRows: View {
                         ForEach(session.items) { item in
                             Divider()
                             row(item)
+                            if let bundle = item.ready, bundle.isAppBundle {
+                                let group = session.items.compactMap(\.ready).filter { $0.application == bundle.original }
+                                Button("Review App and Files (\(group.count))…") { review(group) }
+                                    .disabled(workspace.locked || !selected.isEmpty)
+                                    .padding(.leading, 48).padding(.bottom, 10)
+                            }
                         }
                     } header: {
                         header(session)
@@ -76,6 +89,10 @@ private struct RecoveryRows: View {
                 }
             }
         }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
+        if missingApp {
+            Label("Include the original app with its selected files or deselect those files.", systemImage: "app.badge")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         if !unique {
             Label("Some versions share a destination. Choose one per location. Deselect a version to choose another.",
                   systemImage: "doc.on.doc").font(.callout).foregroundStyle(.secondary)
@@ -89,7 +106,7 @@ private struct RecoveryRows: View {
             Spacer()
             Button("Review Put Back (\(selected.count.formatted()))…") {
                 review(eligible.filter { selected[$0.destinationKey] == $0.id })
-            }.buttonStyle(.borderedProminent).disabled(selected.isEmpty || workspace.locked)
+            }.buttonStyle(.borderedProminent).disabled(selected.isEmpty || missingApp || workspace.locked)
         }
     }
 
@@ -145,6 +162,10 @@ private struct RecoveryRows: View {
                     if let receipt = item.ready { RevealButton(url: receipt.trashed) }
                 }
                 if let receipt = item.record.recovery {
+                    if let app = receipt.application {
+                        Text(verbatim: app.lastPathComponent + (item.requiresBundle == nil ? "" : " · Include the app"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     RecoveryPaths(receipt: receipt)
                 } else if let path = item.record.detail {
                     Text(verbatim: path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -159,7 +180,7 @@ private struct RecoveryRows: View {
     private func review(_ receipts: [TrashRecovery]) {
         guard !workspace.locked, !receipts.isEmpty,
               Set(receipts.map(\.destinationKey)).count == receipts.count else { return }
-        workspace.toolRequest = ToolRequest(action: .restore(receipts))
+        workspace.toolRequest = ToolRequest(action: .restore(TrashRecovery.restoreOrder(receipts)))
     }
 }
 

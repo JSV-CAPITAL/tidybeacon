@@ -4,6 +4,7 @@ public struct RecoverySession: Identifiable, Sendable {
     public struct Item: Identifiable, Sendable {
         public let record: ActivityRecord
         public let unavailable: String?
+        public let requiresBundle: UUID?
         public var id: UUID { record.id }
         public var ready: TrashRecovery? { unavailable == nil ? record.recovery : nil }
     }
@@ -16,14 +17,37 @@ public struct RecoverySession: Identifiable, Sendable {
         var sessions = [Self]()
         var indices = [UUID?: Int]()
         var seen = Set(history.records.compactMap(\.resolvedReceiptID))
-        for record in history.records {
+        // Process bundles first so a selected app and its files can be reviewed together.
+        let moves = history.records.filter { $0.kind == .trash && !$0.failed && (cleanupID == nil || $0.cleanupID == cleanupID) }
+        var bundles = [UUID: [URL: TrashRecovery]]()
+        var reasons = [UUID: String]()
+        for row in moves {
+            guard let group = row.cleanupID, let app = row.recovery, app.isAppBundle, !seen.contains(app.id) else { continue }
             try Task.checkCancellation()
-            guard record.kind == .trash, !record.failed,
-                  cleanupID == nil || record.cleanupID == cleanupID else { continue }
+            if let reason = app.unavailableReason(ignoring: ignored) {
+                reasons[row.id] = reason
+            } else {
+                bundles[group, default: [:]][app.original] = app
+            }
+        }
+        for record in moves {
+            try Task.checkCancellation()
+            var dependency: UUID?
             let reason: String?
             if let receipt = record.recovery {
                 guard seen.insert(receipt.id).inserted else { continue }
-                reason = receipt.unavailableReason(ignoring: ignored)
+                if let group = record.cleanupID, let owner = receipt.ticket.app {
+                    if receipt.isAppBundle {
+                        reason = reasons[record.id]
+                    } else if let bundle = bundles[group]?[owner.bundle], bundle.ticket.app == owner {
+                        dependency = bundle.id
+                        reason = receipt.unavailableReason(ignoring: ignored, accompanying: owner)
+                    } else {
+                        reason = receipt.unavailableReason(ignoring: ignored)
+                    }
+                } else {
+                    reason = receipt.unavailableReason(ignoring: ignored)
+                }
             } else {
                 reason = "No verified receipt. Check Trash in Finder."
             }
@@ -33,7 +57,7 @@ public struct RecoverySession: Identifiable, Sendable {
                 indices[record.cleanupID] = index
                 sessions.append(Self(id: record.cleanupID, date: record.date))
             }
-            sessions[index].items.append(Item(record: record, unavailable: reason))
+            sessions[index].items.append(Item(record: record, unavailable: reason, requiresBundle: dependency))
         }
         return sessions
     }

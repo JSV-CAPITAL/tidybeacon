@@ -5,29 +5,18 @@ struct CloudReview: View {
     let workspace: Workspace
 
     var body: some View {
-        if let report = workspace.cloudReport {
+        if let report = workspace.cloudReport, report.goalStart == nil || report.goalStart == workspace.maintenance.cleanupGoal?.start.date {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    if let folder = report.folder {
-                        Label(folder == workspace.cloud.root ? "iCloud Drive" : folder.lastPathComponent, systemImage: "folder")
-                            .font(.headline).lineLimit(1).truncationMode(.middle).help(folder.path)
-                    } else {
-                        Label("\(report.files.count.formatted()) files measured", systemImage: "icloud").font(.headline)
-                    }
-                    Spacer()
-                    if report.folder != nil {
-                        Button("Scan All") { workspace.scanCloud() }.disabled(workspace.locked)
-                    }
-                    choose
-                    Button { workspace.scanCloud(report.folder) } label: {
-                        Label("Rescan", systemImage: "arrow.clockwise")
-                    }.disabled(workspace.locked)
+                if report.goalStart != nil {
+                    goalSummary(report)
+                } else {
+                    header(report)
                 }
                 if report.files.isEmpty {
-                    ContentUnavailableView("No files to review", systemImage: "icloud",
+                    ContentUnavailableView(report.goalStart == nil ? "No files to review" : "No additional downloads to review", systemImage: "icloud",
                         description: Text("Check that a supported drive appears in Finder and macOS allows access. Hidden items, packages, protected and online-only folders are excluded."))
                 } else {
-                    CloudFiles(workspace: workspace, report: report)
+                    CloudFiles(workspace: workspace, report: report).id(report.date)
                 }
                 if report.skipped > 0 {
                     Text("\(report.skipped.formatted()) protected, unsupported or inaccessible entries skipped.")
@@ -35,21 +24,74 @@ struct CloudReview: View {
                 }
             }
         } else {
-            VStack(spacing: 16) {
-                ScanEmblem(symbol: "icloud")
-                Text("See which cloud files use local storage").font(.title.bold())
-                Text("See storage by account in iCloud Drive, Google Drive, Dropbox and OneDrive. Scan file details first, then optionally compare local contents to verify copies. macOS may ask for access.")
-                    .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary).frame(maxWidth: 435)
-                HStack {
-                    Button("Scan Cloud Storage") { workspace.scanCloud() }
-                        .buttonStyle(BeaconButton())
-                    choose
-                }.controlSize(.large).padding(.top, 4).disabled(workspace.locked)
-                Label("Review iCloud downloads here. Manage other providers in Finder.", systemImage: "info.circle")
-                    .foregroundStyle(.secondary).font(.callout)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            start
         }
+    }
+
+    private func goalSummary(_ report: CloudReport) -> some View {
+        let maintenance = workspace.maintenance
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Downloads for your goal", systemImage: "icloud").font(.headline)
+                Spacer()
+                if workspace.care != nil {
+                    Button("Back to Plan") {
+                        workspace.showingSuggestions = true
+                        workspace.showResults(.overview)
+                    }
+                } else {
+                    Button("Continue Goal…") { workspace.settingGoal = true }
+                }
+                Button("Check Space") { maintenance.refreshGoal() }
+                Button("Rescan Downloads") { workspace.scanGoalDownloads() }
+                    .disabled((maintenance.remainingGoal ?? 0) == 0)
+            }
+            if let gap = maintenance.remainingGoal, let disk = maintenance.goalDisk {
+                Text("\(bytes(disk.available)) free · \(gap == 0 ? "Goal reached" : "\(bytes(gap)) still needed")")
+                    .fontWeight(.medium).monospacedDigit()
+            } else {
+                Text("Goal paused. The original volume can’t be verified.").foregroundStyle(.orange)
+            }
+            Text("At \(report.date.formatted(date: .omitted, time: .shortened)) · \(bytes(report.total.eligible)) in eligible iCloud downloads. Estimates exclude the Trash plan and existing selections. Only measured free space counts toward your goal.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Scan All Cloud Files") { workspace.scanCloud() }.buttonStyle(.link)
+        }.padding(12).panel(12).disabled(workspace.locked)
+    }
+
+    private func header(_ report: CloudReport) -> some View {
+        HStack {
+            if let folder = report.folder {
+                Label(folder == workspace.cloud.root ? "iCloud Drive" : folder.lastPathComponent, systemImage: "folder")
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(folder.path)
+            } else {
+                Label("\(report.files.count.formatted()) files measured", systemImage: "icloud").font(.headline)
+            }
+            Spacer()
+            if report.folder != nil {
+                Button("Scan All") { workspace.scanCloud() }.disabled(workspace.locked)
+            }
+            choose
+            Button { workspace.scanCloud(report.folder) } label: {
+                Label("Rescan", systemImage: "arrow.clockwise")
+            }.disabled(workspace.locked)
+        }
+    }
+
+    private var start: some View {
+        VStack(spacing: 16) {
+            ScanEmblem(symbol: "icloud")
+            Text("See which cloud files use local storage").font(.title.bold())
+            Text("See storage by account in iCloud Drive, Google Drive, Dropbox and OneDrive. Scan file details first, then optionally compare local contents to verify copies. macOS may ask for access.")
+                .font(.system(size: 14)).lineSpacing(4).multilineTextAlignment(.center)
+                .foregroundStyle(.secondary).frame(maxWidth: 435)
+            HStack {
+                Button("Scan Cloud Storage") { workspace.scanCloud() }
+                    .buttonStyle(BeaconButton())
+                choose
+            }.controlSize(.large).padding(.top, 4).disabled(workspace.locked)
+            Label("Review iCloud downloads here. Manage other providers in Finder.", systemImage: "info.circle")
+                .foregroundStyle(.secondary).font(.callout)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var choose: some View {
@@ -84,6 +126,39 @@ private struct CloudFiles: View {
     }
 
     var body: some View {
+        if report.goalStart != nil {
+            goalFiles
+        } else {
+            standardFiles
+        }
+    }
+
+    @ViewBuilder private var goalFiles: some View {
+        let providers = CloudProvider.allCases.filter { (report.providers[$0]?.local ?? 0) > 0 }
+        if let active = provider ?? providers.first, let totals = report.providers[active] {
+            let visible = report.files.filter { $0.provider == active && (query.isEmpty || $0.url.path.localizedCaseInsensitiveContains(query)) }
+            Picker("Provider", selection: Binding(get: { active }, set: { provider = $0; query = "" })) {
+                ForEach(providers, id: \.self) { client in
+                    Text(client.rawValue).tag(client)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                TextField("Search files", text: $query)
+                Text("\(bytes(totals.local)) local · \(active == .iCloud ? "Eligible for review" : "Finder only")")
+                    .monospacedDigit().font(.callout)
+            }
+            Text(guidance(for: active)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            rows(visible)
+            if active == .iCloud {
+                selection(visible)
+            } else {
+                Text("Use the magnifying glass to reveal a file. Check sync first. After changing offline access, choose Check Space to measure progress.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var standardFiles: some View {
         HStack {
             if let comparison = report.comparison {
                 Picker("Results", selection: $showMatches) {
@@ -178,7 +253,14 @@ private struct CloudFiles: View {
             Text("At least 100 MB on disk or unchanged for 90 days. Check sync and keep anything you need offline.")
                 .font(.callout)
         }
-        Text(guidance).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(guidance(for: activeProvider)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        rows(visible)
+        if report.providers[.iCloud] != nil {
+            selection(visible)
+        }
+    }
+
+    @ViewBuilder private func rows(_ visible: [CloudFile]) -> some View {
         if visible.isEmpty {
             ContentUnavailableView("No matching files", systemImage: "magnifyingglass",
                 description: Text("Try another provider, clear the search or show all files."))
@@ -191,9 +273,6 @@ private struct CloudFiles: View {
                     }
                 }
             }.panel().clipShape(RoundedRectangle(cornerRadius: 16))
-        }
-        if report.providers[.iCloud] != nil {
-            selection(visible)
         }
     }
 
@@ -238,10 +317,10 @@ private struct CloudFiles: View {
         account?.provider ?? provider ?? (report.providers.count == 1 ? report.providers.keys.first : nil)
     }
 
-    private var guidance: String {
+    private func guidance(for activeProvider: CloudProvider?) -> String {
         if filter == .copies { return "Matching names and sizes only. Choose Compare Copies to verify local contents." }
         switch activeProvider {
-        case .google: return "Check sync in Google Drive, then use Finder to review offline availability. Deleting a file can remove it everywhere."
+        case .google: return "Check sync in Google Drive, then choose Online only in Finder if available. Deleting a file can remove it everywhere."
         case .dropbox: return "After sync finishes, right-click in Finder and choose Make online-only if available. Avoid Delete."
         case .oneDrive: return "After sync finishes, right-click in Finder and choose Free up space if available. Avoid Delete."
         case .iCloud: return "Removing a download keeps the original in iCloud. Check Keep Downloaded in Finder first."
@@ -278,6 +357,10 @@ private struct CloudFiles: View {
                 Text("\(picked.count) iCloud files selected · \(bytes(picked.reduce(0) { $0 + $1.allocated }))").font(.headline)
                 if hidden > 0 {
                     Text("\(hidden) selected outside this view").foregroundStyle(.orange)
+                } else if report.goalStart != nil, let remaining = workspace.maintenance.remainingGoal {
+                    let gap = max(0, remaining - picked.reduce(0) { $0 + $1.allocated })
+                    Text(gap > 0 ? "\(bytes(gap)) estimated gap after these downloads" : "Check measured free space after removal.")
+                        .foregroundStyle(.secondary)
                 } else {
                     Text("\(bytes(report.total.eligible)) eligible across this scan").foregroundStyle(.secondary)
                 }
@@ -287,6 +370,7 @@ private struct CloudFiles: View {
             Button("Review Downloads…") {
                 workspace.toolRequest = ToolRequest(action: .cloud(picked))
             }.buttonStyle(.borderedProminent).controlSize(.large).disabled(picked.isEmpty || workspace.locked)
+                .disabled(report.goalStart != nil && (workspace.maintenance.remainingGoal ?? 0) == 0)
         }
     }
 

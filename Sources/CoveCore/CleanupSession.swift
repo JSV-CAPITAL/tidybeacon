@@ -122,7 +122,7 @@ extension TrashInventory {
             } else {
                 guard let verified = FileItem(receipt.trashed, info: info) else { bin.skipped += 1; continue }
                 bytes = verified.allocated
-                file = info.st_mode & 0o111 == 0 ? verified : nil
+                file = receipt.application == nil && info.st_mode & 0o111 == 0 ? verified : nil
             }
             let modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
             bin.items.append(.init(id: receipt.trashed, folder: receipt.isFolder, bytes: bytes, modified: modified,

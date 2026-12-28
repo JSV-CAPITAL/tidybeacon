@@ -183,7 +183,8 @@ public struct TrashInventory: Sendable {
                 }
             }
             let modified = Date(timeIntervalSince1970: Double(item.st_mtimespec.tv_sec) + Double(item.st_mtimespec.tv_nsec) / 1e9)
-            let safe = info.st_mode & 0o022 == 0 && item.st_mode & 0o111 == 0 &&
+            let safe = !prior.contains { $0.application != nil } &&
+                info.st_mode & 0o022 == 0 && item.st_mode & 0o111 == 0 &&
                 !url.lastPathComponent.hasPrefix(".") && url.path.rangeOfCharacter(from: .controlCharacters) == nil &&
                 !FileManager.default.isUbiquitousItem(at: url)
             bin.items.append(.init(id: url, folder: item.st_mode & S_IFMT == S_IFDIR, bytes: bytes,

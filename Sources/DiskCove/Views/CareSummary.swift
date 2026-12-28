@@ -81,6 +81,9 @@ struct CareSummary: View {
                         ForEach(workspace.checks(for: report).filter { $0.category == workspace.careCategory }) { check in
                             CheckRow(workspace: workspace, check: check)
                         }
+                        if workspace.careCategory == .performance, let health = workspace.scanHealth {
+                            PerformanceHistoryButton(health: health, smartCare: true).padding(15).panel(12)
+                        }
                         if workspace.careCategory == .storage {
                             FolderCoverage(report: report.smart)
                             HStack {

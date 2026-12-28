@@ -121,6 +121,7 @@ struct AppUsageView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                PerformanceHistoryButton(health: health)
                 Button { selected = .incidents(nil) } label: {
                     Label("Incidents (\(health.incidents.active.count + health.incidents.recent.count))", systemImage: "clock.arrow.circlepath")
                 }

@@ -22,6 +22,8 @@ public struct InstalledApp: Identifiable, Sendable {
     let directoryStamp: Stamp
     let plistStamp: Stamp
     fileprivate(set) var bundle: ToolItem?
+    fileprivate(set) var recoveryOwner: AppRecovery?
+    public fileprivate(set) var recoveryPaths = Set<URL>()
     public fileprivate(set) var removed: AppRemoval?
 }
 
@@ -272,7 +274,18 @@ public struct Applications: Sendable {
             return review
         }
         review.bundle = bundle
-        return try collect(review, ignoring: ignored)
+        review = try collect(review, ignoring: ignored)
+        review.recoveryOwner = try AppRecovery.capture(review, in: self)
+        review.recoveryPaths = []
+        if let owner = review.recoveryOwner {
+            review.recoveryPaths.insert(app.url)
+            for item in review.extras where item.recoveryTree != nil && owner.destination(item.url.path, home: home) != nil {
+                if item.url.hasDirectoryPath || metadata(item.url).map(FileItem.eligible) == true {
+                    review.recoveryPaths.insert(item.url)
+                }
+            }
+        }
+        return review
     }
 
     // Measuring never creates a removal plan or reusable selection.
@@ -409,13 +422,11 @@ public struct Applications: Sendable {
 
     public func uninstall(_ app: InstalledApp, extras: Set<URL>,
                           isRunning: @Sendable (String) -> Bool, batch: ToolBatch = .init()) -> [ToolReceipt] {
-        execute(app, extras: extras, isRunning: isRunning, batch: batch) { url in
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        }
+        execute(app, extras: extras, isRunning: isRunning, batch: batch, move: TrashRecovery.moveToTrash)
     }
 
     func execute(_ app: InstalledApp, extras: Set<URL>, isRunning: (String) -> Bool, batch: ToolBatch = .init(),
-                 move: (URL) throws -> Void) -> [ToolReceipt] {
+                 move: (URL) throws -> URL?) -> [ToolReceipt] {
         let bundle = app.bundle ?? ToolItem(url: app.url, bytes: nil, label: app.name)
         let selected = app.extras.filter { extras.contains($0.url) }
         let allowed = Set(related(app.bundleID).map(\.0))
@@ -425,6 +436,7 @@ public struct Applications: Sendable {
         for item in [bundle] + selected {
             if batch.shouldStop() { break }
             let failure: String?
+            var recovery: TrashRecovery?
             do {
                 if item.url == app.url {
                     if app.bundle == nil || app.blocked != nil || app.removed != nil || extras.count != selected.count
@@ -433,7 +445,7 @@ public struct Applications: Sendable {
                     } else if isRunning(app.bundleID) {
                         failure = running
                     } else {
-                        try move(app.url)
+                        recovery = try TrashRecovery.recordAppItem(bundle, app: app, home: home, move: move)
                         failure = nil
                     }
                 } else if receipts.first?.failure != nil || metadata(app.url) != nil || errno != ENOENT {
@@ -441,13 +453,13 @@ public struct Applications: Sendable {
                 } else if try !validExtra(item, app: app, isRunning: isRunning) || metadata(app.url) != nil || errno != ENOENT {
                     failure = "Related item changed or is in use. Kept in place."
                 } else {
-                    try move(item.url)
+                    recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, move: move)
                     failure = nil
                 }
             } catch {
                 failure = error.localizedDescription
             }
-            let receipt = ToolReceipt(item: item, failure: failure)
+            let receipt = ToolReceipt(item: item, failure: failure, recovery: recovery)
             receipts.append(receipt)
             batch.record(receipt)
         }

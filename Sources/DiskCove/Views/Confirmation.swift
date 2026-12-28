@@ -155,7 +155,10 @@ struct ToolConfirmation: View {
                     .compactMap { $0 }.joined(separator: " and ")
                 Text("Put \(selection) back?").font(.title.bold())
                 Text("TidyBeacon rechecks each item and its original location. Existing items won’t be replaced. Restoring synced files can affect other devices.")
-                if folders > 0 {
+                if files.contains(where: { $0.application != nil }) {
+                    Text("Quit the affected apps. TidyBeacon verifies the original signed app before restoring its data. Apps stay closed. If a check fails, remaining items can stay in Trash.")
+                        .font(.callout)
+                } else if folders > 0 {
                     Label("Quit the affected apps and stop active builds before restoring folders.",
                           systemImage: "folder.badge.questionmark")
                 }
@@ -180,7 +183,7 @@ struct ToolConfirmation: View {
                     Text("Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
                     Text("Quit the selected apps first. Each app moves to Trash before its checked files. If the app can’t move, its related files stay in place.")
                 }
-                trash(plan.items)
+                trash(plan.items, recovery: plan.isLeftovers ? nil : Set(plan.apps.flatMap(\.recoveryPaths)))
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")
@@ -213,6 +216,8 @@ struct ToolConfirmation: View {
             case .cloud(let files):
                 Text("Remove local downloads?").font(.title.bold())
                 Text("The originals stay in iCloud Drive. You’ll need an internet connection to download them again. Close open files and leave anything you need offline unchecked.")
+                Text("Other cleanup selections will clear without running. Check measured free space in Activity.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Text("\(files.count) selected · \(bytes(files.reduce(0) { $0 + $1.allocated })) on disk").font(.headline)
                 paths(files.map(\.url))
                 actions("Remove Downloads", destructive: false)
@@ -233,7 +238,7 @@ struct ToolConfirmation: View {
             case .uninstall(let app, let extras):
                 Text("Uninstall \(app.name)?").font(.title.bold())
                 Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
-                trash(app.extras.filter { extras.contains($0.url) }, app: app)
+                trash(app.extras.filter { extras.contains($0.url) }, app: app, recovery: app.recoveryPaths)
             case .advanced(let items):
                 Text("Move selected items to Trash?").font(.title.bold())
                 Text("Finish builds and downloads first. Package managers may need to download files again. A partial installer you remove may no longer resume. Backups, archives and simulator data stay in place.")
@@ -294,26 +299,37 @@ struct ToolConfirmation: View {
         }
     }
 
-    @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil) -> some View {
+    @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil, recovery: Set<URL>? = nil) -> some View {
         let urls = (app.map { [$0.url] } ?? []) + items.map(\.url)
         let sizes = (app.map { [$0.bytes] } ?? []) + items.map(\.bytes)
         TrashImpact(amount: CleanupOutcome.total(sizes), count: urls.count)
-        paths(urls)
+        if recovery != nil {
+            Text("Recovery Center needs a verified Trash receipt and an empty destination. Keep a backup. Emptying Trash ends recovery.")
+                .foregroundStyle(.secondary).font(.callout)
+        }
+        paths(urls, recovery: recovery)
         actions("Move to Trash")
     }
 
-    private func paths(_ urls: [URL]) -> some View {
+    private func paths(_ urls: [URL], recovery: Set<URL>? = nil) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(urls, id: \.self) { url in
                     HStack {
-                        Text(shortPath(url)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(shortPath(url)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            if let recovery {
+                                Label(recovery.contains(url) ? "Eligible for Recovery Center" : "Manual recovery in Finder only",
+                                      systemImage: recovery.contains(url) ? "arrow.uturn.backward.circle" : "folder")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         RevealButton(url: url)
                     }
                 }
             }.padding(12)
-        }.frame(height: min(210, CGFloat(urls.count) * 54 + 30)).panel(12)
+        }.frame(height: min(210, CGFloat(urls.count) * (recovery == nil ? 54 : 76) + 30)).panel(12)
     }
 
     private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {

@@ -14,6 +14,7 @@ final class Workspace {
             if oldValue == .downloads && page != .downloads { showingInstallers = false }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
+            if page != .cloud, cloudReport?.goalStart != nil { cloudReport = nil }
             if page != .trash { trashDrive = nil; trashCleanupID = nil }
             if page != .activity { showingRecovery = false }
         }
@@ -480,6 +481,20 @@ final class Workspace {
         } receive: { self.cloudReport = $0 }
     }
 
+    func scanGoalDownloads() {
+        guard !locked, rulesAreCurrent(), let goal = maintenance.cleanupGoal else { return }
+        maintenance.refreshGoal()
+        guard (maintenance.remainingGoal ?? 0) > 0 else { return }
+        runScan(.cloud) { [cloud, home = maintenance.home, cleanup = care?.cleanup, picks, explorerSelection] scanner, progress in
+            let selected = Set(picks.values.flatMap { $0.keys } + explorerSelection.selected.map(\.url))
+            return try cloud.scanForGoal(goal, home: home, cleanup: cleanup, selected: selected,
+                                         ignoring: scanner.ignored, progress: progress)
+        } receive: {
+            self.maintenance.refreshGoal()
+            self.cloudReport = $0
+        }
+    }
+
     func scanMalware(_ scope: MalwareScope) {
         guard !locked, !maintenance.protection.refreshing else { return }
         protectionNotice = nil
@@ -722,7 +737,20 @@ final class Workspace {
             total = queue.items.count
         case .advanced(let items), .leftovers(let items), .mail(let items), .ai(let items), .browser(let items), .xcode(let items):
             total = items.count
-        case .cloud(let files): total = files.count
+        case .cloud(let files):
+            guard let cloudReport, !files.isEmpty, files.allSatisfy(\.canRelease),
+                  Set(files.map(\.url)).count == files.count, Set(files).isSubset(of: cloudReport.files) else {
+                error = "The download selection changed. Scan cloud storage again."
+                return
+            }
+            if let start = cloudReport.goalStart {
+                maintenance.refreshGoal()
+                guard maintenance.cleanupGoal?.start.date == start, (maintenance.remainingGoal ?? 0) > 0 else {
+                    error = "Your goal changed, was reached or can’t be measured. No downloads were removed."
+                    return
+                }
+            }
+            total = files.count
         case .restore(let receipts): total = receipts.count
         case .manageApps(let plan): total = plan.items.count
         case .uninstall(_, let extras): total = extras.count + 1
@@ -791,7 +819,7 @@ final class Workspace {
                 case .mail(let items):
                     return process(items) { mail.clean([$0], isRunning: appIsRunning).map(ActivityRecord.tool) }
                 case .restore(let receipts):
-                    return process(receipts) { TrashRecovery.restore([$0], ignoring: ignored) }
+                    return process(TrashRecovery.restoreOrder(receipts)) { TrashRecovery.restore([$0], ignoring: ignored) }
                 case .manageApps(let plan):
                     return applications.execute(plan, isRunning: appIsRunning, batch: batch).map(ActivityRecord.tool)
                 case .ai(let items):

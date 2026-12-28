@@ -123,7 +123,7 @@ public struct ItemInsight: Sendable {
         case "Logs": "These diagnostics match the app’s bundle ID. Removing them loses the history of past issues."
         default: "This cache matches the app’s bundle ID. The app may need to fetch or regenerate data the next time it runs."
         }
-        return Self(.review, source, detail, .finder)
+        return Self(.review, source, detail, app.recoveryPaths.contains(item.url) ? .receipt : .finder)
     }
 
     public static func advanced(_ kind: AdvancedStorage.Kind, selection: ToolItem?) -> Self {
