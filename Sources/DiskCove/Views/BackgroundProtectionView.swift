@@ -11,13 +11,14 @@ struct BackgroundProtectionView: View {
     @State private var changing = false
     @State private var issue: String?
 
-    private static let agent = SMAppService.agent(plistName: "org.diskcove.app.protection.plist")
+    private static let agent = SMAppService.agent(plistName: HelperRegistration.label + ".plist")
     private static func registrationState() -> HelperRegistration.State {
-        switch agent.status {
+        guard HelperRegistration.bundled(in: Bundle.main.bundleURL) else { return .missing }
+        return switch agent.status {
         case .enabled: .approved
         case .requiresApproval: .pending
         case .notRegistered: .unregistered
-        case .notFound: .missing
+        case .notFound: .unknown
         @unknown default: .missing
         }
     }
@@ -36,7 +37,7 @@ struct BackgroundProtectionView: View {
         switch state {
         case .pending: return "Waiting for macOS approval"
         case .approved: return "Enabled"
-        case .missing, .unregistered: return "Inactive · Check registration"
+        case .missing, .unknown, .unregistered: return "Inactive · Check registration"
         }
     }
 
@@ -49,6 +50,12 @@ struct BackgroundProtectionView: View {
             }
             Text("Optional helper · Every 15 minutes while TidyBeacon is closed. Checks free space, temperature warnings and the protection options you enable. Review results here when you return.")
                 .foregroundStyle(.secondary)
+            if state == .unknown {
+                Text("macOS reports no service record. You can request registration here. Checks require approval.")
+                    .foregroundStyle(.secondary)
+            } else if state == .missing {
+                Text("The packaged helper couldn’t be verified. Use a complete copy of TidyBeacon.").foregroundStyle(.orange)
+            }
             if let last = maintenance.helperStatus { summary(last) }
             if let issue { Text(issue).foregroundStyle(.orange) }
             HStack {

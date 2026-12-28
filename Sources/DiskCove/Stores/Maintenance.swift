@@ -5,7 +5,7 @@ import CoveCore
 @MainActor @Observable
 final class Maintenance {
     private let defaults: UserDefaults
-    let helper = BackgroundProtection()
+    let helper: BackgroundProtection
     var helperStatus: BackgroundProtection.Status?
 
     var helperWarning: String? {
@@ -298,6 +298,7 @@ final class Maintenance {
         watchApps = defaults.bool(forKey: "malwareApps")
         appsAnchor = defaults.object(forKey: "appsAnchor") as? Date ?? .now
         self.home = home
+        helper = BackgroundProtection(home: home)
         folders = (defaults.stringArray(forKey: "smartFolders") ?? [home.appending(path: "Downloads").path])
             .filter { $0.hasPrefix("/") && !$0.contains("\0") }
             .map { URL(filePath: $0, directoryHint: .isDirectory) }
