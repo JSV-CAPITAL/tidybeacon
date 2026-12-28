@@ -30,9 +30,9 @@ struct StorageInvestigationPanel: View {
                 set: trends.setAutomaticChecks))
                 .toggleStyle(.checkbox).disabled(!trends.recording || trends.watching.isEmpty)
             Text(trends.recording && !trends.watching.isEmpty
-                 ? "On a drop or folder increase above your threshold, check only previously measured tracked folders. No automatic cleanup."
+                 ? "Rapid warnings and growth above your threshold can recheck previously measured tracked folders, at least 15 minutes apart while running. Up to eight rapid checks stay on this Mac for seven days. No automatic cleanup."
                  : "Record history and choose folders below to enable automatic investigations.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let phase = trends.investigating {
                 Text(phase).lineLimit(1).truncationMode(.middle)
             } else if let report = trends.investigation {

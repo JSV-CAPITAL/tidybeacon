@@ -118,8 +118,9 @@ final class StorageTrends {
         if (growth?.drop ?? 0) == 0 { checkedDrop = false }
         let spike = (growth?.drop ?? 0) > 0 ||
             (growth?.increases.first?.bytes ?? 0) >= Int64(limitGB) * 1_000_000_000
-        if automaticChecks, !watching.isEmpty, !measuring, investigating == nil,
-           spikeChecks.begin(spike: spike, ready: current != nil && warning == nil && !history.measurements.isEmpty) {
+        let ready = !measuring && investigating == nil && current != nil && warning == nil && !history.measurements.isEmpty
+        if automaticChecks, !watching.isEmpty,
+           spikeChecks.begin(spike: spike, rapid: rapid != nil, ready: ready) {
             investigate(since: Date().addingTimeInterval(-86_400), automatic: true)
             return
         }
@@ -151,6 +152,11 @@ final class StorageTrends {
             if automaticInquiry || investigation?.automatic == true { resetInvestigation() }
             spikeChecks = .init()
         }
+    }
+
+    func clearRapidChecks() {
+        if automaticInquiry { resetInvestigation() }
+        update(clearRapidChecks: true)
     }
 
     func setComparingVolumes(_ enabled: Bool) {
@@ -239,6 +245,8 @@ final class StorageTrends {
         guard !clearing, investigating == nil else { return }
         guard !automatic || (automaticChecks && recording && !watching.isEmpty) else { return }
         automaticInquiry = automatic
+        let trigger = automatic ? rapid : nil
+        if let trigger { update(rapidCheck: .init(trigger)) }
         stopMeasuring()
         let rules = IgnoreList(defaults: defaults)
         let id = UUID()
@@ -274,7 +282,7 @@ final class StorageTrends {
                 checkedDrop = (growth?.drop ?? 0) > 0
                 let readings = report.items.map(\.reading).filter { watching.contains($0.folder) }
                 unavailable = watching.subtracting(readings.map(\.folder))
-                update(readings)
+                update(readings, rapidCheck: trigger.map { .init($0, report: report) })
             }
         }
     }
@@ -319,11 +327,14 @@ final class StorageTrends {
     }
 
     // Serialize preference changes, completed measurements and clearing in the order requested.
-    private func update(_ measured: [StorageTrend.Measurement] = []) {
+    private func update(_ measured: [StorageTrend.Measurement] = [], rapidCheck: StorageTrend.RapidCheck? = nil,
+                        clearRapidChecks: Bool = false) {
         pending = Task { [pending, current, watching, includeResources] in
             await pending?.value
             do {
-                history = try await store.update(point: current, watching: watching, measured: measured, includeResources: includeResources)
+                history = try await store.update(point: current, watching: watching, measured: measured,
+                                                 includeResources: includeResources, rapidCheck: rapidCheck,
+                                                 clearRapidChecks: clearRapidChecks)
                 warning = nil
             } catch {
                 warning = "Couldn’t read or save storage history. Check Application Support access or clear the saved history."

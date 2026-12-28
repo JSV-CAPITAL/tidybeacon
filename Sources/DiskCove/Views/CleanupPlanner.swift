@@ -35,6 +35,9 @@ struct PlannerPanel: View {
                 ProgressView(value: Double(min(picked, goal)), total: Double(goal))
                     .accessibilityLabel("Estimated selection toward remaining goal")
                 Text("Unselected · \(bytes(available)) recommended · \(bytes(review.manual)) for manual review")
+                if !review.rebuildOptions.isEmpty {
+                    rebuildOptions(gap: goal - picked - available)
+                }
                 if review.shortfall > 0 {
                     Text("Even all Trash candidates fall \(bytes(review.shortfall)) short. Adjust Scan Options or check cloud downloads.")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -62,6 +65,44 @@ struct PlannerPanel: View {
             }
         }.font(.callout).padding(15).panel(12)
             .onAppear { workspace.maintenance.refreshGoal() }
+    }
+
+    private func rebuildOptions(gap: Int64) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Text(review.recommended > 0
+                 ? "After adding all recommended items, you’d still need \(bytes(gap))"
+                 : "Rebuildable folders to review for the remaining \(bytes(gap))")
+                .fontWeight(.semibold)
+            ForEach(review.rebuildOptions) { option in
+                let item = option.item
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title).fontWeight(.medium)
+                        Text(shortPath(item.url)).lineLimit(1).truncationMode(.middle).help(item.url.path)
+                        Text(option.category == .browser
+                             ? "Keep the browser closed. Sites may load more slowly next time."
+                             : "Finish builds and quit Xcode. Your next build or indexing may take longer.")
+                    }.foregroundStyle(.secondary)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(item.bytes >= gap ? "Covers this gap" : "\(bytes(gap - item.bytes)) still needed")
+                        Button("Add \(bytes(item.bytes)) to Plan") {
+                            workspace.maintenance.refreshGoal()
+                            guard let goal, goal > review.selected + review.recommended,
+                                  workspace.care?.date == care.date,
+                                  (workspace.picks[.overview] ?? [:]) == selected,
+                                  !workspace.ignored.overlaps(item.url) else { return }
+                            workspace.picks[.overview, default: [:]][item.url] = item.bytes
+                        }.disabled(workspace.locked)
+                        .accessibilityLabel("Add \(item.title), \(bytes(item.bytes)), to the plan")
+                    }.monospacedDigit()
+                }
+            }
+            Text("Estimates only. Review and confirm before moving anything to Trash.")
+                .foregroundStyle(.secondary)
+            Divider()
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var receipts: some View {

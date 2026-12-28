@@ -74,6 +74,50 @@ final class CleanupPlannerTests: XCTestCase {
         XCTAssertFalse(busy.sections.contains { $0.id == .xcode || $0.id == .advanced })
     }
 
+    func testRebuildOptionsRequireAnUnmetGoalAndNeverJoinDefaultSelections() throws {
+        let home = try fixture()
+        let fm = FileManager.default
+        let old = Date().addingTimeInterval(-45 * 86_400)
+        func folder(_ path: String, _ size: Int) throws -> URL {
+            let url = home.appending(path: path, directoryHint: .isDirectory)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            let file = url.appending(path: "artifact")
+            try Data(repeating: 33, count: size).write(to: file)
+            for item in [file, url] { try fm.setAttributes([.modificationDate: old], ofItemAtPath: item.path) }
+            return url
+        }
+        _ = try folder("Library/Caches/Example", 32_768)
+        let chrome = "Library/Caches/Google/Chrome/Default/"
+        let small = try folder(chrome + "Cache/Cache_Data", 65_536)
+        let large = try folder(chrome + "Code Cache/js", 524_288)
+        _ = try folder(chrome + "Cookies", 1_048_576)
+        let project = "Library/Developer/Xcode/DerivedData/Project-test"
+        let product = try folder(project + "/Build/Products", 262_144)
+        _ = try folder(project + "/Logs", 1_048_576)
+        try Data("project".utf8).write(to: home.appending(path: project + "/info.plist"))
+        let scanner = CoveCore.Scanner(home: home)
+        let smart = try scanner.smartScan()
+        let browser = BrowserStorage(home: home)
+        let items = try browser.scan { _ in false }.items
+        let cleanup = try SmartCleanup(smart: smart, browsers: items + items, mail: [])
+        let base = cleanup.recommending(upTo: .max, keeping: [:])
+        XCTAssertEqual(base.count, 1)
+        let bytes = base.values.reduce(0, +)
+        XCTAssertTrue(cleanup.review(remaining: nil, selecting: [:]).rebuildOptions.isEmpty)
+        XCTAssertTrue(cleanup.review(remaining: bytes, selecting: [:]).rebuildOptions.isEmpty)
+        let review = cleanup.review(remaining: bytes + 1, selecting: [:])
+        XCTAssertEqual(review.rebuildOptions.map(\.id), [small, product])
+        let goal = bytes + 200_000
+        XCTAssertEqual(cleanup.review(remaining: goal, selecting: base).rebuildOptions.map(\.id), [product, large])
+        let pick = try XCTUnwrap(review.rebuildOptions.first?.item)
+        let selected = base.merging([pick.url: pick.bytes]) { _, amount in amount }
+        XCTAssertTrue(cleanup.review(remaining: bytes + 1, selecting: selected).rebuildOptions.isEmpty)
+        XCTAssertEqual(cleanup.review(remaining: .max, selecting: selected).rebuildOptions.map(\.id), [large, product])
+        XCTAssertEqual(cleanup.plan(selecting: Set(selected.keys))?.bytes, bytes + pick.bytes)
+        let busy = try SmartCleanup(smart: smart, browsers: browser.scan { _ in true }.items, mail: [], xcodeBusy: true)
+        XCTAssertTrue(busy.review(remaining: .max, selecting: [:]).rebuildOptions.isEmpty)
+    }
+
     func testReviewIgnoresForeignSelectionsAndRanksByRemainingContribution() throws {
         let cleanup = try example()
         let selected = [URL(filePath: "/unrelated"): Int64.max]

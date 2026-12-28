@@ -1,0 +1,29 @@
+# Installing TidyBeacon
+
+TidyBeacon requires macOS 14 or later. The universal app includes Apple silicon and Intel code. See the verification report for the Macs actually tested.
+
+## Choose an artifact
+
+Only use a build you trust. A local beta package has an ad hoc signature. It has no publisher assurance from Apple and has not been notarized. A checksum can catch a corrupt download, but it cannot authenticate a publisher when both files come from the same untrusted source.
+
+- **Source** — Follow [Get started](README.md#get-started) to build the version you reviewed. See [Release preparation](RELEASE.md) for verification.
+- **Disk image ZIP** — Expand the ZIP, open the disk image and drag TidyBeacon onto the Applications shortcut. Eject the disk image after copying. Launch the copy in Applications.
+- **App ZIP** — Expand the archive and copy TidyBeacon.app into Applications or your own Applications folder.
+- **Browser extension** — The separate extension archive is optional. See [Browser Care](README.md#browser-care-for-chrome).
+
+If you have a trusted copy of SHA256SUMS, compare the digest for your chosen file. For example, run `shasum -a 256 TidyBeacon.zip` in Terminal in the archive folder before extracting. Stop if it differs. If macOS blocks the app or reports damage, do not disable Gatekeeper or remove quarantine. Use a trusted source build or wait for a notarized release.
+
+## Upgrade or try the beta
+
+1. Finish active cleanup, recovery or updates. Quit TidyBeacon from its app menu. Closing the window leaves the menu bar app running.
+2. Keep a backup of your prior app bundle before replacing it. Leave the DiskCove folder in Application Support in place. It holds history, receipts and recovery information.
+3. Open the copied app and check **About TidyBeacon** for the expected version and build. Local builds use manual updates.
+4. Try Smart Scan and review the explanations before selecting anything. Start with disposable samples. Files in Trash still take up space.
+
+To stop testing, disable any optional helper you registered in Protection and check its status before quitting. Restore your saved app bundle if needed. Rolling back an app does not undo file operations or migrate settings. Use **Activity → Recovery Center** for eligible file recovery. Keep receipts and Trash items until you have checked the result.
+
+## Permissions and reporting
+
+Grant only the permissions needed for the folders and tools you choose. Online update sources, additional folder monitoring and protection after quit require separate choices. ClamAV checks require a configured engine and current definitions. [Protection setup](README.md#malware-scan) explains coverage and limitations.
+
+For a problem, [open an issue](https://github.com/JSV-CAPITAL/tidybeacon/issues/new/choose) with your version, macOS release and steps using sample data. Redact personal details. Never share your home folder, recovery receipts or personal files.

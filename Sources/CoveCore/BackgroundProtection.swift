@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -5,6 +6,40 @@ import Foundation
 /// The helper has its own checkpoints. It never consumes events or advances the app's history.
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
+
+    public struct Alert: Codable, Sendable, Equatable, Identifiable {
+        public enum State: String, Codable, Sendable {
+            case pending = "Pending review"
+            case confirmed = "Confirmed by recheck"
+            case acknowledged = "Acknowledged"
+            case resolved = "Resolved by recheck"
+        }
+        public let id: UUID
+        public let target: ProtectionCoverage.Target
+        public let date: Date
+        public let count: Int
+        public fileprivate(set) var state: State
+        public var outstanding: Bool { state == .pending || state == .confirmed }
+        fileprivate let scope: Data
+
+        // An added exclusion or a replacement root can hide the originally flagged file.
+        fileprivate static func fingerprint(_ target: ProtectionCoverage.Target, scanner: MalwareScanner,
+                                            rules: IgnoreList) -> Data {
+            var roots = [URL]()
+            switch target {
+            case .applications: roots = scanner.applicationRoots
+            case .downloads, .nestedDownloads: roots = [scanner.home.appending(path: "Downloads")]
+            case .quick: roots = ["Downloads", "Library/LaunchAgents"].map { scanner.home.appending(path: $0) }
+            case .folder, .integrity: break // Folder targets already bind the selected directory.
+            }
+            let keys = roots.map { url -> String in
+                guard let info = directoryInfo(url) else { return "-" }
+                let stamp = Stamp(info)
+                return "\(stamp.device):\(stamp.inode):\(stamp.birth):\(stamp.birthNanos)"
+            }
+            return Data(SHA256.hash(data: Data((keys + rules.paths).joined(separator: "\0").utf8)))
+        }
+    }
 
     public struct Status: Codable, Sendable {
         public let date: Date
@@ -23,6 +58,10 @@ public struct BackgroundProtection: Sendable {
         public fileprivate(set) var engineUnavailable = false
         public fileprivate(set) var incomplete = false
         public fileprivate(set) var coverage: ProtectionCoverage?
+        fileprivate var alerts: [Alert]?
+        fileprivate var unassigned: Bool?
+        public var reviews: [Alert] { alerts ?? [] }
+        public var hasUnassignedAlerts: Bool { unassigned ?? (flagged > 0 && alerts == nil) }
 
         fileprivate init(date: Date, keepingAlertsFrom previous: Status?) {
             self.date = date
@@ -30,6 +69,18 @@ public struct BackgroundProtection: Sendable {
             lastFlaggedAt = previous?.lastFlaggedAt
             integrityChanges = previous?.integrityChanges ?? 0
             lastIntegrityChange = previous?.lastIntegrityChange
+            alerts = previous?.alerts
+            unassigned = previous?.hasUnassignedAlerts
+        }
+
+        fileprivate mutating func note(_ target: ProtectionCoverage.Target, count: Int, scope: Data) {
+            var items = reviews.filter { $0.target != target }
+            if items.count >= 12 {
+                let retired = items.remove(at: items.lastIndex(where: { !$0.outstanding }) ?? items.count - 1)
+                if retired.outstanding { unassigned = true }
+            }
+            items.insert(Alert(id: UUID(), target: target, date: date, count: count, state: .pending, scope: scope), at: 0)
+            alerts = items
         }
     }
 
@@ -79,7 +130,13 @@ public struct BackgroundProtection: Sendable {
         let saved = try file.read()
         guard let stamp = saved.stamp else { return (Record(), nil) }
         guard let data = saved.data, data.count <= Self.recordLimit else { throw CocoaError(.fileReadCorruptFile) }
-        return (try JSONDecoder().decode(Record.self, from: data), stamp)
+        let record = try JSONDecoder().decode(Record.self, from: data)
+        let reviews = record.status?.reviews ?? []
+        guard reviews.count <= 12, Set(reviews.map(\.id)).count == reviews.count,
+              Set(reviews.map(\.target)).count == reviews.count,
+              reviews.allSatisfy({ (1...100_000).contains($0.count) && $0.scope.count == 32 && $0.target != .integrity })
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return (record, stamp)
     }
 
     // The short writer lock serializes control changes with checkpoint replacement. A pass
@@ -120,11 +177,51 @@ public struct BackgroundProtection: Sendable {
 
     public func acknowledge() throws {
         try update { record, _ in
+            let acknowledged = record.status?.reviews.map { value in
+                var alert = value
+                if alert.outstanding { alert.state = .acknowledged }
+                return alert
+            }
+            record.status?.alerts = acknowledged
+            record.status?.unassigned = false
             record.status?.flagged = 0
             record.status?.lastFlaggedAt = nil
             record.status?.integrityChanges = 0
             record.status?.lastIntegrityChange = nil
             if record.mode == .off { record.status = nil }
+        }
+    }
+
+    // Only user-requested all-date checks can resolve an alert. Periodic checks are incremental.
+    public func review(_ alert: Alert, report: MalwareReport, scanner: MalwareScanner,
+                       ignoring rules: IgnoreList, enabled: Set<ProtectionCoverage.Target>) throws {
+        let target = alert.target
+        guard enabled.contains(target), scanner.home.path == home.path, ProtectionCoverage.Target(report.scope) == target,
+              alert.state != .resolved, (report.scanStarted ?? report.date) >= alert.date, !report.engineWarning else { return }
+        switch report.scope {
+        case .quick: break
+        case .applications(let since), .downloads(let since, _): guard since == .distantPast else { return }
+        case .watched(let folder, let since):
+            guard since == .distantPast, folder.valid(home: home, ignoring: rules) else { return }
+        case .custom, .full: return
+        }
+        let found = !report.findings.isEmpty || report.priorAlerts > 0
+        guard found || (ProtectionCoverage.Outcome(report).isComplete && report.checked + report.priorChecked > 0 &&
+                        alert.scope == Alert.fingerprint(target, scanner: scanner, rules: rules)) else { return }
+        try update { record, _ in
+            guard var status = record.status, let index = status.reviews.firstIndex(of: alert) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            status.alerts?[index].state = found ? .confirmed : .resolved
+            if found {
+                status.flagged = max(status.flagged, alert.count)
+                status.lastFlaggedAt = max(status.lastFlaggedAt ?? .distantPast, alert.date)
+            } else if !status.hasUnassignedAlerts {
+                let pending = status.reviews.filter(\.outstanding)
+                status.flagged = pending.reduce(0) { $0 + $1.count }
+                status.lastFlaggedAt = pending.map(\.date).max()
+            }
+            record.status = status
         }
     }
 
@@ -271,12 +368,14 @@ public struct BackgroundProtection: Sendable {
             try save()
             do {
                 let previous = record.watches?[target]
+                let fingerprint = Alert.fingerprint(target, scanner: scanner, rules: rules)
                 let report = try scanner.scan(scope, ignoring: rules, resuming: previous?.batch, started: now)
                 try mayContinue()
                 result.coverage?.record(target, report: report, at: now)
                 result.checkedFiles += report.checked
                 findings.formUnion(report.findings.map(\.id))
                 if !report.findings.isEmpty {
+                    result.note(target, count: report.findings.count, scope: fingerprint)
                     result.flagged = findings.count
                     result.lastFlaggedAt = now
                 }

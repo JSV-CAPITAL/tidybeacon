@@ -4,7 +4,15 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
+## What’s new in 0.40.0
+
+- **Storage** can investigate rapid drops in free space using only folders you opted into tracking. If a cleanup goal is still out of reach, review individual browser caches and older Xcode build folders before adding them to the plan.
+- **Protection** can recheck the location behind a helper alert. You can continue an interrupted review or acknowledge the alert. A clean result requires a complete recheck of the same scope.
+- **Installation** now includes a disk image with an Applications shortcut. The local release workflow checks the exact app ZIP with a disposable signing key and prepares checksums for all four archives.
+
 ## Get started
+
+See [Installation and upgrades](INSTALL.md) for local ZIP and disk image packages, update precautions and recovery. Follow [Release preparation](RELEASE.md) to prepare and verify a local beta. A local package does not imply public availability.
 
 Requires macOS 14 or later and a Swift 6 toolchain with the macOS SDK. Run these commands from the source directory.
 
@@ -25,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.39.0
+## Getting around in 0.40.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -62,6 +70,8 @@ The review shows what you selected, what remains recommended, what needs a manua
 **Continue Goal** in Smart Care or Activity compares the original free space with a fresh reading on the same volume. The amount, starting reading, time and volume identity survive relaunch. File selections and removal approvals do not. A changed volume or capacity pauses the comparison. Changing the amount starts a fresh goal. **Remove Goal** or **Finish Goal** clears the goal without touching files or history. The goal is separate from your Health threshold. Verified Trash receipts since the start are shown separately. Only measured free space counts. Unrelated writes can increase the shortfall. To plan without a goal, use **Review Tasks → Cleanup** after scanning.
 
 The planner counts each eligible path once and ranks recommended groups first, largest first within each priority. **Select to Goal** adds old cache and log files, largest first, stopping after the first whole file that meets the remaining estimate. **Select Recommended** adds all eligible recommendations if the goal is larger or unset. Your own selections stay in place. Items marked **Review required** need a manual choice. Expand a group for paths and retained copies. Protected data stays outside the plan.
+
+If the recommended files and your selections fall short of a goal, the planner offers up to one eligible browser cache and one stale Xcode output at a time. It favors the smallest folder that covers the remaining estimate, otherwise the largest contribution. The gap assumes you also choose all unselected recommendations. Each option shows its size, path and rebuild cost. **Add … to Plan** adds just that folder for review. The planner recalculates after each choice. Xcode logs, personal files and managed storage are excluded from these offers.
 
 Use **Run Selected** to inspect the full list before confirming. Activity compares the goal to measured free space on this Mac. A move to Trash usually leaves space in use. Activity measures free space before and after the cleanup and again after you put back or delete items through **Review This Cleanup**. Use **Check Space Again** to refresh the result after Finder changes. Other disk activity affects the comparison.
 
@@ -251,7 +261,9 @@ Open **Protection → Malware Scan → Monitoring coverage** to see the last com
 
 While you are signed in and the main app is closed, macOS can start one pass about every 15 minutes. Sleep, permissions and system load can delay checks. The helper samples free space and thermal warnings. If enabled separately, it checks app integrity daily against the app’s saved comparison, watches selected locations for changes and runs due Quick Scans. Integrity changes alone cannot identify malware. Malware checks need an existing ClamAV installation and current signatures. The helper never updates definitions, launches apps, removes files or quarantines anything.
 
-The helper yields when TidyBeacon opens. A pass requests cancellation after ten minutes. Review the last attempt, incomplete coverage and outstanding alerts here when you reopen the app. The helper stores consent, checkpoints, counts and dates in the private local file `BackgroundProtection.json` without file paths or threat names. It sends no notifications of its own. Use **App Integrity** or scan the affected locations again for details. **Acknowledge Helper Alerts** clears the helper’s outstanding findings. Existing protection history, quarantine and the main app’s own checks remain separate.
+The helper yields when TidyBeacon opens. A pass requests cancellation after ten minutes. Review the last attempt, incomplete coverage and outstanding alerts here when you reopen the app. The helper stores consent, checkpoints, counts and dates in the private local file `BackgroundProtection.json` without file paths or threat names. It sends no notifications of its own. The menu bar shows the latest coverage count and opens Malware Scan. Up to 12 recent alert records retain scope fingerprints and review status locally. In **Helper alerts**, **Review Now** checks eligible files of all ages within the still-enabled location. Choose **Continue** for remaining manual batches. A confirmed finding requires a fresh detection. Resolution requires a complete, reliable, nonempty recheck with matching location and exclusion rules and no findings across batches. Missing access, empty checks and changed coverage cannot establish resolution. Earlier alerts without location information need manual review. **Review Integrity** opens the separate signature check.
+
+**Acknowledge Helper Alerts** dismisses outstanding alerts without marking a location clean. It never moves files. Existing protection history, quarantine and the main app’s own checks remain separate.
 
 ### Set up ClamAV
 
@@ -388,7 +400,7 @@ Background Smart Scans skip Advanced Cleanup, Mail, Trash, ClamAV, similar image
 
 **System Monitor → Storage** shows 7, 30 or 90 days of free space on the home volume. TidyBeacon records hourly totals by default and detects a configurable drop from the highest reading in the last 24 hours. The default is 10 GB. Folder tracking starts off. **Choose Folders** supports Downloads, Movies, Xcode DerivedData, Docker Desktop, Lima, Colima, Codex worktrees and runs, local model stores and selected app caches. **Add Folder** can track up to eight additional eligible local folders inside your home directory. The largest measured increases appear first. Selected folders are measured every six hours, after background scans and on eligible rapid drops. **Measure Now** refreshes the comparison. Protected, ignored, replaced or incomplete folders may lack a comparable reading. Deltas are estimates.
 
-With storage history on, a separate rapid warning uses 1–3 minutes of live readings while TidyBeacon is open. At least three falling intervals and a sustained rate of at least 100 MB per minute must put the selected reserve within an hour. The warning becomes urgent within 15 minutes. A pause in recording, recovery in free space, a long gap or a change of volume or target resets the estimate. The short sample window stays in memory. Open **Investigate storage** to see the estimate, inspect available disk writers and measured folder changes, or choose **Plan Cleanup**. Writes alone do not identify what used the space. No action runs automatically.
+With storage history on, a separate rapid warning uses 1–3 minutes of live readings while TidyBeacon is open. At least three falling intervals and a sustained rate of at least 100 MB per minute must put the selected reserve within an hour. The warning becomes urgent within 15 minutes. A pause in recording, recovery in free space, a long gap or a change of volume or target resets the estimate. The short sample window stays in memory. Open **Investigate storage** to see the estimate, inspect available disk writers and measured folder changes, or choose **Plan Cleanup**. Writes alone do not identify what used the space. Cleanup always requires your confirmation.
 
 **Track individual disks, runs and worktrees** starts off. Choose one or more managed folders here or in **Developer → Environments**, enable individual tracking and measure again after a change. **What Grew?** shows earlier and current allocated sizes, ranked changes and any difference outside the comparison. The tracked Docker location is the default VM 0 data directory. Colima and Lima include profile base and difference disks and named data disks. Codex runs and worktrees are measured by top-level directory. Identity follows a rename within the tracked folder. A replacement at the same path has no trusted delta. A missing or partial reading can limit comparisons, including on alerts.
 
@@ -396,7 +408,7 @@ The optional details stay local for up to seven days, 32 readings and 2,048 entr
 
 Choose **Investigate Now** even if history or folder tracking is off. This one-time scan prioritizes folders with eligible candidates and measured growth. Switch to **Largest first** to rank by current allocation. It never enables tracking. If recording is already on, it refreshes readings for the folders you chose to track. A change requires an earlier reading of the same tracked folder within the chosen period. Estimates use the relevant tool’s checks for old installers, Xcode build output, closed Chrome caches, eligible Slack and VS Code caches, Codex, Cursor, Claude and Gemini caches, and supported LM Studio and Hugging Face model data. Measurements may overlap or include older items. Changed, unavailable or unverified candidates can have no estimate. Each destination rechecks eligibility before cleanup. Managed environments such as VM disks, worktrees and test runs stay inspection-only. The last cleanup’s free-space change includes other activity on the disk. Files in Trash usually still occupy space.
 
-**Investigate spikes in tracked folders** starts off. Enable it with history recording and selected folders to investigate a significant drop in free space or increase in a tracked folder. Automatic investigations compare only previously measured tracked locations with matching folder identities. An incomplete investigation can retry twice with increasing delays. Pausing history or removing all tracked folders turns off automatic investigations. No files are selected or removed automatically.
+**Investigate spikes in tracked folders** starts off. Enable it with history recording and selected folders to investigate rapid warnings as well as significant free-space drops and tracked folder growth. The shared cooldown is at least 15 minutes. **Recent rapid checks** keeps up to eight summaries locally for seven days. Summaries record free space before and after the drop, timestamps, comparison counts and the largest measured increase by general category, without file paths or process names. Folder measurements may cover a longer interval than the warning. **Clear Rapid Checks** clears only these summaries. Automatic investigations compare only previously measured tracked locations with matching folder identities. An incomplete investigation can retry twice with increasing delays. Pausing history or removing all tracked folders turns off automatic investigations. No files are selected or removed automatically.
 
 **Rapid storage growth** highlights drops from the past hour’s peak and can flag a spike in one tracked folder even if space was freed elsewhere. Repeated growth requires a net increase of at least your threshold across 3–7 comparable days, including at least a tenth of the threshold on each of three days. Open the alert to review matching folders, follow links to the appropriate tools and see how much of a drop remains unexplained. Samples can cover different intervals. TidyBeacon estimates when free space might reach your Health target or run out using the median daily loss over three to seven comparable days. It needs an overall decline and losses on at least two thirds of the days. You can choose a 60 GB target. Nothing is cleaned automatically.
 
@@ -577,6 +589,8 @@ The scan estimates unused, unshared build cache older than seven days. After **R
 - CPU load is the busy share of processor ticks between samples. Memory estimates include resident anonymous pages minus purgeable pages, plus wired and compressed physical pages. They exclude file caches and swap. The monitor samples every two seconds.
 
 ## Contributing
+
+[Report a problem or suggest an improvement](https://github.com/JSV-CAPITAL/tidybeacon/issues/new/choose) using fictional examples and redacted diagnostics.
 
 File discovery, comparison and move validation live in [CoveCore](Sources/CoveCore). The [macOS app](Sources/DiskCove) owns the interface, permissions prompts and session state. Follow the [cleanup rule guide](CLEANUP_RULES.md) and add fixture-based tests for both inclusion and rejection. The [tests](Tests/CoveCoreTests) use temporary files, locally signed test bundles and simulated moves, photo metadata and thumbnail checks, privacy resets, cloud providers, launch settings, catalogs and Homebrew commands. They leave installed apps, privacy decisions, startup settings, iCloud files and Trash alone.
 

@@ -74,6 +74,7 @@ struct StorageTrendView: View {
     private var trends: StorageTrends { metrics.trends }
     private var days: Int { trends.historyDays }
     @State private var confirming = false
+    @State private var clearingChecks = false
 
     private var end: Date { trends.current?.date ?? .now }
     private var start: Date { end.addingTimeInterval(-Double(days) * 86_400) }
@@ -100,6 +101,8 @@ struct StorageTrendView: View {
                 }
                 if let warning = trends.rapid { rapidDrop(warning) }
                 StorageInvestigationPanel(trends: trends, start: start, days: days)
+                let checks = trends.history.recentRapidChecks()
+                if !checks.isEmpty { rapidHistory(checks) }
                 if let growth = trends.growth, let alert = trends.alert {
                     breakdown(growth, title: alert)
                 }
@@ -255,6 +258,38 @@ struct StorageTrendView: View {
             Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
             recentWriters(since: warning.since, until: warning.date)
         }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
+    }
+
+    private func rapidHistory(_ checks: [StorageTrend.RapidCheck]) -> some View {
+        DisclosureGroup("Recent rapid checks · \(checks.count)") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Up to eight checks over seven days. These summaries omit paths and process names. Folder comparisons can cover a longer interval than the drop and cannot prove its cause.")
+                    .foregroundStyle(.secondary)
+                ForEach(checks, id: \.date) { check in
+                    Divider()
+                    Text("\(check.since.formatted(date: .abbreviated, time: .standard)) → \(check.date.formatted(date: .omitted, time: .standard))")
+                        .fontWeight(.medium)
+                    Text("\(bytes(check.before)) → \(bytes(check.after)) free").monospacedDigit()
+                    if let rise = check.largest {
+                        Text("Largest measured increase · \(rise.area.rawValue) · +\(bytes(rise.bytes))")
+                        Text("\(rise.from.formatted()) → \(rise.to.formatted())").foregroundStyle(.secondary)
+                    } else if let count = check.compared {
+                        Text(count == 0 ? "No comparable folder readings." : "No increase in the folders compared.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Folder check pending or interrupted.").foregroundStyle(.secondary)
+                    }
+                }
+                Button("Clear Rapid Checks…") { clearingChecks = true }
+                    .disabled(trends.investigating != nil)
+                    .confirmationDialog("Clear rapid check summaries?", isPresented: $clearingChecks, titleVisibility: .visible) {
+                        Button("Clear Summaries", role: .destructive) { trends.clearRapidChecks() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Folder measurements, storage history and monitoring preferences stay in place.")
+                    }
+            }.font(.callout).fixedSize(horizontal: false, vertical: true)
+        }.padding(16).panel()
     }
 
     private func breakdown(_ growth: StorageTrend.Growth, title: String) -> some View {

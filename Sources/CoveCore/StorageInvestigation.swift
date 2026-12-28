@@ -126,17 +126,20 @@ public struct StorageSpikeChecks: Sendable {
     private var lastAttempt: Date?
     private var attempts = 0
     private var complete = false
+    private var wasRapid = false
 
     public init() {}
 
-    public mutating func begin(spike: Bool, ready: Bool, now: Date = .now) -> Bool {
-        if !spike {
+    public mutating func begin(spike: Bool, rapid: Bool = false, ready: Bool, now: Date = .now) -> Bool {
+        // A new rapid loss can occur inside yesterday's open growth alert. Share the cooldown.
+        if (!spike && !rapid) || (rapid && !wasRapid) {
             complete = false
             attempts = 0
-            return false
         }
+        wasRapid = rapid
         let delay: TimeInterval = attempts < 2 ? 900 : 3600
-        guard ready, !complete, attempts < 3, now.timeIntervalSince(lastAttempt ?? .distantPast) >= delay else { return false }
+        guard spike || rapid, ready, !complete, attempts < 3,
+              now.timeIntervalSince(lastAttempt ?? .distantPast) >= delay else { return false }
         lastAttempt = now
         attempts += 1
         return true

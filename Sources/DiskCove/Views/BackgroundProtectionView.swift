@@ -2,6 +2,76 @@ import CoveCore
 import ServiceManagement
 import SwiftUI
 
+struct HelperAlertReview: View {
+    let workspace: Workspace
+    let status: BackgroundProtection.Status
+    private var maintenance: Maintenance { workspace.maintenance }
+    private var busy: Bool { workspace.locked || maintenance.coverageBusy }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Helper alerts", systemImage: "shield").font(.headline)
+            Text("Review checks all eligible files in this location again. Confirmed means ClamAV flagged items during the recheck. Resolved means a complete recheck found none. No file is removed automatically.")
+                .foregroundStyle(.secondary)
+            ForEach(status.reviews) { alert in
+                Divider()
+                row(alert)
+            }
+            if status.hasUnassignedAlerts {
+                Text("Earlier findings have no saved location. Review enabled locations in Monitoring coverage.")
+                    .foregroundStyle(.orange)
+            }
+            if status.integrityChanges > 0 {
+                HStack {
+                    Text("App Integrity · \(status.integrityChanges) changes. A changed signature alone does not establish malware.")
+                    Spacer()
+                    if maintenance.monitorIntegrity {
+                        Button("Review Integrity") {
+                            workspace.page = .integrity
+                            maintenance.rescan(.integrity, workspace: workspace)
+                        }.disabled(busy || !maintenance.canRefreshIntegrity)
+                    }
+                }
+            }
+            if status.flagged > 0 || status.integrityChanges > 0 {
+                Divider()
+                Text("Acknowledging dismisses these alerts. It does not resolve them or affect findings in this session.")
+                    .foregroundStyle(.secondary)
+                Button("Acknowledge Helper Alerts") {
+                    do { try maintenance.helper.acknowledge() }
+                    catch { workspace.error = "Couldn’t acknowledge alerts. Refresh helper status and try again." }
+                    maintenance.helperStatus = maintenance.helper.status
+                }.disabled(busy)
+            }
+        }.font(.callout).fixedSize(horizontal: false, vertical: true).padding(14).panel()
+    }
+
+    private func row(_ alert: BackgroundProtection.Alert) -> some View {
+        let target = alert.target
+        let title = maintenance.coverageTitle(target)
+        let enabled = maintenance.coverageTargets.contains(target)
+        let pending = maintenance.manualBatches[target] != nil
+        return HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: title).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(title)
+                Text("\(alert.state.rawValue) · \(alert.count) flagged on \(alert.date.formatted())")
+                    .foregroundStyle(alert.outstanding ? Color.orange : Color.secondary)
+                if alert.state != .resolved {
+                    if !enabled { Text("Monitoring stopped for this location.").foregroundStyle(.secondary) }
+                    else if !maintenance.protection.ready { Text("Check ClamAV and its signatures to review.").foregroundStyle(.orange) }
+                    else if pending { Text("Partial recheck · More batches remain.").foregroundStyle(.secondary) }
+                }
+            }
+            Spacer()
+            if enabled, alert.state != .resolved {
+                Button(pending ? "Continue" : "Review Now") { maintenance.rescan(target, workspace: workspace) }
+                    .disabled(busy || !maintenance.protection.ready)
+                    .accessibilityLabel(pending ? "Continue review of \(title)" : "Review \(title) now")
+            }
+        }
+    }
+}
+
 struct BackgroundProtectionView: View {
     let maintenance: Maintenance
     @Environment(\.scenePhase) private var phase
@@ -101,16 +171,6 @@ struct BackgroundProtectionView: View {
         if last.incomplete {
             Text(last.engineUnavailable ? "Incomplete check. Verify ClamAV and its signatures." :
                     "Incomplete check. See Monitoring coverage for pending batches or checks needing attention.").foregroundStyle(.orange)
-        }
-        if last.integrityChanges > 0, let date = last.lastIntegrityChange {
-            Text("\(last.integrityChanges) integrity changes on \(date.formatted()). Review App Integrity. Signature changes alone don’t indicate malware.").foregroundStyle(.orange)
-        }
-        if last.flagged > 0, let date = last.lastFlaggedAt {
-            Text("ClamAV flagged \(last.flagged) on \(date.formatted()). Run a fresh scan of your monitored locations to locate files.").foregroundStyle(.orange)
-        }
-        if last.flagged > 0 || last.integrityChanges > 0 {
-            Button("Acknowledge Helper Alerts") { apply { try maintenance.helper.acknowledge() } }
-                .disabled(changing)
         }
     }
 

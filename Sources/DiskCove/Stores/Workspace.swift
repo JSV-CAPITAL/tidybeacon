@@ -529,9 +529,10 @@ final class Workspace {
         }
     }
 
-    func scanMalware(_ scope: MalwareScope, resuming: WatchBatch? = nil) {
+    func scanMalware(_ scope: MalwareScope, resuming: WatchBatch? = nil, reviewing alert: BackgroundProtection.Alert? = nil) {
         guard !locked, !maintenance.protection.refreshing, rulesAreCurrent() else { return }
         protectionNotice = nil
+        let rules = ignored
         let target = ProtectionCoverage.Target(scope)
         let resumable = target == nil || target == .quick
         if resumable { maintenance.protection.unfinished = .init(scope) }
@@ -543,6 +544,11 @@ final class Workspace {
         }) { [malware] scanner, progress in
             try malware.scan(scope, ignoring: scanner.ignored, resuming: resuming, progress: progress)
         } receive: { report in
+            guard self.rulesAreCurrent(), self.ignored == rules else { return }
+            if let alert {
+                guard self.maintenance.coverageTargets.contains(alert.target) else { return }
+                self.maintenance.recordReview(alert, report: report, workspace: self)
+            }
             if resumable, !report.needsRetry { self.maintenance.protection.unfinished = nil }
             if let target { self.maintenance.completedRescan(target, report: report) }
             self.acceptMalware(report)

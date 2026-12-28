@@ -45,6 +45,30 @@ final class BeaconReleaseTests: XCTestCase {
         XCTAssertThrowsError(try check(manifest(["expires": Int(now.timeIntervalSince1970) + 31 * 86_400])))
     }
 
+    // Release preparation runs this again on the exact ZIP. The private key never leaves this test.
+    func testCandidateManifestAgainstArchive() throws {
+        let path = ProcessInfo.processInfo.environment["TIDYBEACON_CANDIDATE_ZIP"]
+        let data = try path.map { try Data(contentsOf: URL(filePath: $0), options: .mappedIfSafe) } ?? archive
+        let plist = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Resources/Info.plist")
+        let fields = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: plist), format: nil) as? [String: Any])
+        let build = try XCTUnwrap((fields["CFBundleVersion"] as? String).flatMap(Int.init))
+        let version = try XCTUnwrap(fields["CFBundleShortVersionString"] as? String)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let envelope = try manifest([
+            "bundleID": try XCTUnwrap(fields["CFBundleIdentifier"]), "version": version, "build": build,
+            "minimumSystem": try XCTUnwrap(fields["LSMinimumSystemVersion"]), "bytes": data.count, "sha256": digest
+        ])
+        let release = try XCTUnwrap(check(envelope, version: "0.0.0", build: 1))
+        try release.verifyArchive(data, now: now)
+        XCTAssertNil(try check(envelope, version: version, build: build))
+        var changed = data
+        changed[0] ^= 1
+        XCTAssertThrowsError(try release.verifyArchive(changed, now: now))
+        if path != nil { print("Verified offline candidate \(version) build \(build) SHA-256 \(digest)") }
+    }
+
     func testRejectsUntrustedKeysModifiedPayloadAndOversizedEnvelopes() throws {
         let origin = try XCTUnwrap(URL(string: "https://example.org"))
         XCTAssertThrowsError(try BeaconRelease.Verifier(publicKey: Data(), origin: origin))

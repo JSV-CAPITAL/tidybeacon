@@ -172,10 +172,78 @@ public struct StorageTrend: Codable, Sendable {
     private let version: Int
     public private(set) var points: [Point] = []
     public private(set) var measurements: [Measurement] = []
+    // Optional so existing version 1 archives decode without migration.
+    private var rapidChecks: [RapidCheck]?
     public init() { version = 1 }
+
+    public struct RapidCheck: Codable, Sendable {
+        public let since: Date
+        public let date: Date
+        public let before: Int64
+        public let after: Int64
+        public let compared: Int?
+        public let largest: Increase?
+
+        public struct Increase: Codable, Sendable {
+            public enum Area: String, Codable, Sendable {
+                case downloads = "Downloads", movies = "Movies", xcode = "Xcode"
+                case managed = "Managed storage", models = "Local models", caches = "App caches", custom = "Custom folder"
+            }
+            public let area: Area
+            public let from: Date
+            public let to: Date
+            public let bytes: Int64
+        }
+
+        public init(_ warning: Pace.Warning, report: StorageInvestigation? = nil) {
+            since = warning.since
+            date = warning.date
+            before = warning.start.free
+            after = before - warning.drop
+            let comparable = report?.items.filter { $0.previous != nil }
+            compared = comparable?.count
+            guard let item = comparable?.max(by: { ($0.growth ?? 0) < ($1.growth ?? 0) }),
+                  let previous = item.previous, let delta = item.growth, delta > 0 else { largest = nil; return }
+            let area: Increase.Area = switch item.id {
+            case .downloads: .downloads
+            case .movies: .movies
+            case .xcode: .xcode
+            case .runs, .worktrees, .lima, .colima, .docker: .managed
+            case .ollama, .huggingFace, .lmStudio: .models
+            case .custom: .custom
+            default: .caches
+            }
+            largest = Increase(area: area, from: previous.date, to: item.reading.date, bytes: delta)
+        }
+
+        fileprivate var valid: Bool {
+            guard since.timeIntervalSince1970 > 0, (60...180).contains(date.timeIntervalSince(since)),
+                  before > after, after >= 0,
+                  (0...(TrackedFolder.presets.count + TrackedFolder.customLimit)).contains(compared ?? 0) else { return false }
+            guard let largest else { return true }
+            return (compared ?? 0) > 0 && largest.from.timeIntervalSince1970 > 0 &&
+                largest.from < largest.to && largest.bytes > 0
+        }
+    }
+
+    public func recentRapidChecks(at now: Date = .now) -> [RapidCheck] {
+        (rapidChecks ?? []).filter { $0.valid && (0...604_800).contains(now.timeIntervalSince($0.date)) }
+    }
+
+    fileprivate mutating func updateRapidChecks(_ check: RapidCheck?, clear: Bool, now: Date) -> Bool {
+        var recent = clear ? [] : recentRapidChecks(at: now)
+        if !clear, let check, check.valid, (0...604_800).contains(now.timeIntervalSince(check.date)) {
+            recent.removeAll { $0.date == check.date }
+            recent.insert(check, at: 0)
+        }
+        guard check != nil || recent.count != (rapidChecks?.count ?? 0) else { return false }
+        rapidChecks = recent.isEmpty ? nil : Array(recent.prefix(8))
+        return true
+    }
 
     fileprivate func valid(at now: Date) -> Bool {
         guard version == 1, points.count <= 2161, Set(points.map(\.date)).count == points.count,
+              (rapidChecks?.count ?? 0) <= 8, Set(rapidChecks?.map(\.date) ?? []).count == (rapidChecks?.count ?? 0),
               measurements.count <= 2162 * (TrackedFolder.presets.count + TrackedFolder.customLimit),
               points.allSatisfy({ $0.total > 0 && $0.free >= 0 && $0.free <= $0.total && $0.total == points.last?.total }),
               measurements.allSatisfy({ $0.bytes >= 0 && $0.resources?.valid(for: $0) != false }) else { return false }
@@ -412,7 +480,8 @@ public actor StorageTrendStore {
     }
 
     public func update(point: StorageTrend.Point?, watching: Set<TrackedFolder>,
-                       measured: [StorageTrend.Measurement] = [], now: Date = .now, includeResources: Bool = false) throws -> StorageTrend {
+                       measured: [StorageTrend.Measurement] = [], now: Date = .now, includeResources: Bool = false,
+                       rapidCheck: StorageTrend.RapidCheck? = nil, clearRapidChecks: Bool = false) throws -> StorageTrend {
         if history == nil {
             let (stamp, data) = try file.read()
             self.stamp = stamp
@@ -423,7 +492,8 @@ public actor StorageTrendStore {
             }
         }
         var next = history ?? StorageTrend()
-        if next.record(point, watching: watching, measured: measured, now: now, includeResources: includeResources) {
+        let changed = next.record(point, watching: watching, measured: measured, now: now, includeResources: includeResources)
+        if next.updateRapidChecks(rapidCheck, clear: clearRapidChecks, now: now) || changed {
             stamp = try file.write(JSONEncoder().encode(next), replacing: stamp)
         }
         history = next

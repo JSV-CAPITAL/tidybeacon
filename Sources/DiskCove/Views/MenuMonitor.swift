@@ -97,8 +97,14 @@ struct MenuMonitor: View {
                 Text("Observed · \(change.id.rawValue) · \(change.before) → \(change.after)").font(.callout)
             }
             Button { open(nil) } label: {
-                Label(workspace.protectionStatus, systemImage: "shield").lineLimit(2)
-            }.buttonStyle(.plain).disabled(workspace.locked).help("Open Malware Scan")
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(workspace.protectionStatus, systemImage: workspace.protectionWarning ? "exclamationmark.shield" : "shield")
+                        .lineLimit(2)
+                    if let coverage = workspace.maintenance.menuCoverage {
+                        Text(coverage).font(.callout).foregroundStyle(.secondary)
+                    }
+                }.accessibilityElement(children: .combine)
+            }.buttonStyle(.plain).disabled(workspace.locked).help("Review helper alerts and monitoring coverage")
             DeviceSummary(monitor: metrics.devices, locked: workspace.locked) { open(.devices) }
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()

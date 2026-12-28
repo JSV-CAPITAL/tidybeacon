@@ -951,6 +951,17 @@ extension Maintenance {
         return target.title
     }
 
+    var menuCoverage: String? {
+        let enabled = coverageTargets
+        guard !enabled.isEmpty else { return nil }
+        let recent = protection.coverage.entries() + (helperStatus?.coverage?.entries() ?? [])
+        let complete = enabled.filter { target in
+            guard manualBatches[target] == nil, watchBatches[target] == nil else { return false }
+            return recent.filter { $0.target == target }.max { $0.date < $1.date }?.outcome.isComplete == true
+        }
+        return "Latest checks · \(complete.count) of \(enabled.count) complete"
+    }
+
     func coverageTiming(_ target: ProtectionCoverage.Target, at now: Date) -> (next: String, issue: String?, active: Bool) {
         func expected(_ date: Date?) -> String {
             guard let date, date != .distantPast else { return "When idle" }
@@ -991,6 +1002,10 @@ extension Maintenance {
             return
         }
         if target == .integrity {
+            guard canRefreshIntegrity else {
+                workspace.error = "Check App Integrity history and retry when the current check finishes."
+                return
+            }
             pollIntegrity(workspace, force: true)
             return
         }
@@ -1005,13 +1020,25 @@ extension Maintenance {
             workspace.error = ProtectionCoverage.Outcome.invalidFolder.message
             return
         }
-        workspace.scanMalware(scope, resuming: manualBatches[target])
+        let alert = helperStatus?.reviews.first { $0.target == target && $0.state != .resolved }
+        let cursor = manualBatches[target].flatMap { $0.started >= (alert?.date ?? .distantPast) ? $0 : nil }
+        workspace.scanMalware(scope, resuming: cursor, reviewing: alert)
     }
 
     func completedRescan(_ target: ProtectionCoverage.Target, report: MalwareReport) {
         protection.coverage.record(target, report: report)
         manualBatches[target] = coverageTargets.contains(target) && !report.needsRetry ? report.continuation : nil
         if target == .applications, !report.partial { missedAppEvents = false }
+    }
+
+    func recordReview(_ alert: BackgroundProtection.Alert, report: MalwareReport, workspace: Workspace) {
+        defer { helperStatus = helper.status }
+        do {
+            try helper.review(alert, report: report, scanner: workspace.malware, ignoring: workspace.ignored,
+                              enabled: Set(coverageTargets))
+        } catch {
+            workspace.error = "Couldn’t update the helper alert. Refresh its status and recheck this location."
+        }
     }
 
     func clearCoverage() throws {

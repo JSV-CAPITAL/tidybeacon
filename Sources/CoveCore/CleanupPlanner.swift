@@ -19,6 +19,12 @@ public extension SmartCleanup {
         return overflow ? nil : target
     }
 
+    struct RebuildOption: Identifiable, Sendable {
+        public let category: Category
+        public let item: Entry
+        public var id: URL { item.url }
+    }
+
     struct GoalReview: Sendable {
         public let ranked: [Section]
         public let selected: Int64
@@ -26,6 +32,7 @@ public extension SmartCleanup {
         public let manual: Int64
         public let shortfall: Int64
         public let next: Category?
+        public let rebuildOptions: [RebuildOption]
     }
 
     /// Only count the unified inventory. Individual tool estimates and outstanding Trash
@@ -54,9 +61,30 @@ public extension SmartCleanup {
             let a = available[left.id, default: 0], b = available[right.id, default: 0]
             return min(a, b) >= gap ? a < b : a > b
         }
+        let unmet = max(0, (remaining ?? 0) - selected - recommended)
+        let options = unmet > 0 ? rebuildOptions(gap: unmet, excluding: picks) : []
         return GoalReview(ranked: ranked, selected: selected, recommended: recommended,
                           manual: bytes - selected - recommended, shortfall: max(0, (remaining ?? 0) - bytes),
-                          next: gap == 0 ? nil : next?.id)
+                          next: gap == 0 ? nil : next?.id, rebuildOptions: options)
+    }
+
+    // One alternative per tool, drawn only from the deduplicated scan. They remain manual.
+    private func rebuildOptions(gap: Int64, excluding picks: [URL: Int64]) -> [RebuildOption] {
+        func better(_ a: Entry, _ b: Entry) -> Bool {
+            if a.bytes == b.bytes { return a.url.path < b.url.path }
+            return min(a.bytes, b.bytes) >= gap ? a.bytes < b.bytes : a.bytes > b.bytes
+        }
+        return sections.compactMap { section -> RebuildOption? in
+            guard section.id == .browser || section.id == .xcode else { return nil }
+            let items = section.items.lazy.filter { item in
+                guard picks[item.url] == nil, item.tool?.retryIdentity != nil else { return false }
+                if section.id == .browser { return BrowserStorage(home: section.home).browser(for: item.url) != nil }
+                // Xcode logs can contain unique diagnostics.
+                return item.url.lastPathComponent != "Logs" && XcodeStorage(home: section.home).isOutputPath(item.url)
+            }
+            guard let item = items.min(by: better) else { return nil }
+            return RebuildOption(category: section.id, item: item)
+        }.sorted { better($0.item, $1.item) }
     }
 
     var ranked: [Section] { review(remaining: nil, selecting: [:]).ranked }
