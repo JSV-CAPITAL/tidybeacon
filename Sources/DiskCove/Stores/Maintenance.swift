@@ -534,8 +534,8 @@ final class Maintenance {
 
     private func checkVersions(workspace: Workspace, metrics: Metrics) {
         checkingVersions = true
-        scan = Task { [apps = workspace.applications, catalog = workspace.catalog] in
-            let report = try? await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil) { _, _ in }
+        scan = Task { [apps = workspace.applications, catalog = workspace.catalog, ignored = workspace.ignored] in
+            let report = try? await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil, ignoring: ignored) { _, _ in }
             guard !Task.isCancelled else { return }
             checkingVersions = false
             scan = nil

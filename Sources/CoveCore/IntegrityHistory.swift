@@ -14,6 +14,7 @@ public struct IntegrityHistory: Codable, Sendable {
         let bundleID: String
         let stamp: Stamp
         let plist: Stamp
+        let executable: Stamp?
         let status: IntegrityRow.Status
         let signer: String?
         let team: String?
@@ -61,7 +62,7 @@ public struct IntegrityHistory: Codable, Sendable {
             present.insert(key)
             let old = observed[key]
             guard sweep || retry.contains(key) || changes.contains(app.url) || old?.stamp != app.directoryStamp ||
-                    old?.plist != app.plistStamp else { continue }
+                    old?.plist != app.plistStamp || old?.executable != app.executableStamp else { continue }
             let row = try verifier.check(app, in: applications)
             guard row.status != .unavailable else {
                 next.retry.insert(key)
@@ -71,7 +72,7 @@ public struct IntegrityHistory: Codable, Sendable {
             next.retry.remove(key)
             next.checked += 1
             let value = Evidence(bundleID: app.bundleID, stamp: app.directoryStamp, plist: app.plistStamp,
-                                 status: row.status, signer: row.signer, team: row.teamID)
+                                 executable: app.executableStamp, status: row.status, signer: row.signer, team: row.teamID)
             if let old {
                 if value.bundleID != old.bundleID {
                     record(app.name, "App identifier changed from \(old.bundleID) to \(value.bundleID).")

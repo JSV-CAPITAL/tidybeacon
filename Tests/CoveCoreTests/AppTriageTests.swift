@@ -53,11 +53,12 @@ final class AppTriageTests: XCTestCase {
             return nil
         }
         XCTAssertNil(report.sizes[ignored])
+        XCTAssertEqual(report.inventory.excluded.map(\.url), [ignored])
         XCTAssertEqual(report.sizes[big], try XCTUnwrap(ToolItem.capture(big, label: "Gamma")).bytes)
         XCTAssertEqual(report.matching("", order: .largest, inactiveOnly: false, running: []).map(\.url),
-                       [big, small, ignored])
+                       [big, small])
         XCTAssertEqual(report.matching("", order: .name, inactiveOnly: false, running: []).map(\.url),
-                       [small, ignored, big])
+                       [small, big])
     }
 
     func testCancellationStopsMeasurement() async throws {
@@ -162,8 +163,8 @@ final class AppTriageTests: XCTestCase {
         let alphaApp = try XCTUnwrap(reopened.apps.first { $0.url == alpha })
         XCTAssertNil(AppPlan([alphaApp], extras: []))
 
-        // An edit within the bundle can leave the top-level stamps unchanged.
-        try Data(repeating: 89, count: 131_072).write(to: alpha.appending(path: "Contents/MacOS/test"))
+        // An edit to a resource can leave the bundle, plist and executable stamps unchanged.
+        try Data(repeating: 89, count: 131_072).write(to: alpha.appending(path: "Contents/Resource"))
         let fresh = try apps.managerReview(alphaApp, ignoring: .init())
         XCTAssertGreaterThan(try XCTUnwrap(fresh.bytes), try XCTUnwrap(first.sizes[alpha]))
         _ = try install("Beta", in: tools, version: "2.0")

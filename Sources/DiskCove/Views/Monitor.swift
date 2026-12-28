@@ -110,6 +110,7 @@ struct Monitor: View {
     @AppStorage("showMenuMonitor") private var showMenuMonitor = true
     @Binding var tab: MonitorTab
     @State private var minutes = 1
+    @State private var showTimeline = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -159,6 +160,20 @@ struct Monitor: View {
                             tab = .apps
                         }
                     }
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(Color.ocean)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Performance Timeline").font(.headline)
+                            Text(timelineSummary).font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(metrics.health.timeline.enabled ? "View Timeline…" : "Set Up Timeline…") {
+                            showTimeline = true
+                        }
+                        .sheet(isPresented: $showTimeline) {
+                            PerformanceTimelineView(health: metrics.health, tab: $tab)
+                        }
+                    }.padding(16).panel()
                     VStack(spacing: 14) {
                         stat("Physical memory in use", "memorychip", s.memoryUsed.map(memoryBytes) ?? "Unavailable")
                         Divider()
@@ -179,6 +194,14 @@ struct Monitor: View {
         } else {
             ProgressView()
         }
+    }
+
+    private var timelineSummary: String {
+        let timeline = metrics.health.timeline
+        if let problem = metrics.health.timelineProblem { return problem }
+        guard timeline.enabled else { return "Compare readings during slowdowns with seven days of optional local history." }
+        let active = timeline.episodes.filter { $0.status == .active }.count
+        return "Recording locally · \(active) active · \(timeline.episodes.count) recorded in the last seven days"
     }
 
     private func stat(_ name: String, _ icon: String, _ value: String) -> some View {

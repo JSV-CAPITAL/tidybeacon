@@ -117,6 +117,7 @@ extension UpdateRow {
     }
 
     public var manualUpdateReason: String? {
+        if let reason = app.blocked { return reason }
         if incompatible { return "Check the required macOS version before updating." }
         guard installable == nil else { return nil }
         if catalog?.status == .appStore || release?.source == "App Store" {
@@ -126,7 +127,6 @@ extension UpdateRow {
             return checked ? nil : "No reliable version match. Check the app’s own update menu."
         }
         if let reason = brewBlock ?? release?.publisherBlock { return reason }
-        if app.blocked != nil { return "This copy is protected. Ask its owner to update it." }
         if let release {
             return release.package == nil
                 ? "This release only provides version information here. Use the publisher’s updater."

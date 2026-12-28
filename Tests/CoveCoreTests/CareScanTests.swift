@@ -127,6 +127,50 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(checks[.duplicates]?.status, .complete)
     }
 
+    func testAppChecksShareReadOnlyScopeAndRespectIgnoredTrees() async throws {
+        let home = try prepare()
+        let root = home.appending(path: "Apps", directoryHint: .isDirectory)
+        let original = root.appending(path: "Example.app", directoryHint: .isDirectory)
+        let vendor = root.appending(path: "Vendor", directoryHint: .isDirectory)
+        let nested = vendor.appending(path: "Example.app", directoryHint: .isDirectory)
+        let broken = root.appending(path: "Unreadable.app", directoryHint: .isDirectory)
+        let fm = FileManager.default
+        try fm.createDirectory(at: vendor, withIntermediateDirectories: true)
+        try fm.createDirectory(at: broken, withIntermediateDirectories: true)
+        try fm.copyItem(at: original, to: nested)
+        let catalog = AppCatalog { Data("[{}]".utf8) }
+        let options = CareOptions(includeUpdates: true)
+        let rules = IgnoreList(paths: [original.path])
+        let care = try await Self.scan(home, options: options, catalog: catalog, ignoring: rules)
+        XCTAssertEqual(care.integrity?.rows.map(\.id), [nested])
+        XCTAssertEqual(care.updates?.rows.map(\.id), [nested])
+        for details in [care.integrity?.inventory, care.updates?.inventory, care.usageInventory] {
+            let coverage = try XCTUnwrap(details)
+            XCTAssertEqual(coverage.excluded.map(\.url), [original])
+            XCTAssertEqual(coverage.readOnly.map(\.url), [nested])
+            XCTAssertEqual(coverage.issues.map(\.url), [broken])
+        }
+        let local = try await Self.scan(home, options: options, retry: (care, .integrity), ignoring: rules)
+        XCTAssertEqual(local.updates?.date, care.updates?.date)
+        XCTAssertEqual(local.integrity?.rows.map(\.id), [nested])
+    }
+
+    func testChangedBinaryInvalidatesEarlierSmartCareChecks() async throws {
+        let home = try prepare()
+        let app = home.appending(path: "Apps/Example.app", directoryHint: .isDirectory)
+        let catalog = AppCatalog {
+            let exe = app.appending(path: "Contents/MacOS/Example")
+            try Data("new copy".utf8).write(to: exe, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+            return Data("[{}]".utf8)
+        }
+        let care = try await Self.scan(home, options: CareOptions(includeUpdates: true), catalog: catalog)
+        XCTAssertEqual(care.integrity?.rows.first?.status, .unavailable)
+        XCTAssertEqual(care.updates?.inventory.issues.map(\.url), [app])
+        XCTAssertEqual(care.usageInventory?.issues.map(\.url), [app])
+        XCTAssertTrue(care.isPartial)
+    }
+
     func testOptInUpdateAndExclusionsStayIndependent() async throws {
         let home = try prepare()
         let catalog = AppCatalog {

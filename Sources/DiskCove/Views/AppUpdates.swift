@@ -192,19 +192,25 @@ struct AppUpdates: View {
                 }.fixedSize()
                 Button("Coverage") { showCoverage = true }
                     .popover(isPresented: $showCoverage) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Update coverage").font(.headline)
-                            Text("All visible installations before search and filters. Hidden apps and skipped entries are excluded.")
-                                .foregroundStyle(.secondary)
-                            ForEach(UpdateRow.Coverage.allCases, id: \.self) { category in
-                                LabeledContent(category.rawValue) {
-                                    Text(coverage[category, default: 0].formatted()).monospacedDigit()
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Update coverage").font(.headline)
+                                Text("All visible installations before search and filters. Hidden apps and skipped entries are excluded.")
+                                    .foregroundStyle(.secondary)
+                                ForEach(UpdateRow.Coverage.allCases, id: \.self) { category in
+                                    LabeledContent(category.rawValue) {
+                                        Text(coverage[category, default: 0].formatted()).monospacedDigit()
+                                    }
                                 }
-                            }
-                            Divider()
-                            Text("Open an app’s details for requirements and reasons. Check Sources to compare more versions.")
-                                .foregroundStyle(.secondary)
-                        }.fixedSize(horizontal: false, vertical: true).frame(width: 320).padding(18)
+                                Divider()
+                                Text("Open an app’s details for requirements and reasons. Check Sources to compare more versions.")
+                                    .foregroundStyle(.secondary)
+                                Divider()
+                                InventoryDetails(coverage: report.inventory)
+                                Text("Read-only apps use local catalog matches only. No App Store or publisher lookup is made for those copies.")
+                                    .foregroundStyle(.secondary)
+                            }.padding(18)
+                        }.frame(width: 390, height: 440)
                     }
                 let manual = coverage[.manual, default: 0]
                 if manual > 0 {
@@ -247,7 +253,12 @@ struct AppUpdates: View {
                                 Image(nsImage: NSWorkspace.shared.icon(forFile: row.id.path))
                                     .resizable().frame(width: 36, height: 36).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(row.app.name).font(.headline).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(row.app.name).font(.headline).lineLimit(1)
+                                        if let reason = row.app.blocked {
+                                            Text("Read-only").font(.caption).foregroundStyle(.secondary).help(reason)
+                                        }
+                                    }
                                     Text(version(row)).font(.callout)
                                         .foregroundStyle(row.incompatible ? Color.orange : row.available ? Color.ocean : .secondary)
                                         .lineLimit(1).truncationMode(.middle).help(version(row))
@@ -369,7 +380,18 @@ private struct InterruptedPublisherUpdates: View {
                 Text("Review \(item.name) update").font(.title2.bold())
                 if let installed = item.installedVersion {
                     Text("Installed version \(installed)").font(.headline)
-                    if let staged = item.stagedVersion {
+                    if let action = item.preparation, let version = item.intendedVersion {
+                        Text("Preparation of \(version) stopped before installation. Keep \(installed).")
+                        switch action {
+                        case .eject(let volume):
+                            Text("Eject only the verified read-only volume below. Review its disk image separately after ejection.")
+                            Text(volume.path).textSelection(.enabled)
+                        case .trashImage:
+                            Text("Move the detached release.dmg to Trash and clear its empty staging folders and recovery record.")
+                        case .clear:
+                            Text("Clear the empty staging folders and recovery record.")
+                        }
+                    } else if let staged = item.stagedVersion {
                         Text(item.canRestore
                              ? "Keep \(installed) and move \(staged) to Trash, or restore \(staged) and move \(installed) to Trash."
                              : "Keep \(installed) and move the unused \(staged) copy to Trash.")
@@ -379,7 +401,7 @@ private struct InterruptedPublisherUpdates: View {
                     Text("Quit \(item.name) first. TidyBeacon checks the saved copies and signatures again before making changes.")
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("The saved record or app copies changed. Review them manually. TidyBeacon won’t replace or remove either copy.")
+                    Text("The record, app, disk image or staging contents couldn’t be verified. Inspect them manually. Nothing will be moved or ejected.")
                 }
                 if let app = item.appURL, let stage = item.stageURL {
                     Text(app.path).textSelection(.enabled)
@@ -394,8 +416,15 @@ private struct InterruptedPublisherUpdates: View {
                         if item.canRestore, let staged = item.stagedVersion {
                             Button("Restore \(staged)", role: .destructive) { resolve(item, restore: true) }
                         }
-                        Button(item.stagedVersion == nil ? "Verify and Clear" : "Keep \(installed)") {
-                            resolve(item, restore: false)
+                        switch item.preparation {
+                        case .eject:
+                            Button("Eject Verified Volume") { resolve(item, restore: false) }
+                        case .trashImage:
+                            Button("Move Image to Trash", role: .destructive) { resolve(item, restore: false) }
+                        case .clear, nil:
+                            Button(item.stagedVersion == nil ? "Verify and Clear" : "Keep \(installed)") {
+                                resolve(item, restore: false)
+                            }
                         }
                     }
                 }

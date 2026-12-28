@@ -114,7 +114,7 @@ public struct AppRelease: Sendable {
         return region.lowercased()
     }
 
-    static func check(_ apps: [InstalledApp], store: Bool, publishers: Bool,
+    static func check(_ apps: [InstalledApp], store: Bool, publishers: Bool, duplicateIDs: Set<String>,
                       fetch: @escaping @Sendable (URL) async throws -> Data) async throws
         -> (releases: [URL: Self], missed: Int) {
         var storeIDs = [String: [URL]](), direct = [String: [URL]]()
@@ -158,7 +158,8 @@ public struct AppRelease: Sendable {
                     let paths = release.source == "App Store" ? storeIDs[id] : direct[id]
                     var checked = release
                     if let package = release.package, !release.requiresNewerSystem {
-                        if paths?.count == 1, let app = apps.first(where: { $0.url == paths?.first }) {
+                        if paths?.count == 1, !duplicateIDs.contains(id.lowercased()),
+                           let app = apps.first(where: { $0.url == paths?.first }) {
                             let offer = PublisherUpdate.review(app: app, package: package)
                             checked.publisherUpgrade = offer.update
                             checked.publisherBlock = offer.block

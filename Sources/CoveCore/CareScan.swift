@@ -103,6 +103,7 @@ public struct CareReport: Sendable {
     public var heavyApps: [CareApp] { performance.observations.filter(\.needsReview) }
     public let updates: UpdateCheck?
     public let unusedApps: [InstalledApp]
+    public internal(set) var usageInventory: AppInventoryCoverage?
     public let leftovers: [ToolItem]
     public let checks: [CareCheck]
     public let date: Date
@@ -185,13 +186,22 @@ public extension Scanner {
             }
             record(.trash(trashReport, enabled: options.includeTrash))
         }
+        // Read once per scan or targeted retry. A local retry never repeats online update checks.
+        var snapshot: AppInventory?
+        func applicationInventory() throws -> AppInventory {
+            if let snapshot { return snapshot }
+            let current = try applications.inventory(ignoring: ignored)
+            snapshot = current
+            return current
+        }
         var signatures = previous?.integrity
         if tools.contains(.integrity) {
             if options.includeIntegrity {
                 try begin(.integrity)
-                signatures = try? integrity.scan(applications) { _, count in progress(CareTool.integrity.rawValue, count) }
+                signatures = try? integrity.scan(applications, inventory: applicationInventory()) { _, count in
+                    progress(CareTool.integrity.rawValue, count)
+                }
             }
-            record(.integrity(signatures, enabled: options.includeIntegrity))
         }
         var threats = previous?.malware
         if tools.contains(.malware) {
@@ -230,7 +240,7 @@ public extension Scanner {
         if tools.contains(.updates) {
             if options.includeUpdates {
                 try begin(.updates)
-                updates = try? await UpdateCheck.run(apps: applications, catalog: catalog, brew: brew,
+                updates = try? await UpdateCheck.run(apps: applications, inventory: applicationInventory(), catalog: catalog, brew: brew,
                     includeStore: options.includeStore, includePublishers: options.includePublishers,
                     excluding: options.ignoredUpdates) { _, count in
                     progress(CareTool.updates.rawValue, count)
@@ -239,9 +249,11 @@ public extension Scanner {
             record(.updates(updates, enabled: options.includeUpdates))
         }
         var unused = previous?.unusedApps ?? []
+        var usageInventory = previous?.usageInventory
         if tools.contains(.unused) {
             try begin(.unused)
-            let triage = try? applications.triage(measure: false, ignoring: ignored)
+            let triage = try? applications.usage(in: applicationInventory(), ignoring: ignored)
+            usageInventory = triage?.inventory
             unused = triage?.matching("", order: .oldest, inactiveOnly: true, running: [])
                 .filter { !isRunning($0.bundleID) } ?? []
             record(.unused(triage, count: unused.count))
@@ -266,9 +278,13 @@ public extension Scanner {
                                        advanced: advanced?.entries ?? [], xcodeBusy: xcodeBusy)
         }
         try Task.checkCancellation()
+        if tools.contains(.integrity) {
+            signatures = try signatures?.revalidated(in: applications)
+            record(.integrity(signatures, enabled: options.includeIntegrity))
+        }
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           malware: threats, startup: helpers, startupFlags: flags, performance: performance, updates: updates,
-                          unusedApps: unused, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },
+                          unusedApps: unused, usageInventory: usageInventory, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },
                           date: previous?.date ?? .now, advanced: advanced, ignored: ignored, usedBrew: previous?.usedBrew ?? (brew != nil))
     }
 }

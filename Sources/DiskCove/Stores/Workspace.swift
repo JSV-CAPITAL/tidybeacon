@@ -235,6 +235,8 @@ final class Workspace {
         scanNotice = nil
         maintenance.invalidateTrashReminder()
         scanner.ignored = next
+        updates = nil
+        integrityReport = nil
         maintenance.reconnectWatches(workspace: self)
         detections.removeAll { next.contains($0.id) }
         malwareReport = nil
@@ -264,6 +266,8 @@ final class Workspace {
         guard ignored != saved else { return true }
         maintenance.invalidateTrashReminder()
         scanner.ignored = saved
+        updates = nil
+        integrityReport = nil
         maintenance.reconnectWatches(workspace: self)
         detections.removeAll { saved.contains($0.id) }
         malwareReport = nil
@@ -576,17 +580,21 @@ final class Workspace {
     }
 
     func verifySignatures() {
-        runScan(.integrity) { [applications, integrity] _, progress in
-            try integrity.scan(applications, progress: progress)
-        } receive: { self.integrityReport = $0 }
+        guard rulesAreCurrent() else { return }
+        runScan(.integrity) { [applications, integrity] scanner, progress in
+            try integrity.scan(applications, ignoring: scanner.ignored, progress: progress)
+        } receive: { if self.rulesAreCurrent() { self.integrityReport = $0 } }
     }
 
     func checkUpdates(resuming: Bool = false) {
+        guard rulesAreCurrent() else { return }
         let source = includeBrew ? brew : nil
-        runScan(.updates) { [applications, catalog, includeStore, includePublishers, excluded = maintenance.ignoredUpdates] _, progress in
+        runScan(.updates) { [applications, catalog, includeStore, includePublishers, excluded = maintenance.ignoredUpdates] scanner, progress in
             try await UpdateCheck.run(apps: applications, catalog: catalog, brew: source, includeStore: includeStore,
-                                       includePublishers: includePublishers, excluding: excluded, progress: progress)
+                                       includePublishers: includePublishers, excluding: excluded,
+                                       ignoring: scanner.ignored, progress: progress)
         } receive: {
+            guard self.rulesAreCurrent() else { return }
             self.updates = $0
             self.maintenance.checkedVersions($0)
             if resuming && self.page == .updates {
@@ -1114,7 +1122,7 @@ final class Metrics {
             if samples.count > 300 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
             health.growth = trends.alert
-            if let latest { health.check(latest, freeBytes: disk?.available) }
+            if let latest { health.check(latest, freeBytes: disk?.available, diskUpdated: updated) }
             try? await Task.sleep(for: .seconds(2))
         }
     }

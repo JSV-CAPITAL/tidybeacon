@@ -41,7 +41,7 @@ public struct ConnectedDrive: Identifiable, Sendable {
     }
 
     // A mount point and even its BSD name can be reused after unplugging a drive.
-    private static func media(at url: URL) -> UInt64? {
+    static func media(at url: URL) -> UInt64? {
         guard let session = DASessionCreate(nil),
               let disk = DADiskCreateFromVolumePath(nil, session, url as CFURL) else { return nil }
         let media = DADiskCopyIOMedia(disk)

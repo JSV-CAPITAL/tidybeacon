@@ -61,23 +61,21 @@ public struct BackgroundItems: Sendable {
     public let entries: [Entry]
     public let skippedApps: Int
     public let appIssues: [BackgroundIssue]
-    public let protectedApps: [ProtectedApp]
+    public let inventory: AppInventoryCoverage
+    public var protectedApps: [ProtectedApp] { inventory.protectedApps }
     private let verifiedOwners: Set<String>
     public var verifiedAppCount: Int { verifiedOwners.count }
 
     public init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList) throws {
         let report = try startup.scan()
-        var issues = [BackgroundIssue]()
-        let inventory = try applications.managerInventory(ignoring: ignored) { url, reason in
-            guard !ignored.overlaps(url) else { return }
-            issues.append(BackgroundIssue(url: url, reason: reason))
-        }
+        let inventory = try applications.inventory(ignoring: ignored)
+        var issues = inventory.coverage.issues
         let agents = Set(report.items.map(\.url))
         var owners = [URL: URL]()
         var rows = [Entry]()
         var verified = Set<String>()
         var skipped = issues.count
-        let included = inventory.apps.filter { !ignored.overlaps($0.url) }
+        let included = inventory.apps
         for app in included {
             try Task.checkCancellation()
             let components: AppComponents
@@ -147,7 +145,7 @@ public struct BackgroundItems: Sendable {
         entries = rows
         skippedApps = skipped
         appIssues = issues
-        protectedApps = inventory.protectedApps
+        self.inventory = inventory.coverage
         verifiedOwners = verified
     }
 

@@ -79,8 +79,10 @@ extension Workspace {
         guard !Task.isCancelled, !locked, updates?.date == report.date,
               watched == verifyingUpdates else { return nil }
         let version = path.flatMap { result.verified[$0] }
-        guard !result.changed.isEmpty else { return version }
+        guard !result.changed.isEmpty || !result.invalidated.isEmpty else { return version }
         updates = result.report
+        verifyingUpdates.subtract(result.invalidated)
+        integrityReport = nil
         selectedUpgrades.formIntersection(eligibleUpgrades.map(\.id))
         if pendingUpdates.manualCount > 0 { pendingUpdates.confirmManual(result.changed) }
         for row in result.changed {
@@ -89,6 +91,9 @@ extension Workspace {
         }
         let versions = result.changed.prefix(3).map { "\($0.app.name) \($0.app.version)" }.joined(separator: ", ")
         verificationNote = "Installed version changed · \(versions)" + (result.changed.count > 3 ? " and \(result.changed.count - 3) more" : "")
+        if !result.invalidated.isEmpty {
+            verificationNote = "An installation changed or disappeared. Check again after updates finish."
+        }
         if verifyingUpdates.isEmpty { endVerification() }
         return version
     }

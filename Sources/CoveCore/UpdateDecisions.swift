@@ -31,18 +31,31 @@ extension UpdateCheck {
             let key = row.app.bundleID.lowercased()
             return !ignored.contains(key) && deferred[key]?.hides(row, now: now) != true
         }
-        return Self(rows: visible, warnings: warnings, date: date, catalogFailed: catalogFailed)
+        return Self(rows: visible, warnings: warnings, date: date, catalogFailed: catalogFailed, inventory: inventory)
     }
 
     /// A local version change invalidates every installer reviewed against the old bundle.
     public func rechecking(_ paths: Set<URL>, using apps: Applications) async
-        -> (report: Self, changed: [UpdateRow], verified: [URL: String]) {
+        -> (report: Self, changed: [UpdateRow], verified: [URL: String], invalidated: Set<URL>) {
+        var invalidated = Set<URL>()
+        var coverage = inventory
         var changed = [UpdateRow]()
         var verified = [URL: String]()
-        let next = rows.map { row in
-            guard paths.contains(row.id), !Task.isCancelled, let current = apps.currentApp(matching: row.app) else { return row }
+        let next = rows.compactMap { row -> UpdateRow? in
+            guard paths.contains(row.id), !Task.isCancelled else { return row }
+            guard let current = apps.observedCopy(of: row.app), current.hasReviewableVersion,
+                  current.blocked == row.app.blocked else {
+                coverage.invalidate(row.id)
+                invalidated.insert(row.id)
+                return nil
+            }
             verified[row.id] = current.version
-            guard current.version != row.app.version else { return row }
+            if current.sameInstallation(as: row.app) { return row }
+            guard current.version != row.app.version else {
+                coverage.invalidate(row.id)
+                invalidated.insert(row.id)
+                return nil
+            }
             let match = row.catalog.map { old -> CatalogMatch in
                 let status: CatalogMatch.Status
                 if old.status == .appStore { status = .appStore }
@@ -55,6 +68,10 @@ extension UpdateCheck {
             changed.append(refreshed)
             return refreshed
         }
-        return (Self(rows: next, warnings: warnings, date: date, catalogFailed: catalogFailed), changed, verified)
+        var notes = warnings
+        let message = "An installation changed or disappeared. Check again before reviewing updates."
+        if !invalidated.isEmpty && !notes.contains(message) { notes.append(message) }
+        return (Self(rows: next, warnings: notes, date: date, catalogFailed: catalogFailed, inventory: coverage),
+                changed, verified, invalidated)
     }
 }

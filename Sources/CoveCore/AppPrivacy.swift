@@ -71,6 +71,7 @@ public struct PrivacyReport: Sendable {
     public let declarations: [PrivacyDeclaration]
     public let scanned: Int
     public let skipped: Int
+    public internal(set) var inventory = AppInventoryCoverage()
 }
 
 private enum PrivacyError: LocalizedError {
@@ -106,8 +107,8 @@ public struct AppPrivacy: Sendable {
         self.run = run
     }
 
-    public func scan() throws -> PrivacyReport {
-        let inventory = try applications.scan()
+    public func scan(ignoring ignored: IgnoreList = .init()) throws -> PrivacyReport {
+        let inventory = try applications.inventory(ignoring: ignored)
         let grouped = Dictionary(grouping: inventory.apps) { $0.bundleID.lowercased() }
         var declarations = [PrivacyDeclaration]()
         var scanned = 0
@@ -128,7 +129,7 @@ public struct AppPrivacy: Sendable {
         }
         try Task.checkCancellation()
         return PrivacyReport(declarations: declarations, scanned: scanned,
-                             skipped: inventory.skipped + inventory.apps.count - scanned)
+                             skipped: inventory.skipped + inventory.apps.count - scanned, inventory: inventory.coverage)
     }
 
     private func inspect(_ app: InstalledApp) -> ([String: Any], Stamp)? {
@@ -144,6 +145,7 @@ public struct AppPrivacy: Sendable {
     }
 
     private func restriction(_ app: InstalledApp, copies: Int?) -> String? {
+        if let reason = app.blocked { return reason }
         let id = app.bundleID
         guard getuid() != 0, geteuid() == getuid(), id.utf8.count <= 255,
               id.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9-]*(\.[a-zA-Z0-9-]+)+/) != nil else {

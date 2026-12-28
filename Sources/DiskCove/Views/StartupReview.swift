@@ -136,7 +136,7 @@ struct StartupReview: View {
                     ForEach(report.launch.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
                     issueList("Launch folders and records", report.launch.issues)
                     issueList("Apps and components", report.appIssues)
-                    ProtectedAppList(apps: report.protectedApps)
+                    InventoryDetails(coverage: report.inventory, showIssues: false)
                     if !report.launch.placeholders.isEmpty {
                         Text("Empty placeholders").font(.headline)
                         Text("These files contain empty dictionaries. They define no launch job or label. TidyBeacon leaves them alone and checks again before changing a launch setting.")

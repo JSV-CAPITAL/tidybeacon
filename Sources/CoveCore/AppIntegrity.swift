@@ -6,6 +6,16 @@ public struct IntegrityReport: Sendable {
     public let rows: [IntegrityRow]
     public let skipped: Int
     public let date: Date
+    public internal(set) var inventory = AppInventoryCoverage()
+
+    func revalidated(in applications: Applications) throws -> Self {
+        let current = try rows.map { row in
+            try Task.checkCancellation()
+            if row.status == .unavailable || applications.unchangedForReview(row.app) { return row }
+            return IntegrityRow(app: row.app, status: .unavailable)
+        }
+        return Self(rows: current, skipped: skipped, date: date, inventory: inventory)
+    }
 }
 
 public struct IntegrityRow: Identifiable, Sendable {
@@ -45,9 +55,15 @@ public struct AppIntegrity: Sendable {
     init(verify: @escaping @Sendable (InstalledApp) -> IntegrityRow) { self.verify = verify }
 
     public func scan(_ applications: Applications = Applications(),
+                     ignoring ignored: IgnoreList = .init(),
                      progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> IntegrityReport {
         progress("Reading installed applications", -1)
-        let inventory = try applications.scan()
+        return try scan(applications, inventory: applications.inventory(ignoring: ignored), progress: progress)
+            .revalidated(in: applications)
+    }
+
+    func scan(_ applications: Applications, inventory: AppInventory,
+              progress: @Sendable (String, Int) -> Void) throws -> IntegrityReport {
         var rows = [IntegrityRow]()
         for app in inventory.apps {
             try Task.checkCancellation()
@@ -55,13 +71,13 @@ public struct AppIntegrity: Sendable {
             rows.append(try check(app, in: applications))
         }
         try Task.checkCancellation()
-        return IntegrityReport(rows: rows, skipped: inventory.skipped, date: .now)
+        return IntegrityReport(rows: rows, skipped: inventory.skipped, date: .now, inventory: inventory.coverage)
     }
 
     func check(_ app: InstalledApp, in applications: Applications) throws -> IntegrityRow {
         try autoreleasepool {
             try Task.checkCancellation()
-            guard let before = executable(app, applications) else {
+            guard let before = executable(app, applications), app.executableStamp == before else {
                 return IntegrityRow(app: app, status: .unavailable)
             }
             let result = verify(app)
@@ -89,7 +105,7 @@ public struct AppIntegrity: Sendable {
     private static func validate(_ app: InstalledApp) -> IntegrityRow {
         var code: SecStaticCode?
         var requirement: SecRequirement?
-        // Applications.scan restricts identifiers to alphanumeric components and hyphens.
+        // Applications.inspect restricts identifiers to alphanumeric components and hyphens.
         let rule = "anchor apple generic and identifier \"\(app.bundleID)\""
         guard SecStaticCodeCreateWithPath(app.url as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement

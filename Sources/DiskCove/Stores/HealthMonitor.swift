@@ -17,6 +17,9 @@ final class HealthMonitor {
     private(set) var checked: Date?
     private(set) var processes: ProcessReport?
     private(set) var incidents = PerformanceIncidents()
+    private static let timelineKey = "performanceTimeline.v1"
+    private(set) var timeline = PerformanceTimeline()
+    private(set) var timelineProblem: String?
     private static let historyKey = "performanceHistory.v1"
     private(set) var diagnostics = PerformanceHistory()
     private(set) var patterns = [PerformanceHistory.Summary]()
@@ -74,14 +77,18 @@ final class HealthMonitor {
         return checked == nil ? "Checking…" : "No active alerts"
     }
     var paused: Bool { pausedUntil > (checked ?? .now) }
-    var scanContext: CarePerformance.Context {
+    private var pressureLevel: CarePerformance.Pressure {
         let level: CarePerformance.Pressure
         if pressure.contains(.critical) { level = .critical }
         else if pressure.contains(.warning) { level = .warning }
         else if pressure.contains(.normal) { level = .normal }
         else { level = .unknown }
+        return level
+    }
+
+    var scanContext: CarePerformance.Context {
         let recent = latest.flatMap { (0...ProcessReport.maximumGap).contains(Date.now.timeIntervalSince($0.date)) ? $0 : nil }
-        return .init(report: processes, pressure: level, systemCPU: recent?.cpu, swapUsed: recent?.swapUsed)
+        return .init(report: processes, pressure: pressureLevel, systemCPU: recent?.cpu, swapUsed: recent?.swapUsed)
     }
 
     var pressureText: String {
@@ -108,6 +115,12 @@ final class HealthMonitor {
             }
         }
         pressureSource.activate()
+        timeline = PerformanceTimeline(saved: defaults.data(forKey: Self.timelineKey))
+        if timeline.unreadable {
+            timelineProblem = "The saved timeline is unreadable. Recording is off. Clear the timeline to start again."
+        } else if timeline.enabled {
+            saveTimeline()
+        }
         diagnostics = PerformanceHistory(saved: defaults.data(forKey: Self.historyKey))
         if diagnostics.unreadable {
             historyProblem = "Saved diagnostics could not be read. Recording is off. Clear history to start again."
@@ -116,12 +129,17 @@ final class HealthMonitor {
         }
     }
 
-    func check(_ sample: MacSample, freeBytes: Int64?, now: Date = .now) {
+    func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date? = nil, now: Date = .now) {
         latest = sample
         if quit != nil { compareQuit(sample) }
         watch.sample(at: now, freeBytes: freeBytes, limitGB: limitGB, cpu: sample.cpu, thermal: sample.thermal,
                      memoryWarning: !pressure.intersection([.warning, .critical]).isEmpty)
         checked = now
+        if let diskUpdated, timeline.enabled,
+           timeline.observe(at: now, cpu: sample.cpu, pressure: pressureLevel, thermal: sample.thermal,
+                            swap: sample.swapUsed, free: freeBytes, diskDate: diskUpdated, report: processes) {
+            saveTimeline()
+        }
         if watch.active != active { active = watch.active }
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
         if growth != nil, let growthSince {
@@ -173,6 +191,24 @@ final class HealthMonitor {
     }
 
     func clearIncidents() { incidents.clearRecent() }
+
+    func resetTimeline(enabled: Bool) {
+        timeline.reset(enabled: enabled)
+        saveTimeline()
+    }
+
+    private func saveTimeline() {
+        do {
+            if let data = try timeline.encoded() {
+                defaults.set(data, forKey: Self.timelineKey)
+            } else {
+                defaults.removeObject(forKey: Self.timelineKey)
+            }
+            timelineProblem = nil
+        } catch {
+            timelineProblem = "Couldn’t save the timeline. Some readings may be unavailable after restart."
+        }
+    }
 
     func resetHistory(enabled: Bool) {
         historyGeneration = UUID()

@@ -86,6 +86,23 @@ final class AppPrivacyTests: XCTestCase {
         XCTAssertTrue(try sample.privacy().scan().declarations.allSatisfy { $0.blocked != nil })
     }
 
+    func testVendorCopyAfterReviewBlocksPrivacyResetEvenWhenIgnored() throws {
+        let sample = Sample(home: try fixture())
+        try sample.install()
+        let service = sample.privacy()
+        let item = try XCTUnwrap(service.scan().declarations.first)
+        let vendor = sample.root.appending(path: "Vendor", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: vendor, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: sample.app, to: vendor.appending(path: "Archive.app"))
+        XCTAssertThrowsError(try service.reset(item))
+        let review = try service.scan()
+        XCTAssertEqual(review.scanned, 2)
+        XCTAssertTrue(review.declarations.allSatisfy { $0.blocked != nil })
+        let filtered = try service.scan(ignoring: .init(paths: [vendor.path]))
+        XCTAssertEqual(filtered.scanned, 1)
+        XCTAssertThrowsError(try service.reset(XCTUnwrap(filtered.declarations.first)))
+    }
+
     func testHiddenCopyAppearingAfterReviewBlocksReset() throws {
         let sample = Sample(home: try fixture())
         try sample.install()

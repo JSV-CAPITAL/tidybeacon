@@ -16,8 +16,8 @@ struct PrivacyReview: View {
             }
             Text("These are reasons apps give for requesting access. Check System Settings to see your actual choices. A reset clears a previous approval or denial so the app can ask again.")
                 .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Reading app privacy descriptions…", load: { [privacy = workspace.privacy] in
-                try privacy.scan()
+            Inspection(title: "Reading app privacy descriptions…", load: { [privacy = workspace.privacy, ignored = workspace.ignored] in
+                try privacy.scan(ignoring: ignored)
             }) { report in
                 let matches = report.declarations.filter { entry in
                     let query = workspace.privacySearch
@@ -34,6 +34,7 @@ struct PrivacyReview: View {
                             Text(kind.rawValue).tag(Optional(kind))
                         }
                     }.labelsHidden().frame(width: 202)
+                    InventoryButton(coverage: report.inventory)
                     Button("Clear") {
                         workspace.privacySearch = ""
                         category = nil

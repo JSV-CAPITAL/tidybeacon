@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.36.0
+## Getting around in 0.37.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -278,7 +278,7 @@ A scan can miss threats. TidyBeacon does not continuously intercept opened files
 
 ## App Integrity
 
-Choose **Check Signatures** to run an offline macOS signature check on third-party apps directly in `/Applications` and `~/Applications`. Large apps may take time. Cancellation takes effect between app checks. **Needs review** includes unsigned apps, ad hoc builds, unverified signers, invalid signatures and checks macOS couldn’t finish. Expand a result to see the reason and path.
+Choose **Check Signatures** to run an offline macOS signature check on third-party apps in `/Applications`, `~/Applications` and one level of local vendor folders. Large apps may take time. Cancellation takes effect between app checks. **Needs review** includes unsigned apps, ad hoc builds, unverified signers, invalid signatures and checks macOS couldn’t finish. Expand a result to see the reason and path.
 
 **Verified** means the signature passed validation, matched the bundle identifier and chained to an Apple certificate. This check cannot establish notarization or detect malware. A local build may have an ad hoc signature. An interrupted update can also leave a broken signature. Check again after updates finish and confirm unexpected results with the publisher. TidyBeacon never launches, repairs or removes apps during this check.
 
@@ -322,13 +322,13 @@ For maintainers, the distribution app must embed the HTTPS URL `TBUpdateFeed`, b
 
 ## App Updates
 
-**Check for Updates** downloads the full [Homebrew cask catalog](https://formulae.brew.sh/docs/api/) over HTTPS. TidyBeacon compares apps directly in `/Applications` and `~/Applications` locally. The request sends no app names or bundle IDs. Smart Scan can check this catalog if you enable online updates in **Scan Options**. Background scans never request it.
+**Check for Updates** downloads the full [Homebrew cask catalog](https://formulae.brew.sh/docs/api/) over HTTPS. TidyBeacon compares versions locally, including apps one level inside vendor folders. The request sends no app names or bundle IDs. Smart Scan can check this catalog if you enable online updates in **Scan Options**. Background scans never request it.
 
 A catalog match requires the app filename and bundle identifier to agree with a single listing. TidyBeacon compares numeric release versions. Catalog versions are advisory and can differ by platform, release channel or rollout. **Not compared** means there wasn't a reliable match. Use the app's own updater, the publisher or **App Store Updates** to confirm and install those releases.
 
 **Online version checks** in Assistant or App Updates is a separate schedule, off by default. While TidyBeacon runs, it can check the catalog daily, weekly or every 30 days. A successful check resets the interval. A failed scheduled request retries after an hour. The automatic check never invokes brew or installs updates. If you have an earlier review open, **Review Latest Check** switches to the newer catalog report. Optional notifications use the setting in System Monitor.
 
-Open **Coverage** for a breakdown of the visible report before filtering or searching. It separates eligible publisher ZIPs, signed disk images and Homebrew updates from manual updates, incompatible releases, inconclusive checks and comparisons that found no newer version. Hidden rows and inaccessible entries stay outside these totals.
+Open **Coverage** for a breakdown of the visible report before filtering or searching. It separates eligible publisher ZIPs, signed disk images and Homebrew updates from manual updates, incompatible releases, inconclusive checks and comparisons that found no newer version. Hidden rows and inaccessible entries stay outside these totals. App discovery lists read-only, protected, excluded and skipped entries separately. An inspection-only copy can match the downloaded catalog. It never becomes an installation target or expands requests to the App Store or individual publishers.
 
 Open an app’s details to see the source, installed version, release notes and known compatibility requirements. When you open the publisher or App Store from an update, TidyBeacon rechecks the original installation locally when you return and every 15 seconds for up to ten minutes. Only a matching bundle ID at the same path qualifies. **Recheck Installed Version** refreshes that row immediately. If a manual installation changed the path, use **Check Again**.
 
@@ -348,7 +348,11 @@ Save work before updating. Choose **Review Update**, **Update Selected** or **Up
 - Direct publisher installation supports eligible, user-owned stable copies of iTerm2 (`iTerm.app`), AppCleaner, Sloth, Latest, Itsycal, KeyboardCleanTool, CodexBar, Ice, Rectangle and IINA. The app must be in `~/Applications` or directly in `/Applications` with the expected name. The latter requires a trusted system directory writable by the current account. TidyBeacon does not request administrator access. Shared, unverified and protected copies remain ineligible. TidyBeacon rechecks release metadata, verifies the archive against a pinned signing key, checks the processor architecture, macOS compatibility and developer signature, and requests a macOS Gatekeeper assessment before swapping the bundles. It checks the installed copy again and attempts to restore the previous copy if verification fails. On success the previous copy goes to Trash. CodexBar and Ice also require an increasing numeric build and the exact GitHub release ZIP with one HTTPS redirect to the expected repository’s GitHub asset path. Homebrew eligibility is checked separately.
 - Only [Rectangle](https://rectangleapp.com/downloads/updates.xml) and [IINA](https://www.iina.io/appcast.xml) can use a signed disk image. Both require an increasing numeric build, an exact publisher download location and a full release with supported metadata. IINA uses the pinned direct mirror for its portal URL. TidyBeacon checks the archive length and Ed25519 signature before mounting it read-only in private staging. It copies only the expected app from one volume, ignores the Applications shortcut and Finder decoration, and runs no installer. The image must detach and the staged bundle must pass the same publisher, version, system, processor and Gatekeeper checks before the exchange. Changed layouts, unverified publishers and unsupported packages stay manual. If staging or ejection is uncertain, inspect the reported location before retrying.
 
-If a direct replacement was interrupted, open **App Updates → Interrupted publisher update → Review…**. Before exchanging bundles TidyBeacon saves both version and file identities with a private staging identifier in Application Support. Check the installed and staged versions and quit the app. You can keep the verified installed copy or restore the previous copy after an exchange. The other verified copy goes to Trash. If the stage is empty, **Verify and Clear** checks the installation before clearing the record. Changed or uncertain copies require manual inspection. Nothing resumes automatically. An interruption before the record is saved can leave a private staging folder or a mounted image beside the unchanged original.
+If a direct replacement was interrupted, open **App Updates → Interrupted publisher update → Review…**. Quit the affected app before confirming. Nothing resumes automatically.
+
+- Before extraction, TidyBeacon records the original app, intended version and private staging folder. For disk images it also records the sealed file before mounting and the verified volume before copying. **Eject Verified Volume** rechecks the mount and ejects only that volume. Review again to move the detached image to Trash. **Verify and Clear** removes only verified empty staging folders and the record.
+- Once the staged app passes publisher checks, the same record tracks both copies through the exchange. Keep the installed copy or restore the previous one after an exchange. The unused verified app goes to Trash.
+- Partial extractions, changed files, unknown contents and mounts without a complete identity require manual inspection. TidyBeacon leaves them untouched. It never searches for unrecorded folders by name.
 
 Open **Guided** to group all visible manual updates by App Store, publisher and in-app instructions. Check the reason shown for each installation. Choose **Track** to remember a manual target locally. Opening a source never installs a package through TidyBeacon. Use **Check Tracked Versions** to check locally and restart the ten-minute checks. A manual target clears only after the same bundle identifier at the same path reaches the requested version or later, or when you stop tracking or forget it. A different release requires fresh review. A manual target never becomes an automatic installation.
 
@@ -466,6 +470,14 @@ The scan compares up to 10,000 recent accessible images using local previews wit
 
 File checks and the macOS Trash call are separate operations. Avoid changing or syncing the files during a move. Duplicate matching compares the main data stream. Tags, extended attributes, resource forks and folder context can differ.
 
+### Performance Timeline
+
+Open **System Monitor → System → Set Up Timeline…**. Recording is off by default. When enabled, **View Timeline…** compares the start, peak and latest or recovery readings for each event. CPU load starts an event at 90% or above for a minute and recovers at 80% or below. Memory pressure warnings, serious or critical thermal load and flagged background groups have their own events.
+
+Compare swap, free space, worker counts and observed write rates at those times. Worker and write samples can lag by ten seconds and free space by 25 seconds. Missing or partial readings are labeled. Sleep, restarts or missed readings can leave recovery unknown. Overlap alone cannot identify a cause. Writes can span disks and overwrite existing data. The review buttons open Running Apps or Storage. No process is stopped.
+
+Local preferences hold up to 128 events for seven days from onset. Old readings expire during sampling and on reopening. The timeline omits app names, paths and process identifiers. Clearing it or turning recording off requires confirmation and leaves the separate app summaries and storage history in place.
+
 ### Running Apps
 
 **Background Groups** shows two or more background processes running the same executable with the same verified direct parent. Matched app helpers stay with their apps. Each group shows CPU, resident memory, writes and member PIDs. These figures already count toward Background totals. Shared pages can inflate memory totals. Pressure and swap describe the whole Mac. Missing data, new processes and gaps can limit comparisons.
@@ -496,6 +508,8 @@ The current day and six preceding days are kept, up to 1,024 app-version days. O
 Save your work before requesting a quit. TidyBeacon checks the process identity again after confirmation and sends an ordinary quit request to eligible third-party apps directly in Applications. Apps can decline. After a confirmed quit, TidyBeacon compares CPU and memory across the whole Mac when it has enough recent samples. Other work can affect both readings. macOS handles login and background item changes in System Settings.
 
 ### App Manager
+
+App Manager, Background Items, App Integrity, Smart Scan and App Updates use the same discovery rules. **App coverage…** explains which entries are read-only, protected, excluded or skipped. Check the path and reason before retrying an incomplete scan. Hidden entries, linked folders and embedded apps are outside the discovery scope. Smart Scan reuses the inventory across its app checks.
 
 App Manager lists app bundles in `/Applications`, `~/Applications` and one level of vendor subfolders. Vendor subfolder apps are for inspection only. Apple bundle IDs and TidyBeacon are skipped. **Copies** filters the list to apps with matching bundle IDs for comparison. **Older copy** is relative to other installed copies with comparable numeric versions. Open the app to compare paths and versions. A matching update from an existing App Updates check links to its review.
 

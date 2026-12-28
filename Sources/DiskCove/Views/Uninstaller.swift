@@ -34,7 +34,6 @@ struct Uninstaller: View {
     @State private var report: AppTriage?
     @State private var scanning = true
     @State private var paused = false
-    @State private var showingProtected = false
     @State private var problem: String?
 
     private struct Request: Equatable {
@@ -72,6 +71,7 @@ struct Uninstaller: View {
         }
         .task(id: request) { await scan(request) }
         .onAppear { if workspace.reviewTool == .unused { inactiveOnly = true } }
+        .onChange(of: workspace.ignored) { selected.removeAll(); refresh() }
         .onChange(of: order) {
             if order == .footprint || (order == .largest && measured == .name) {
                 measured = order
@@ -270,17 +270,7 @@ struct Uninstaller: View {
         }
         HStack {
             Text("\(visible.count.formatted()) shown  ·  \(result.skipped.formatted()) skipped")
-            if !result.protectedApps.isEmpty {
-                Button("\(result.protectedApps.count) protected…") { showingProtected = true }
-                    .tint(.ocean)
-                    .popover(isPresented: $showingProtected) {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 12) {
-                                ProtectedAppList(apps: result.protectedApps)
-                            }.padding(16)
-                        }.frame(width: 370, height: 230)
-                    }
-            }
+            InventoryButton(coverage: result.inventory)
             Spacer()
             if footprint {
                 let count = visible.filter { result.footprints[$0.url] != nil }.count

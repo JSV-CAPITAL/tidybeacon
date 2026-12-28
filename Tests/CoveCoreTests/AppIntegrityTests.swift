@@ -56,6 +56,8 @@ final class AppIntegrityTests: XCTestCase {
             return IntegrityRow(app: app, status: .verified, signer: "Test signer", teamID: "TEAM123456")
         }.scan(inventory(root))
         XCTAssertEqual(report.skipped, 1)
+        XCTAssertEqual(report.inventory.issues.map { $0.url.lastPathComponent }, ["Alias.app"])
+        XCTAssertEqual(report.inventory.excluded.count, 2)
         XCTAssertEqual(report.rows.map(\.id), [target])
         let row = try XCTUnwrap(report.rows.first)
         XCTAssertEqual(row.signer, "Test signer")
@@ -89,6 +91,28 @@ final class AppIntegrityTests: XCTestCase {
             startup: StartupItems(home: root, library: root.appending(path: "Shared")) { _ in "disabled services = {\n}" },
             verifier: AppIntegrity { app in IntegrityRow(app: app, status: status, signer: "Example", teamID: team) },
             ignoring: rules, changes: changes, full: full)
+    }
+
+    func testManualAndIncrementalChecksAgreeOnVendorAppsAndExecutableReplacement() throws {
+        let root = try fixture()
+        let original = try install(root)
+        let vendor = root.appending(path: "Apps/Vendor", directoryHint: .isDirectory)
+        try fm.createDirectory(at: vendor, withIntermediateDirectories: true)
+        let nested = vendor.appending(path: "Editor.app", directoryHint: .isDirectory)
+        try fm.copyItem(at: original, to: nested)
+        let rules = IgnoreList(paths: [original.path])
+        let apps = inventory(root)
+        let report = try AppIntegrity { app in IntegrityRow(app: app, status: .verified) }.scan(apps, ignoring: rules)
+        XCTAssertEqual(report.rows.map(\.id), [nested])
+        XCTAssertEqual(report.inventory.readOnly.map(\.url), [nested])
+        XCTAssertEqual(try apps.manager(measuring: .name, ignoring: rules).apps.map(\.url), [nested])
+        let initial = try update(.init(), root, ignoring: rules)
+        XCTAssertEqual(initial.checked, 1)
+        XCTAssertEqual(try update(initial, root, ignoring: rules, full: false).checked, 0)
+        let executable = nested.appending(path: "Contents/MacOS/Example")
+        try Data("replacement".utf8).write(to: executable, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        XCTAssertEqual(try update(initial, root, ignoring: rules, full: false).checked, 1)
     }
 
     func testIntegrityHistoryChecksChangesAndPersistsIndependentOfMalwareScanning() throws {

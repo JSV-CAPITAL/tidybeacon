@@ -51,6 +51,7 @@ public struct UpdateCheck: Sendable {
     public let warnings: [String]
     public let date: Date
     public let catalogFailed: Bool
+    public internal(set) var inventory = AppInventoryCoverage()
 
     public func excluding(_ bundleIDs: Set<String>) -> Self {
         visible(ignoring: bundleIDs, deferred: [:])
@@ -58,9 +59,16 @@ public struct UpdateCheck: Sendable {
 
     public static func run(apps: Applications, catalog: AppCatalog, brew: BrewUpdates?,
                            includeStore: Bool = false, includePublishers: Bool = false, excluding: Set<String> = [],
-                           progress: @Sendable (String, Int) -> Void) async throws -> Self {
+                           ignoring ignored: IgnoreList = .init(), progress: @Sendable (String, Int) -> Void) async throws -> Self {
         progress("Reading installed apps", -1)
-        let inventory = try apps.scan()
+        return try await run(apps: apps, inventory: apps.inventory(ignoring: ignored), catalog: catalog, brew: brew,
+                             includeStore: includeStore, includePublishers: includePublishers, excluding: excluding,
+                             progress: progress)
+    }
+
+    static func run(apps: Applications, inventory: AppInventory, catalog: AppCatalog, brew: BrewUpdates?,
+                    includeStore: Bool, includePublishers: Bool, excluding: Set<String>,
+                    progress: @Sendable (String, Int) -> Void) async throws -> Self {
         var warnings = [String]()
         if inventory.skipped > 0 { warnings.append("Skipped \(inventory.skipped) unsupported or inaccessible entries.") }
 
@@ -76,12 +84,17 @@ public struct UpdateCheck: Sendable {
                 warnings.append("Couldn’t check the public catalog. Check your connection and try again.")
             }
         }
+        let groups = Dictionary(grouping: inventory.apps, by: { $0.bundleID.lowercased() })
+        let duplicates = Set(groups.filter { $0.value.count > 1 }.keys)
         var releases = [URL: AppRelease]()
         if includeStore || includePublishers {
             progress("Checking optional update sources", -1)
-            let targets = inventory.apps.filter { !excluding.contains($0.bundleID.lowercased()) }
+            // Broader local discovery never expands identifier-bearing requests.
+            let targets = inventory.apps.filter { app in
+                app.blocked == nil && !excluding.contains(app.bundleID.lowercased()) && apps.matchesForUpdate(app)
+            }
             let result = try await AppRelease.check(targets, store: includeStore, publishers: includePublishers,
-                                                    fetch: catalog.fetchRelease)
+                                                    duplicateIDs: duplicates, fetch: catalog.fetchRelease)
             releases = result.releases
             if result.missed > 0 {
                 let count = result.missed == 1 ? "1 optional listing" : "\(result.missed) optional listings"
@@ -106,7 +119,13 @@ public struct UpdateCheck: Sendable {
             }
         }
         try Task.checkCancellation()
-        let rows = inventory.apps.map { app in
+        var coverage = inventory.coverage
+        let rows = try inventory.apps.compactMap { app -> UpdateRow? in
+            try Task.checkCancellation()
+            guard apps.unchangedForReview(app) else {
+                coverage.invalidate(app.url)
+                return nil
+            }
             let receipt = app.url.appending(path: "Contents/_MASReceipt/receipt")
             let match = metadata(receipt) != nil
                 ? CatalogMatch(app: app, status: .appStore, latest: nil, token: nil)
@@ -114,7 +133,9 @@ public struct UpdateCheck: Sendable {
             let candidates = upgrades[app.url.path] ?? []
             let release = releases[app.url]
             var upgrade: BrewUpdate?
-            if candidates.count == 1, let candidate = candidates.first,
+            let restricted = app.blocked ?? (duplicates.contains(app.bundleID.lowercased()) ?
+                "Multiple copies have this identifier. Use the publisher’s updater for the intended copy." : nil)
+            if restricted == nil, candidates.count == 1, let candidate = candidates.first,
                candidate.bundleID == app.bundleID, match?.status != .appStore,
                release?.allows(candidate, for: app) != false,
                match?.token == nil || match?.token == candidate.token {
@@ -123,9 +144,12 @@ public struct UpdateCheck: Sendable {
             let reason = candidates.isEmpty ? blocks[app.url] :
                 "The Homebrew package doesn’t uniquely agree with this app and the other version sources."
             return UpdateRow(app: app, catalog: match, upgrade: upgrade, release: release,
-                             brewBlock: upgrade == nil ? reason : nil)
+                             brewBlock: restricted ?? (upgrade == nil ? reason : nil))
         }
-        return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed)
+        if coverage.issues.count > inventory.skipped {
+            warnings.append("Some installations changed during the check. Check again after updates finish.")
+        }
+        return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed, inventory: coverage)
     }
 }
 

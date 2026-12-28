@@ -139,6 +139,13 @@ final class BackgroundItemsTests: XCTestCase {
                                                 includeStore: true, includePublishers: true) { _, _ in }
         XCTAssertTrue(updates.rows.isEmpty)
         XCTAssertTrue(updates.warnings.isEmpty)
+        XCTAssertEqual(updates.inventory.protectedApps.map(\.id), [mobile])
+        let signatures = try AppIntegrity { app in
+            XCTFail("Protected apps must never reach signature verification")
+            return IntegrityRow(app: app, status: .unavailable)
+        }.scan(apps)
+        XCTAssertEqual(signatures.inventory.protectedApps.map(\.id), [mobile])
+        XCTAssertTrue(signatures.rows.isEmpty)
         _ = try install(tools.appending(path: "Editor.app"), name: "Editor")
         let app = try XCTUnwrap(apps.scan().apps.first)
         XCTAssertTrue(try apps.shared(app))

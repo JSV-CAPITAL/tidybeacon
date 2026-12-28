@@ -167,6 +167,16 @@ struct CheckRow: View {
         }
     }
 
+    private var applicationCoverage: AppInventoryCoverage? {
+        guard let report = coverage ?? workspace.care else { return nil }
+        switch check.id {
+        case .unused: return report.usageInventory
+        case .integrity: return report.integrity?.inventory
+        case .updates: return report.updates.map(workspace.displayedVersions)?.inventory
+        default: return nil
+        }
+    }
+
     private var sample: String? {
         guard let report = workspace.care, check.count > 0 else { return nil }
         switch check.id {
@@ -201,6 +211,7 @@ struct CheckRow: View {
                 }
                 Text(check.detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let applicationCoverage { InventoryButton(coverage: applicationCoverage) }
                 if check.id == .running, let result = (coverage ?? workspace.care)?.performance {
                     let cpu = result.systemCPU?.formatted(.percent.precision(.fractionLength(0))) ?? "unavailable"
                     Text("Mac CPU \(cpu) · Memory pressure \(result.pressure.rawValue.lowercased())")

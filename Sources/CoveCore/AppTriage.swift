@@ -12,7 +12,8 @@ public struct AppTriage: Sendable {
 
     public let apps: [InstalledApp]
     public let skipped: Int
-    public fileprivate(set) var protectedApps = [ProtectedApp]()
+    public fileprivate(set) var inventory = AppInventoryCoverage()
+    public var protectedApps: [ProtectedApp] { inventory.protectedApps }
     public fileprivate(set) var lastUsed: [URL: Date]
     public fileprivate(set) var sizes: [URL: Int64]
     public fileprivate(set) var footprints: [URL: Int64]
@@ -82,7 +83,7 @@ public struct AppTriage: Sendable {
 extension InstalledApp {
     public func sameInstallation(as other: InstalledApp) -> Bool {
         url == other.url && bundleID == other.bundleID && version == other.version &&
-            directoryStamp == other.directoryStamp && plistStamp == other.plistStamp
+            directoryStamp == other.directoryStamp && plistStamp == other.plistStamp && executableStamp == other.executableStamp
     }
 }
 
@@ -94,7 +95,7 @@ private struct BundleSize: Codable, Equatable {
     static func key(_ app: InstalledApp) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let stamps = try encoder.encode([app.directoryStamp, app.plistStamp])
+        let stamps = try encoder.encode([app.directoryStamp, app.plistStamp, app.executableStamp])
         return Data(SHA256.hash(data: stamps + Data(app.url.path.utf8)))
     }
 }
@@ -104,6 +105,10 @@ extension Applications {
         try triage(measure: measure, ignoring: ignored, lastUse: spotlightLastUse)
     }
 
+    func usage(in snapshot: AppInventory, ignoring ignored: IgnoreList) throws -> AppTriage {
+        try triage(measure: false, ignoring: ignored, snapshot: snapshot, lastUse: spotlightLastUse)
+    }
+
     public func manager(measuring order: AppTriage.Order, ignoring ignored: IgnoreList,
                         brew: BrewUpdates? = nil, refresh: Bool = false, progress: ((AppTriage) -> Void)? = nil) throws -> AppTriage {
         try triage(measure: order == .largest || order == .footprint, ignoring: ignored,
@@ -111,13 +116,14 @@ extension Applications {
                    progress: progress, lastUse: spotlightLastUse)
     }
 
-    func triage(measure: Bool, ignoring ignored: IgnoreList, manager: Bool = false, footprint: Bool = false,
+    func triage(measure: Bool, ignoring ignored: IgnoreList, snapshot: AppInventory? = nil,
+                manager: Bool = false, footprint: Bool = false,
                 brew: BrewUpdates? = nil, refresh: Bool = false, progress: ((AppTriage) -> Void)? = nil,
                 lastUse: (URL) -> Date?) throws -> AppTriage {
-        let inventory = try managerInventory(ignoring: ignored, includeSubfolders: manager)
+        let inventory = try snapshot ?? self.inventory(ignoring: ignored)
         var result = AppTriage(apps: inventory.apps, skipped: inventory.skipped, lastUsed: [:], sizes: [:],
                                footprints: [:], sources: [:])
-        result.protectedApps = inventory.protectedApps
+        result.inventory = inventory.coverage
         progress?(result)
         let file = SupportFile(home: home, filename: "AppSizes.json")
         let previous = manager ? try? file.read() : nil
@@ -175,6 +181,30 @@ extension Applications {
             }
         }
         try Task.checkCancellation()
+        // An earlier row can change while Spotlight or size measurement is still running.
+        var coverage = inventory.coverage
+        let current = try inventory.apps.filter { app in
+            try Task.checkCancellation()
+            guard unchangedForReview(app) else {
+                coverage.invalidate(app.url)
+                result.lastUsed[app.url] = nil
+                result.sizes[app.url] = nil
+                result.footprints[app.url] = nil
+                result.sources[app.url] = nil
+                result.cached.remove(app.url)
+                if manager { keep[try BundleSize.key(app)] = nil }
+                return false
+            }
+            return true
+        }
+        if current.count != inventory.apps.count {
+            var updated = AppTriage(apps: current, skipped: coverage.issues.count, lastUsed: result.lastUsed,
+                                    sizes: result.sizes, footprints: result.footprints, sources: result.sources)
+            updated.inventory = coverage
+            updated.cached = result.cached
+            updated.processed = min(result.processed, current.count)
+            result = updated
+        }
         if manager, keep != saved || previous?.data != nil && saved.isEmpty {
             do {
                 guard let previous else { throw SupportFile.Failure.storage }

@@ -23,6 +23,7 @@ struct IntegrityReview: View {
                         Text("\(report.date.formatted()) · \(report.skipped) skipped").font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    InventoryButton(coverage: report.inventory)
                     Button { workspace.verifySignatures() } label: { Label("Check Again", systemImage: "arrow.clockwise") }
                         .disabled(workspace.locked)
                 }
@@ -39,7 +40,7 @@ struct IntegrityReview: View {
                 }
                 if rows.isEmpty {
                     ContentUnavailableView(report.rows.isEmpty ? "No supported applications" : "No matching signatures",
-                        systemImage: "checkmark.shield", description: Text("Only readable third-party apps directly in Applications and ~/Applications are checked."))
+                        systemImage: "checkmark.shield", description: Text("Checks cover readable third-party apps in both Applications folders and one level of vendor folders."))
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {

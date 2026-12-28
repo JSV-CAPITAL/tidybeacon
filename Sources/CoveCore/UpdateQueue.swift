@@ -32,6 +32,7 @@ public enum AppUpgrade: Identifiable, Equatable, Sendable {
 
 extension UpdateRow {
     public var installable: AppUpgrade? {
+        guard app.blocked == nil else { return nil }
         if let upgrade { return .brew(upgrade) }
         return publisherUpgrade.map(AppUpgrade.publisher)
     }

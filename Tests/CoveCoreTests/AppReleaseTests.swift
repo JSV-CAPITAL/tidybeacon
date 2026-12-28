@@ -67,6 +67,86 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertTrue(store.release?.destination.path.hasSuffix("/app/id1234") == true)
     }
 
+    @MainActor func testVendorInventoryUsesLocalCatalogOnlyAndNeverPromotesInstallers() async throws {
+        let home = try fixture()
+        let root = home.appending(path: "Tools", directoryHint: .isDirectory)
+        let folder = root.appending(path: "Vendor", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        try install(folder, "Visual Studio Code", id: "com.microsoft.VSCode", store: false)
+        try install(folder, "Purchase", id: "org.example.Purchase", store: true)
+        try install(folder.appending(path: "Deeper"), "Embedded", id: "org.example.Deep", store: true)
+        try install(root, "Omitted", id: "org.example.Ignored", store: true)
+        let omitted = root.appending(path: "Omitted.app", directoryHint: .isDirectory)
+        let rules = IgnoreList(paths: [omitted.path])
+        var catalog = AppCatalog {
+            Data(#"""
+            [{"token":"visual-studio-code","tap":"homebrew/cask","disabled":false,"deprecated":false,"version":"2",
+              "artifacts":[{"app":["Visual Studio Code.app"]},{"uninstall":[{"quit":"com.microsoft.VSCode"}]}]}]
+            """#.utf8)
+        }
+        catalog.fetchRelease = { _ in XCTFail("Read-only or excluded installation leaked to a lookup"); return Data() }
+        let report = try await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil, includeStore: true,
+                                               includePublishers: true, ignoring: rules) { _, _ in }
+        XCTAssertEqual(report.rows.map(\.app.name), ["Purchase", "Visual Studio Code"])
+        XCTAssertEqual(report.inventory.readOnly.count, 2)
+        XCTAssertEqual(report.inventory.excluded.map(\.url), [omitted])
+        XCTAssertTrue(report.rows.allSatisfy { $0.installable == nil && $0.release == nil && $0.app.blocked != nil })
+        let editor = try XCTUnwrap(report.rows.first(where: \.available))
+        XCTAssertEqual(editor.coverage, .manual)
+        XCTAssertFalse(apps.matchesForUpdate(editor.app))
+        XCTAssertEqual(report.excluding(["com.microsoft.vscode"]).inventory.readOnly.count, 2)
+        let watched = await report.rechecking([editor.id], using: apps)
+        XCTAssertEqual(watched.verified[editor.id], "1.0")
+        XCTAssertTrue(watched.invalidated.isEmpty)
+        XCTAssertNotNil(watched.report.rows.first(where: \.available)?.app.blocked)
+    }
+
+    @MainActor func testReadOnlyCopyWithSameIdentifierPreventsPublisherUpgrade() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        let id = PublisherPackage.iTerm.bundleID
+        try install(home, "iTerm", id: id, store: false)
+        try install(home.appending(path: "Vendor"), "Archive", id: id, store: false)
+        var catalog = AppCatalog { Data("[{}]".utf8) }
+        catalog.fetchRelease = { _ in
+            let signature = Data(repeating: 1, count: 64).base64EncodedString()
+            return Data("""
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+            <item><sparkle:minimumSystemVersion>13</sparkle:minimumSystemVersion>
+            <enclosure url="https://iterm2.com/downloads/stable/iTerm2-3_7_11.zip" length="12"
+            sparkle:version="3.7.11" sparkle:edSignature="\(signature)"/></item></channel></rss>
+            """.utf8)
+        }
+        let report = try await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil,
+                                               includePublishers: true) { _, _ in }
+        let row = try XCTUnwrap(report.rows.first { $0.app.name == "iTerm" })
+        XCTAssertTrue(row.available)
+        XCTAssertTrue(row.release?.publisherBlock?.contains("Multiple installations") == true)
+        XCTAssertNil(row.publisherUpgrade)
+        XCTAssertNil(row.installable)
+        XCTAssertEqual(row.coverage, .manual)
+    }
+
+    @MainActor func testCheckDiscardsExecutableReplacedWhileCatalogIsLoading() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Visual Studio Code", id: "com.microsoft.VSCode", store: false)
+        let app = try XCTUnwrap(apps.scan().apps.first)
+        let binary = app.url.appending(path: "Contents/MacOS/Example")
+        var catalog = AppCatalog {
+            try Data("replaced".utf8).write(to: binary, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+            return Data("[{}]".utf8)
+        }
+        catalog.fetchRelease = { _ in XCTFail("Never query an outdated identity"); return Data() }
+        let report = try await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil,
+                                               includePublishers: true) { _, _ in }
+        XCTAssertTrue(report.rows.isEmpty)
+        XCTAssertEqual(report.inventory.issues.map(\.url), [app.url])
+        XCTAssertFalse(report.warnings.isEmpty)
+        XCTAssertFalse(apps.matchesForUpdate(app))
+    }
+
     func testDeferringOneReleaseDoesNotHideTheNextOrAnotherApp() throws {
         let home = try fixture()
         let apps = Applications(home: home, applications: home)
@@ -111,7 +191,15 @@ final class AppReleaseTests: XCTestCase {
             let next = await report.rechecking([row.id], using: apps)
             XCTAssertEqual(next.verified[row.id], id == app.bundleID ? version : nil)
             XCTAssertEqual(!next.changed.isEmpty, changed)
-            XCTAssertEqual(next.report.rows.first?.available, available)
+            if changed {
+                XCTAssertEqual(next.report.rows.first?.available, available)
+                XCTAssertTrue(next.invalidated.isEmpty)
+            } else {
+                // A different identifier or even a same-version plist replacement voids the old offer.
+                XCTAssertTrue(next.report.rows.isEmpty)
+                XCTAssertEqual(next.invalidated, [app.url])
+                XCTAssertEqual(next.report.inventory.issues.map(\.url), [app.url])
+            }
             XCTAssertEqual(next.report.date, report.date)
             XCTAssertNil(next.report.rows.first?.installable)
             let unwatched = await report.rechecking([], using: apps)

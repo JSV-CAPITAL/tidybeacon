@@ -288,9 +288,9 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         return parent.path == home.appending(path: "Applications").path && owner == getuid() && mode & 0o020 == 0
     }
 
-    private func blocked() -> String? {
+    private func blocked(preparing: Bool = false) -> String? {
         let apps = Applications()
-        guard PublisherRecovery.available(for: package.signer, home: apps.home) else {
+        guard preparing || PublisherRecovery.available(for: package.signer, home: apps.home) else {
             return "An earlier update needs review or its recovery record is unavailable. Check App Updates first."
         }
         if let reason = Self.installationBlock(app, signer: package.signer, apps: apps) { return reason }
@@ -390,18 +390,19 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         let slot = UUID()
         let stage = parent.appending(path: ".TidyBeacon-\(slot.uuidString)", directoryHint: .isDirectory)
         guard mkdir(stage.path, 0o700) == 0, let created = directoryInfo(stage) else { throw PublisherError.changed }
-        var preserve = false
-        defer {
-            if !preserve, let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current) {
-                try? FileManager.default.removeItem(at: stage)
+        var recovery: PublisherRecovery
+        do {
+            recovery = try PublisherRecovery.prepare(app, version: latest, signer: package.signer,
+                                                     slot: slot, apps: Applications())
+        } catch {
+            if let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current) {
+                _ = rmdir(stage.path)
             }
+            throw error
         }
         if package.isDiskImage {
-            do {
-                try PublisherDiskImage.extract(data, into: stage, appName: package.signer.name, authentic: package.authentic)
-            } catch PublisherError.inspect(let path) {
-                preserve = true
-                throw PublisherError.inspect(path)
+            try PublisherDiskImage.extract(data, into: stage, appName: package.signer.name, authentic: package.authentic) {
+                try recovery.record($0)
             }
         } else {
             try Self.extract(data, into: stage)
@@ -409,13 +410,12 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         let target = stage.appending(path: appURL.lastPathComponent, directoryHint: .isDirectory)
         guard let candidate = Applications().inspect(target), Self.trusted(candidate, signer: package.signer, replacement: package)
         else { throw PublisherError.untrusted }
+        recovery = try recovery.beginExchange(app, candidate)
         try Self.run("/usr/sbin/spctl", ["--assess", "--type", "execute", target.path])
         try Task.checkCancellation()
         guard let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current),
-              current.st_mode & 0o077 == 0, blocked() == nil else { throw PublisherError.changed }
-        guard !isRunning(bundleID) else { throw BrewError.running }
-        let recovery = try PublisherRecovery.begin(app, candidate, signer: package.signer, slot: slot, apps: Applications())
-        preserve = true
+              current.st_mode & 0o077 == 0, blocked(preparing: true) == nil, recovery.readyForExchange
+        else { throw PublisherError.changed }
         do {
             guard !isRunning(bundleID) else { throw BrewError.running }
             try Self.swap(app, candidate) { installed in

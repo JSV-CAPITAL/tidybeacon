@@ -31,6 +31,37 @@ final class WorkerGroupTests: XCTestCase {
         }
     }
 
+    func testTimelineUsesOnlyFreshAnonymousAggregatesAndCountsWritesOnce() throws {
+        var scan = report(0)
+        for t in stride(from: 4, through: 64, by: 4) { scan = report(t, previous: scan) }
+        var timeline = PerformanceTimeline()
+        timeline.reset(enabled: true, now: epoch)
+        func capture(_ t: Double, _ report: ProcessReport) {
+            timeline.observe(at: epoch + t, cpu: 0.5, pressure: .warning, thermal: .nominal,
+                             swap: nil, free: nil, diskDate: epoch + t, report: report)
+        }
+        capture(64, scan)
+        let event = try XCTUnwrap(timeline.episodes.first { $0.signal == .workers })
+        XCTAssertEqual(event.onset.workers, 8)
+        XCTAssertEqual(event.onset.writesPerSecond, 16 * mib)
+        XCTAssertFalse(event.onset.writesPartial)
+        let partial = report(68, previous: scan, missingDisk: 200)
+        capture(68, partial)
+        let pressure = try XCTUnwrap(timeline.episodes.first { $0.signal == .pressure })
+        XCTAssertEqual(pressure.last.writesPerSecond, 14 * mib)
+        XCTAssertTrue(pressure.last.writesPartial)
+        capture(76, partial)
+        capture(80, partial)
+        let stale = try XCTUnwrap(timeline.episodes.first { $0.signal == .pressure })
+        XCTAssertNil(stale.last.workers)
+        XCTAssertNil(stale.last.writesPerSecond)
+        XCTAssertEqual(timeline.episodes.first { $0.signal == .workers }?.status, .interrupted)
+        let json = String(decoding: try XCTUnwrap(timeline.encoded()), as: UTF8.self)
+        for value in ["Editor", "/tools", "Applications", "pid", "parent", "path"] {
+            XCTAssertFalse(json.contains(value))
+        }
+    }
+
     func testObservedLoadCountsOnceWithoutCreatingAnAppOrIncidentTarget() throws {
         var scan = report(0)
         for t in stride(from: 4, through: 64, by: 4) { scan = report(t, previous: scan) }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Retain only the evidence shown by Smart Scan. The monitor owns the full, live timeline.
 public struct CarePerformance: Sendable {
-    public enum Pressure: String, Sendable {
+    public enum Pressure: String, Codable, Sendable {
         case unknown = "Unknown"
         case normal = "Normal"
         case warning = "Warning"

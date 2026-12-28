@@ -44,6 +44,7 @@ public struct InstalledApp: Identifiable, Sendable {
     public fileprivate(set) var resettable: [ToolItem] = []
     let directoryStamp: Stamp
     let plistStamp: Stamp
+    fileprivate(set) var executableStamp: Stamp?
     fileprivate(set) var bundle: ToolItem?
     fileprivate(set) var cacheParents = [URL: (support: Stamp, parent: Stamp)]()
     fileprivate(set) var recoveryOwner: AppRecovery?
@@ -60,6 +61,25 @@ public struct ProtectedApp: Identifiable, Sendable {
         bundleID == nil ? "macOS system alias. The link was left unopened." :
             "iPhone or iPad app. Its Mac background components aren’t inspected."
     }
+}
+
+/// Transient, local-only inventory details. Never stored in update or protection history.
+public struct AppInventoryCoverage: Sendable {
+    public fileprivate(set) var protectedApps = [ProtectedApp]()
+    public fileprivate(set) var readOnly = [BackgroundIssue]()
+    public fileprivate(set) var excluded = [BackgroundIssue]()
+    public fileprivate(set) var issues = [BackgroundIssue]()
+
+    mutating func invalidate(_ url: URL) {
+        readOnly.removeAll { $0.url == url }
+        issues.append(.init(url: url, reason: "Installation changed or disappeared. Check again after updates finish."))
+    }
+}
+
+struct AppInventory: Sendable {
+    var apps = [InstalledApp]()
+    var coverage = AppInventoryCoverage()
+    var skipped: Int { coverage.issues.count }
 }
 
 public struct Applications: Sendable {
@@ -89,70 +109,118 @@ public struct Applications: Sendable {
         return (inventory.apps, inventory.skipped)
     }
 
-    // Only the manager lists vendor subfolders. Their apps are never eligible for changes.
-    func managerInventory(ignoring ignored: IgnoreList, includeSubfolders: Bool = true,
-                          onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int, protectedApps: [ProtectedApp]) {
-        guard includeSubfolders else { return try scan(in: roots) }
-        var locations = roots
-        for root in roots {
-            guard let base = directoryInfo(root), !ignored.contains(root),
-                  let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isPackageKey],
-                                                                            options: .skipsHiddenFiles) else { continue }
-            for url in entries {
-                try Task.checkCancellation()
-                guard url.pathExtension.lowercased() != "app", !ignored.contains(url),
-                      !roots.contains(url), let info = metadata(url), info.st_mode & S_IFMT == S_IFDIR,
-                      info.st_dev == base.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
-                      (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == false else { continue }
+    private func vendorFolder(_ url: URL, under base: stat) -> Bool {
+        guard url.pathExtension.lowercased() != "app", !url.lastPathComponent.hasPrefix("."),
+              let info = metadata(url), info.st_mode & S_IFMT == S_IFDIR, info.st_dev == base.st_dev,
+              info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { return false }
+        return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == false
+    }
+
+    private static let vendorReason = "Inside an application subfolder. Use the publisher’s tools to make changes."
+
+    /// A review may observe an updated version in a vendor folder. This never grants mutation eligibility.
+    func observedCopy(of app: InstalledApp) -> InstalledApp? {
+        let parent = app.url.deletingLastPathComponent()
+        let nested = !roots.contains { $0.path == parent.path }
+        if nested {
+            guard roots.contains(where: { $0.path == parent.deletingLastPathComponent().path }),
+                  let base = directoryInfo(parent.deletingLastPathComponent()), vendorFolder(parent, under: base)
+            else { return nil }
+        }
+        guard var current = inspect(app.url), current.bundleID == app.bundleID else { return nil }
+        if nested { current.blocked = Self.vendorReason }
+        return current
+    }
+
+    func unchangedForReview(_ app: InstalledApp) -> Bool {
+        guard let current = observedCopy(of: app) else { return false }
+        return current.blocked == app.blocked && current.sameInstallation(as: app)
+    }
+
+    /// Review only visible local vendor folders. Hidden update staging directories are never installation roots.
+    private func vendorLocations(in root: URL, ignoring ignored: IgnoreList,
+                                 excluded: inout [BackgroundIssue]) throws -> [URL] {
+        if ignored.contains(root) || (metadata(root) == nil && errno == ENOENT) { return [] }
+        guard let base = directoryInfo(root) else { throw CocoaError(.fileReadNoPermission) }
+        let entries = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [],
+                                                                   options: .skipsHiddenFiles)
+        var locations = [URL]()
+        for url in entries {
+            try Task.checkCancellation()
+            guard !roots.contains(url), vendorFolder(url, under: base) else { continue }
+            if ignored.contains(url) {
+                excluded.append(BackgroundIssue(url: url, reason: "Folder on the Ignore List."))
+            } else {
                 locations.append(url)
             }
         }
-        return try scan(in: locations, ignoring: ignored, onSkip: onSkip)
+        return locations
     }
 
-    private func scan(in locations: [URL], ignoring ignored: IgnoreList = .init(),
-                      onSkip: ((URL, String) -> Void)? = nil) throws -> (apps: [InstalledApp], skipped: Int, protectedApps: [ProtectedApp]) {
-        var apps: [InstalledApp] = []
-        var protectedApps = [ProtectedApp]()
-        var skipped = 0
+    /// All review tools share this scope. Mutation and ownership checks keep their own stricter rules.
+    func inventory(ignoring ignored: IgnoreList) throws -> AppInventory {
+        var locations = roots
+        var excluded = [BackgroundIssue]()
+        for root in roots {
+            // The root read below reports inaccessible locations, even when no subfolder can be listed.
+            locations += (try? vendorLocations(in: root, ignoring: ignored, excluded: &excluded)) ?? []
+        }
+        var result = try scan(in: locations, ignoring: ignored)
+        result.coverage.excluded += excluded
+        return result
+    }
+
+    private func scan(in locations: [URL], ignoring ignored: IgnoreList = .init()) throws -> AppInventory {
+        var result = AppInventory()
         for root in locations {
             try Task.checkCancellation()
+            if ignored.contains(root) {
+                result.coverage.excluded.append(.init(url: root, reason: "Folder on the Ignore List."))
+                continue
+            }
             guard let children = try? candidates(in: root, includeHidden: false) else {
-                onSkip?(root, "Couldn’t safely read this applications folder. Check access and retry.")
-                skipped += 1
+                result.coverage.issues.append(.init(url: root, reason: "Couldn’t safely read this applications folder. Check access and retry."))
                 continue
             }
             for url in children {
                 try Task.checkCancellation()
+                if ignored.overlaps(url) {
+                    result.coverage.excluded.append(.init(url: url, reason: "This app or one of its files is on the Ignore List."))
+                    continue
+                }
                 guard var app = inspect(url) else {
-                    if ignored.overlaps(url) { continue }
-                    if let excluded = protectedApp(url) {
-                        protectedApps.append(excluded)
+                    if let protected = protectedApp(url) {
+                        result.coverage.protectedApps.append(protected)
                         continue
                     }
-                    if let onSkip {
-                        if let info = metadata(url), info.st_mode & S_IFMT != S_IFDIR {
-                            onSkip(url, "Linked or non-directory app. Only local app folders are inspected.")
-                        } else if let info = directoryInfo(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
-                                  (try? readPlist(url)) == nil {
-                            onSkip(url, "Standard app metadata is missing or unreadable. Review Login Items in Settings.")
-                        } else {
-                            onSkip(url, "Couldn’t verify this app’s bundle, identifier or executable. Review Login Items in Settings.")
-                        }
+                    let reason: String
+                    if let info = metadata(url), info.st_mode & S_IFMT != S_IFDIR {
+                        reason = "Linked or non-directory app. Only local app folders are inspected."
+                    } else if let info = directoryInfo(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                              (try? readPlist(url)) == nil {
+                        reason = "Standard app metadata is missing or unreadable."
+                    } else {
+                        reason = "Couldn’t verify this app’s bundle, identifier or executable."
                     }
-                    skipped += 1
+                    result.coverage.issues.append(.init(url: url, reason: reason))
                     continue
                 }
                 let id = app.bundleID.lowercased()
-                if id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.") { continue }
-                if !roots.contains(root) {
-                    app.blocked = "Inside an application subfolder. Use the publisher’s uninstaller to make changes."
+                if id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.") {
+                    result.coverage.excluded.append(.init(url: url, reason: id == "org.diskcove.app" ?
+                        "TidyBeacon manages its own updates." : "Reserved Apple identifier."))
+                    continue
                 }
-                apps.append(app)
+                if !roots.contains(root) {
+                    app.blocked = Self.vendorReason
+                }
+                if let reason = app.blocked { result.coverage.readOnly.append(.init(url: url, reason: reason)) }
+                result.apps.append(app)
             }
         }
-        return (apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, skipped,
-                protectedApps.sorted { $0.id.path.localizedStandardCompare($1.id.path) == .orderedAscending })
+        result.apps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        result.coverage.protectedApps.sort { $0.id.path.localizedStandardCompare($1.id.path) == .orderedAscending }
+        return result
     }
 
     func readPlist(_ url: URL, wrapped: Bool = false) throws -> (dict: [String: Any], stamp: Stamp)? {
@@ -243,7 +311,7 @@ public struct Applications: Sendable {
         return InstalledApp(url: url, name: url.deletingPathExtension().lastPathComponent, bundleID: id,
                             version: version, declaresSparkle: feed?.scheme == "https" && feed?.host?.isEmpty == false,
                             blocked: writable ? nil : "You don’t have permission to move this app.",
-                            directoryStamp: Stamp(info), plistStamp: stamp)
+                            directoryStamp: Stamp(info), plistStamp: stamp, executableStamp: Stamp(executable))
     }
 
     func stillInstalled(_ app: InstalledApp) -> Bool {
@@ -251,11 +319,19 @@ public struct Applications: Sendable {
               let current = inspect(app.url), current.blocked == nil else { return false }
         return app.bundleID == current.bundleID && app.directoryStamp == current.directoryStamp
             && app.plistStamp == current.plistStamp
+            && (app.executableStamp == nil || app.executableStamp == current.executableStamp)
     }
 
     func shared(_ app: InstalledApp) throws -> Bool {
-        // Hidden or broken installations can share preferences and privacy decisions.
+        // Repeat at mutation, independent of the Ignore List. Hidden or broken apps can still own data.
+        var locations = roots
+        var excluded = [BackgroundIssue]()
         for root in roots {
+            try Task.checkCancellation()
+            guard let folders = try? vendorLocations(in: root, ignoring: .init(), excluded: &excluded) else { return true }
+            locations += folders
+        }
+        for root in locations {
             try Task.checkCancellation()
             guard let copies = try? candidates(in: root, includeHidden: true) else { return true }
             for url in copies where url != app.url {
@@ -306,7 +382,7 @@ public struct Applications: Sendable {
     // Measuring never creates a removal plan or reusable selection.
     func measure(_ app: InstalledApp, ignoring ignored: IgnoreList, bundleSize: Int64? = nil) throws -> InstalledApp {
         guard !ignored.overlaps(app.url), var review = inspect(app.url),
-              review.directoryStamp == app.directoryStamp, review.plistStamp == app.plistStamp else {
+              review.sameInstallation(as: app) else {
             var changed = app
             changed.blocked = "This app changed or couldn’t be inspected. Scan again."
             return changed
