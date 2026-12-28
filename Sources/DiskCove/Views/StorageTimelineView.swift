@@ -27,6 +27,13 @@ struct StorageTimelineView: View {
             }
             Text("Keeps up to 32 events for seven days on this Mac, including aggregate write activity. No paths, app names or identifiers are saved here. Turning this off clears only the timeline.")
                 .foregroundStyle(.secondary)
+            if timeline.enabled {
+                Toggle("Measure tracked folders during fast drops", isOn: Binding(get: { trends.adaptive }, set: trends.setAdaptive))
+                    .disabled(!trends.recording || trends.watching.isEmpty)
+                Text(trends.watching.isEmpty ? "Choose folders in Storage first." :
+                     "Checks free space every 10 seconds while open. A fast decline can trigger up to four extra folder checks per 15 minutes. These use your existing folder history. Nothing is removed.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let problem = trends.timelineProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -39,7 +46,7 @@ struct StorageTimelineView: View {
                     }
                     ForEach(timeline.events) { event in StorageEventCard(event: event, metrics: metrics) }
                     Text("A rapid warning or a drop of at least \(trends.limitGB) GB within 24 hours starts an event. Recovery means free space reached its starting level. Gaps over 45 seconds, restarts and changed disks break the comparison.")
-                    Text("Choose folders in Storage to compare growth. Enable automatic investigations separately to remeasure tracked folders during a drop. Only matching readings still in history can appear here.")
+                    Text("Only comparable readings still in folder history can appear here. Brief drops can finish before a new measurement is ready.")
                 }.padding(1)
             }
         }.font(.callout).padding(22).frame(width: 700, height: 590)
@@ -103,18 +110,31 @@ private struct StorageEventCard: View {
                 Spacer()
                 Text("Estimated unexplained loss  \(bytes(unexplained))").fontWeight(.semibold)
             }.monospacedDigit()
-            Text("Readings align within 20 seconds. Shared blocks and other changes can offset growth. These estimates don’t establish a cause or removable size.").foregroundStyle(.secondary)
+            Text("Readings align within 20 seconds or less. Shared blocks and other changes can offset growth. A size change alone cannot establish cause or removable space.").foregroundStyle(.secondary)
         } else {
             Text("Unexplained amount unknown. \(report.rows.filter(\.aligned).count) of \(report.expected) tracked folders have aligned readings.").foregroundStyle(.secondary)
         }
-        ForEach(report.rows) { row in
+        if report.rows.contains(where: \.aligned) {
+            Text("Confirmed folder changes").font(.headline)
+            ForEach(report.rows.filter(\.aligned)) { row in folderRow(row) }
+        }
+        if report.rows.contains(where: { !$0.aligned }) {
+            Text("Possible contributors · different intervals").font(.headline)
+            Text("These measurements fall outside the comparison window and are excluded from the estimate.").foregroundStyle(.secondary)
+            ForEach(report.rows.filter { !$0.aligned }) { row in folderRow(row) }
+        }
+        if report.rows.contains(where: { $0.id.managed }) {
+            Text("VM disks, runs and worktrees are inspection-only. Individual changes are included in their folder totals.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func folderRow(_ row: StorageTimeline.Breakdown.Row) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.id.name).lineLimit(1).truncationMode(.middle)
-                    if !row.aligned {
-                        Text("Different interval · \(row.from.formatted()) → \(row.to.formatted())")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("\(bytes(row.before)) → \(bytes(row.after))").monospacedDigit()
                 }
                 Spacer()
                 Text(signed(row.change)).monospacedDigit()
@@ -127,15 +147,13 @@ private struct StorageEventCard: View {
                     }.disabled(workspace.locked)
                 }
             }
-        }
-        if report.rows.contains(where: { $0.id.managed }) {
-            Text("VM disks, runs and worktrees are inspection-only. Individual changes are included in their folder totals.")
-                .foregroundStyle(.secondary)
+            Text("\(row.from.formatted(date: .abbreviated, time: .standard)) → \(row.to.formatted(date: .abbreviated, time: .standard))")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var context: some View {
-        Text("Related activity · excluded from estimates").fontWeight(.semibold)
+        Text("Possible contributors · activity only, excluded from estimates").fontWeight(.semibold)
         if let writes = event.observedWrites {
             Text("\(bytes(writes)) of observed writes in up to 10 minutes before the low point. Partial readings can include overwrites and other disks.")
         } else {

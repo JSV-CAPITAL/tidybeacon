@@ -158,6 +158,11 @@ extension TrashRecovery {
             else { throw CocoaError(.fileReadUnknown) }
             support = Stamp(folder)
         }
+        let tree = item.url == app.url ? owner?.tree : (item.url.hasDirectoryPath ? item.recoveryTree : nil)
+        if let journal = CleanupJournal.current, let owner {
+            try journal.prepare(item.url, before: before, parent: parent, tree: tree, app: owner, support: support)
+            guard item.isCurrent() else { throw CocoaError(.fileReadUnknown) }
+        }
         // A cache walk can take long enough for a relaunch, reinstall or path swap.
         // Recheck both recoverable and Finder-only moves before handing the path to Trash.
         guard validateApp(),
@@ -175,7 +180,7 @@ extension TrashRecovery {
         else { return nil }
         let ticket = Ticket(id: UUID(), name: target.lastPathComponent, parent: Stamp(parent),
                             file: Stamp(after), size: after.st_size,
-                            tree: item.url == app.url ? owner.tree : (item.url.hasDirectoryPath ? item.recoveryTree : nil),
+                            tree: tree,
                             app: owner, support: support)
         return reopen(ticket, path: item.url.path, home: home)
     }

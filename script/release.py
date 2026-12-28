@@ -180,7 +180,7 @@ def verify_bundle(app):
                          (resources / "TidyBeacon.icns", "Resources/TidyBeacon.icns"),
                          (resources / "LICENSE", "LICENSE")):
         require(path.read_bytes() == Path(source).read_bytes(), f"Resource mismatch: {path}")
-    helper = contents / "Helpers/TidyBeaconHelper"
+    helper = contents / "MacOS/TidyBeaconHelper"
     for bundle, binary in ((app, contents / "MacOS/TidyBeacon"), (helper, helper)):
         subprocess.run(["codesign", "--verify", "--strict", "--all-architectures", bundle], check=True)
         require(os.access(binary, os.X_OK) and sorted(output("lipo", "-archs", binary).split()) == ["arm64", "x86_64"],

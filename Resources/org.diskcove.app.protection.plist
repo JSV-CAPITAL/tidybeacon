@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>org.diskcove.app.protection</string>
-  <key>BundleProgram</key><string>Contents/Helpers/TidyBeaconHelper</string>
+  <key>BundleProgram</key><string>Contents/MacOS/TidyBeaconHelper</string>
   <key>ProgramArguments</key>
   <array><string>TidyBeaconHelper</string><string>--background-check</string></array>
   <key>StartInterval</key><integer>900</integer>

@@ -26,6 +26,8 @@ Versions through 0.40.0 cannot signal that they declined to quit. Finish any pen
 
 To stop testing, disable any optional helper you registered in Protection and check its status before quitting. Restore your saved app bundle if needed. Rolling back an app does not undo file operations or migrate settings. Use **Activity → Recovery Center** for eligible file recovery. Keep receipts and Trash items until you have checked the result.
 
+If you previously enabled Protection after quit, check **Refresh Status** in Malware Scan after the upgrade. This version changes the helper’s location inside the app. A saved preference alone cannot confirm that macOS will run it. Review Login Items if needed. No service is registered by opening the new build. Inbox storage and notices after quitting each require a separate choice in System Monitor.
+
 ## Permissions and reporting
 
 Grant only the permissions needed for the folders and tools you choose. Online update sources, additional folder monitoring and protection after quit require separate choices. ClamAV checks require a configured engine and current definitions. [Protection setup](README.md#malware-scan) explains coverage and limitations.

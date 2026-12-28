@@ -35,6 +35,10 @@ struct RecoveryCenter: View {
             }
             Text("Put back verified files, folders, apps and app data. Select an app before its related files. Existing items are never replaced. Emptying Trash ends recovery.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let review = history.interrupted?.review, review.outcome == .uncertain {
+                Label("Unconfirmed move · Check the original location and Trash in Finder. No receipt was added for \(review.path).", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+            }
             if let warning = history.warning {
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)

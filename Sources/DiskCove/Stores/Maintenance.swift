@@ -380,6 +380,7 @@ final class Maintenance {
     func start(workspace: Workspace, metrics: Metrics) {
         workspace.scanHealth = metrics.health
         helperStatus = helper.status
+        metrics.health.loadInbox(helper)
         guard timer == nil else { return }
         performWatch = { [weak self, weak workspace, weak metrics] eventsOnly in
             guard let self, let workspace, let metrics else { return }
@@ -395,6 +396,18 @@ final class Maintenance {
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
                 if !workspace.locked, !helper.isChecking {
+                    if var inbox = metrics.health.inbox, !coverageBusy {
+                        let latest = protection.coverage.entries()
+                        let targets = coverageTargets
+                        let observed = targets.compactMap { target in latest.first { $0.target == target } }
+                        let gap = workspace.configurationWarning || integrityProblem != nil ||
+                            observed.contains { !$0.outcome.isComplete }
+                        // App checks cannot clear a gap that the independent helper still reports.
+                        if gap || (helperStatus?.incomplete != true && observed.count == targets.count) {
+                            inbox.observe(.coverage, active: gap, helper: false, at: .now)
+                            metrics.health.saveInbox(inbox)
+                        }
+                    }
                     workspace.beaconUpdates.checkIfDue()
                     if scan == nil { protection.updateIfDue(workspace: workspace, metrics: metrics) }
                     if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && scan == nil {

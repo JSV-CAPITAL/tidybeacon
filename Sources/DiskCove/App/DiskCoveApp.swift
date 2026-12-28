@@ -150,6 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let workspace, let destination, !workspace.locked else { return }
         self.destination = nil
         switch destination {
+        case .inbox:
+            workspace.monitorTab = .inbox
+            workspace.page = .monitor
         case .updates: workspace.page = .updates
         case .malware: workspace.page = .malware
         case .integrity: workspace.page = .integrity

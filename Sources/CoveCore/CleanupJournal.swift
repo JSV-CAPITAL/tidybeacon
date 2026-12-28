@@ -1,15 +1,62 @@
+import Darwin
 import Foundation
 import os
 
-/// Only results are durable. Never persist a list of instructions to repeat on relaunch.
+/// An interrupted move is evidence for review only. Never replay the operation.
 public struct InterruptedCleanup: Codable, Sendable {
+    public enum Outcome: String, Codable, Sendable { case verified, atSource, uncertain }
+    public struct Review: Codable, Sendable {
+        public let path: String
+        public let outcome: Outcome
+    }
     public let source: String
     public let date: Date
     public let planned: Int
     public let recorded: Int
+    public let review: Review?
+}
+
+struct PendingMove: Codable {
+    let path: String
+    let moving: TrashRecovery.Ticket
+    let bin: Stamp?
+    let modified: Int
+    let nanos: Int
+    let mode: mode_t
+    let flags: UInt32
+
+    // A rename changes ctime and can change the filename. Match the object first,
+    // then bind the normal recovery ticket to its new name and current stamp.
+    func reconcile(home: URL, ignoring ignored: IgnoreList, date: Date,
+                   entries: inout [ActivityRecord]) -> InterruptedCleanup.Outcome {
+        guard let prior = TrashRecovery.reopen(moving, path: path, home: home),
+              prior.original.lastPathComponent == moving.name, !prior.isIgnored(by: ignored),
+              let parent = directoryInfo(prior.original.deletingLastPathComponent()),
+              TrashRecovery.sameObject(moving.parent, parent) else { return .uncertain }
+        if let source = metadata(prior.original) {
+            return Stamp(source) == moving.file && source.st_uid == getuid() ? .atSource : .uncertain
+        }
+        guard errno == ENOENT, let bin,
+              let (url, info) = try? TrashInventory(home: home, mounts: []).uniqueEntry(matching: moving.file, in: bin),
+              info.st_size == moving.size, info.st_mode == mode, info.st_flags == flags,
+              info.st_mtimespec.tv_sec == modified, info.st_mtimespec.tv_nsec == nanos else { return .uncertain }
+        let ticket = TrashRecovery.Ticket(id: moving.id, name: url.lastPathComponent, parent: moving.parent,
+                                         file: Stamp(info), size: moving.size, tree: moving.tree,
+                                         app: moving.app, support: moving.support)
+        guard let receipt = TrashRecovery.reopen(ticket, path: path, home: home) else { return .uncertain }
+        let accompanying = entries.compactMap(\.recovery).first {
+            $0.isAppBundle && $0.ticket.app == ticket.app && $0.unavailableReason(ignoring: ignored) == nil
+        }
+        guard receipt.unavailableReason(ignoring: ignored, accompanying: accompanying?.ticket.app) == nil
+        else { return .uncertain }
+        entries.append(ActivityRecord(.trash, title: receipt.original.lastPathComponent, receipt: receipt, date: date))
+        return .verified
+    }
 }
 
 public final class CleanupJournal: Sendable {
+    @TaskLocal public static var current: CleanupJournal?
+
     struct Header: Codable {
         let id: UUID
         let source: String
@@ -36,6 +83,25 @@ public final class CleanupJournal: Sendable {
         return data
     }
 
+    func prepare(_ source: URL, before: stat, parent: stat, tree: Data? = nil, app: AppRecovery? = nil,
+                 support: Stamp? = nil) throws {
+        let bin = file.home.appending(path: ".Trash", directoryHint: .isDirectory)
+        let ticket = TrashRecovery.Ticket(id: UUID(), name: source.lastPathComponent, parent: Stamp(parent),
+                                         file: Stamp(before), size: before.st_size, tree: tree, app: app, support: support)
+        let pending = PendingMove(path: source.path, moving: ticket, bin: directoryInfo(bin).map(Stamp.init),
+                                  modified: before.st_mtimespec.tv_sec, nanos: before.st_mtimespec.tv_nsec,
+                                  mode: before.st_mode, flags: before.st_flags)
+        try state.withLock { state in
+            guard let old = state.stamp, state.count < header.planned else { throw SupportFile.Failure.stale }
+            state.stamp = try? file.append(Self.line(pending), after: old, synchronize: true)
+            guard state.stamp != nil else { throw SupportFile.Failure.storage }
+        }
+        // The durable write can take time. Reject a swap or cancellation before handing off the path.
+        try FileUseChecks.checkCancellation()
+        guard directoryInfo(source.deletingLastPathComponent()).map(Stamp.init) == ticket.parent,
+              metadata(source).map(Stamp.init) == ticket.file else { throw SupportFile.Failure.stale }
+    }
+
     public func record(_ entry: ActivityRecord) {
         state.withLock { state in
             guard let old = state.stamp else { return }
@@ -49,17 +115,29 @@ public final class CleanupJournal: Sendable {
         try file.forget(stamp)
     }
 
-    static func decode(_ data: Data) throws -> (Header, [ActivityRecord]) {
+    static func decode(_ data: Data) throws -> (Header, [ActivityRecord], PendingMove?) {
         // A process can exit mid-write. Ignore only the final unterminated line.
         guard let end = data.lastIndex(of: 10) else { throw SupportFile.Failure.storage }
         let lines = data[..<end].split(separator: 10, omittingEmptySubsequences: false)
         let decoder = JSONDecoder()
         guard let first = lines.first else { throw SupportFile.Failure.storage }
         let header = try decoder.decode(Header.self, from: first)
-        guard header.planned > 0, lines.count - 1 <= header.planned, !header.source.isEmpty,
+        guard header.planned > 0, !header.source.isEmpty,
               header.source.utf8.count <= 128 else { throw SupportFile.Failure.storage }
-        let entries = try lines.dropFirst().map { try decoder.decode(ActivityRecord.self, from: $0) }
+        var entries = [ActivityRecord]()
+        var pending: PendingMove?
+        for line in lines.dropFirst() {
+            guard entries.count < header.planned else { throw SupportFile.Failure.storage }
+            if let entry = try? decoder.decode(ActivityRecord.self, from: line) {
+                if let pending, entry.kind != .trash || entry.detail != pending.path { throw SupportFile.Failure.storage }
+                entries.append(entry)
+                pending = nil
+            } else {
+                guard pending == nil else { throw SupportFile.Failure.storage }
+                pending = try decoder.decode(PendingMove.self, from: line)
+            }
+        }
         guard Set(entries.map(\.id)).count == entries.count else { throw SupportFile.Failure.storage }
-        return (header, entries)
+        return (header, entries, pending)
     }
 }

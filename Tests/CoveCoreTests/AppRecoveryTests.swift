@@ -234,6 +234,30 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
     }
 
+    func testPendingAppAndDependentDataUseTheSameVerifiedRecoverySession() async throws {
+        for includeData in [false, true] {
+            let s = try sample()
+            let history = await ActivityHistory.load(home: s.home)
+            let log = try history.startBatch(source: "Applications", planned: 2)
+            let bundle = s.review.url
+            let batch = ToolBatch(record: { receipt in
+                if includeData && receipt.item.url == bundle { log.record(.tool(receipt)) }
+            })
+            let results = CleanupJournal.$current.withValue(log) {
+                s.apps.execute(s.review, extras: includeData ? [s.prefs] : [], isRunning: { _ in false },
+                               batch: batch, move: s.move)
+            }
+            XCTAssertEqual(results.compactMap(\.failure), [])
+            let reopened = await ActivityHistory.load(home: s.home)
+            XCTAssertEqual(reopened.interrupted?.review?.outcome, .verified)
+            XCTAssertEqual(reopened.interrupted?.recorded, results.count)
+            let session = try XCTUnwrap(RecoverySession.review(reopened, cleanupID: nil, ignoring: .init()).first)
+            XCTAssertEqual(session.items.compactMap(\.ready).count, results.count)
+            XCTAssertEqual(session.items.compactMap(\.requiresBundle).count, includeData ? 1 : 0)
+            XCTAssertFalse(fm.fileExists(atPath: s.review.url.path))
+        }
+    }
+
     func testRecoverAppBeforeItsDataAcrossRelaunch() async throws {
         let s = try sample()
         XCTAssertEqual(s.review.recoveryPaths, [s.review.url, s.prefs, s.cache])

@@ -174,7 +174,7 @@ final class Workspace {
 
     private func loadHistory() async {
         guard history == nil else { return }
-        let task = loadingHistory ?? Task.detached { await ActivityHistory.load() }
+        let task = loadingHistory ?? Task.detached { await ActivityHistory.load(ignoring: IgnoreList(defaults: .standard)) }
         loadingHistory = task
         let loaded = await task.value
         if history == nil { history = loaded }
@@ -798,9 +798,11 @@ final class Workspace {
         Task {
             guard let journal = await prepareJournal(total) else { return }
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                plan.moveRecording(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } },
-                                   record: journal.record) { number in
-                    Task { @MainActor in if operationStop != nil { count = max(count, number) } }
+                CleanupJournal.$current.withValue(journal) {
+                    plan.moveRecording(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } },
+                                       record: journal.record) { number in
+                        Task { @MainActor in if operationStop != nil { count = max(count, number) } }
+                    }
                 }
             }.value
             await finish(results, skipped: total - results.count, journal: journal, trashPlan: plan)
@@ -980,7 +982,7 @@ final class Workspace {
                 let checks = FileUseChecks(shouldStop: stopping) {
                     progress(journal?.count ?? 0, "Checking file use…")
                 }
-                let results: [ActivityRecord] = await FileUseChecks.$current.withValue(checks) {
+                func execute() async -> [ActivityRecord] {
                     switch request.action {
                     case .retryFiles(let plan, _):
                         return plan.moveRecording(ignoring: ignored, shouldStop: stopping, record: record) {
@@ -1028,6 +1030,9 @@ final class Workspace {
                         do { return [.docker(reclaimed: try docker.prune(report), error: nil)] }
                         catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                     }
+                }
+                let results = await CleanupJournal.$current.withValue(journal) {
+                    await FileUseChecks.$current.withValue(checks) { await execute() }
                 }
                 return (results, checks.blockingApps)
             }.value
@@ -1210,7 +1215,7 @@ final class Metrics {
         while !Task.isCancelled {
             samples.append(source.sample())
             if samples.count > 300 { samples.removeFirst() }
-            if Date().timeIntervalSince(updated) >= 20 { refresh() }
+            if Date().timeIntervalSince(updated) >= (trends.adaptive ? 10 : 20) { refresh() }
             health.growth = trends.alert
             if let latest {
                 health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume, rapid: trends.rapid)

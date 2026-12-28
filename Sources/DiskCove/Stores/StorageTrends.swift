@@ -11,6 +11,9 @@ final class StorageTrends {
     private static let timelineKey = "storageTimeline.v1"
     private(set) var timeline = StorageTimeline()
     private(set) var timelineProblem: String?
+    private(set) var adaptive = false
+    @ObservationIgnored private var samplingPolicy = StorageTimeline.Sampling()
+    @ObservationIgnored private var adaptiveMeasurement = false
     private(set) var watching: Set<TrackedFolder>
     private(set) var includeResources: Bool
     private(set) var unavailable = Set<TrackedFolder>()
@@ -92,6 +95,7 @@ final class StorageTrends {
         watching = restored
         includeResources = restored.contains(where: \.managed) && defaults.bool(forKey: "trackManagedStorage")
         timeline = StorageTimeline(saved: defaults.data(forKey: Self.timelineKey))
+        adaptive = timeline.enabled && recording && !restored.isEmpty && defaults.bool(forKey: "adaptiveStorageChecks")
         if timeline.unreadable {
             timelineProblem = "Couldn’t read the saved timeline. Clear it to start again."
         } else if timeline.enabled {
@@ -101,8 +105,16 @@ final class StorageTrends {
     }
 
     func resetTimeline(enabled: Bool) {
+        setAdaptive(false)
         timeline.reset(enabled: enabled)
         saveTimeline()
+    }
+
+    func setAdaptive(_ enabled: Bool) {
+        adaptive = enabled && timeline.enabled && recording && !watching.isEmpty && !clearing
+        defaults.set(adaptive, forKey: "adaptiveStorageChecks")
+        samplingPolicy = .init()
+        if adaptiveMeasurement { stopMeasuring() }
     }
 
     private func saveTimeline() {
@@ -153,12 +165,17 @@ final class StorageTrends {
         let spike = (growth?.drop ?? 0) > 0 ||
             (growth?.increases.first?.bytes ?? 0) >= Int64(limitGB) * 1_000_000_000
         let ready = !measuring && investigating == nil && current != nil && warning == nil && !history.measurements.isEmpty
+        let latest = timeline.events.first
+        let due = adaptive && samplingPolicy.begin(current, volume: volume, ready: ready && elapsed >= 10,
+                                                    low: latest?.status == .active ? latest?.low : nil)
         if automaticChecks, !watching.isEmpty,
            spikeChecks.begin(spike: spike, rapid: rapid != nil, ready: ready) {
             investigate(since: Date().addingTimeInterval(-86_400), automatic: true)
             return
         }
-        if elapsed >= 6 * 3600 || (elapsed >= 900 && !checkedDrop && (growth?.drop ?? 0) > 0) {
+        if due {
+            measureFolders(adapting: true)
+        } else if elapsed >= 6 * 3600 || (elapsed >= 900 && !checkedDrop && (growth?.drop ?? 0) > 0) {
             measureFolders()
         }
     }
@@ -169,6 +186,7 @@ final class StorageTrends {
         if !enabled {
             if timeline.observe(nil, volume: nil, threshold: 0, rapid: nil) { saveTimeline() }
             setAutomaticChecks(false)
+            setAdaptive(false)
             if includeResources { resetInvestigation() }
             stopMeasuring()
             current = nil
@@ -236,7 +254,10 @@ final class StorageTrends {
         resetInvestigation()
         stopMeasuring()
         if enabled { watching.insert(folder) } else { watching.remove(folder) }
-        if watching.isEmpty { setAutomaticChecks(false) }
+        if watching.isEmpty {
+            setAutomaticChecks(false)
+            setAdaptive(false)
+        }
         if !watching.contains(where: \.managed) {
             includeResources = false
             defaults.removeObject(forKey: "trackManagedStorage")
@@ -322,16 +343,19 @@ final class StorageTrends {
         }
     }
 
-    func measureFolders() {
+    func measureFolders(adapting: Bool = false) {
         guard recording, !clearing, !measuring, investigating == nil, !watching.isEmpty else { return }
+        guard !adapting || adaptive else { return }
+        adaptiveMeasurement = adapting
         lastAttempt = .now
         checkedDrop = (growth?.drop ?? 0) > 0
         measuring = true
         let rules = IgnoreList(defaults: defaults)
-        let job = Task.detached(priority: .utility) { [home, watching, includeResources] in
+        let job = Task.detached(priority: .utility) { [home, watching, includeResources, history] in
             try watching.compactMap { folder in
                 try Task.checkCancellation()
-                return try folder.measure(home: home, ignoring: rules, includeResources: includeResources)
+                return try folder.measure(home: home, ignoring: rules, includeResources: includeResources,
+                                          matching: adapting ? history : nil)
             }
         }
         measurement = Task {
@@ -340,6 +364,7 @@ final class StorageTrends {
             } onCancel: { job.cancel() }
             guard !Task.isCancelled else { return }
             measuring = false
+            adaptiveMeasurement = false
             guard let result, rules == IgnoreList(defaults: defaults) else {
                 unavailable = watching
                 refreshGrowth()
@@ -357,19 +382,21 @@ final class StorageTrends {
 
     private func stopMeasuring() {
         measurement?.cancel()
+        if !adaptiveMeasurement { lastAttempt = nil }
+        adaptiveMeasurement = false
         measuring = false
-        lastAttempt = nil
     }
 
     // Serialize preference changes, completed measurements and clearing in the order requested.
     private func update(_ measured: [StorageTrend.Measurement] = [], rapidCheck: StorageTrend.RapidCheck? = nil,
                         clearRapidChecks: Bool = false) {
+        let boundaries = measured.isEmpty ? [] : timeline.events.flatMap { [$0.start.date, $0.low.date] }
         pending = Task { [pending, current, watching, includeResources] in
             await pending?.value
             do {
                 history = try await store.update(point: current, watching: watching, measured: measured,
                                                  includeResources: includeResources, rapidCheck: rapidCheck,
-                                                 clearRapidChecks: clearRapidChecks)
+                                                 clearRapidChecks: clearRapidChecks, preserving: boundaries)
                 warning = nil
             } catch {
                 warning = "Couldn’t read or save storage history. Check Application Support access or clear the saved history."

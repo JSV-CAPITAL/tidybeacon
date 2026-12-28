@@ -196,6 +196,17 @@ public struct TrashInventory: Sendable {
         return bin
     }
 
+    func uniqueEntry(matching identity: Stamp, in expectedBin: Stamp) throws -> (URL, stat)? {
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        var skipped = 0
+        guard let info = directoryInfo(bin), info.st_uid == getuid(), info.st_dev == identity.device,
+              TrashRecovery.sameObject(expectedBin, info),
+              let entries = try children(bin, info, skipped: &skipped),
+              directoryInfo(bin).map(Stamp.init) == Stamp(info) else { return nil }
+        let matches = entries.filter { TrashRecovery.sameObject(identity, $0.1) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     // Pin each directory while reading names and metadata. A replaced parent cannot redirect the walk.
     private func children(_ dir: URL, _ expected: stat, skipped: inout Int) throws -> [(URL, stat)]? {
         let fd = Darwin.open(dir.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)

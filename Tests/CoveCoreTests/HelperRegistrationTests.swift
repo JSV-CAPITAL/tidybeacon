@@ -98,7 +98,7 @@ final class HelperRegistrationTests: XCTestCase {
     @MainActor
     func testAgentRequiresPackagedProgramAndExactManifest() async throws {
         let app = try fixture()
-        let binary = app.appending(path: "Contents/Helpers/TidyBeaconHelper")
+        let binary = app.appending(path: "Contents/MacOS/TidyBeaconHelper")
         let plist = app.appending(path: "Contents/Library/LaunchAgents/org.diskcove.app.protection.plist")
         let fm = FileManager.default
         for file in [binary, plist] {

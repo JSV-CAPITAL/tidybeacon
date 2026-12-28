@@ -82,7 +82,7 @@ struct BackgroundProtectionView: View {
     @State private var issue: String?
 
     private static let agent = SMAppService.agent(plistName: HelperRegistration.label + ".plist")
-    private static func registrationState() -> HelperRegistration.State {
+    static func registrationState() -> HelperRegistration.State {
         guard HelperRegistration.bundled(in: Bundle.main.bundleURL) else { return .missing }
         return switch agent.status {
         case .enabled: .approved
@@ -118,7 +118,7 @@ struct BackgroundProtectionView: View {
                 Spacer()
                 Text(title).foregroundStyle(.secondary)
             }
-            Text("Optional helper · Every 15 minutes while TidyBeacon is closed. Checks free space, temperature warnings and the protection options you enable. Review results here when you return.")
+            Text("Optional helper · Every 15 minutes while TidyBeacon is closed. Checks free space, temperature warnings and the protection options you enable. Opt into notifications separately in System Monitor → Alert Inbox.")
                 .foregroundStyle(.secondary)
             if state == .unknown {
                 Text("macOS reports no service record. You can request registration here. Checks require approval.")

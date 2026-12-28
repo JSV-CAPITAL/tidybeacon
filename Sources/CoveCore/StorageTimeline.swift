@@ -42,6 +42,34 @@ public struct StorageTimeline: Sendable {
     private var peak = StorageTrend.LivePeak()
     private var started: Date?
 
+    /// Measure on the leading edge of a fast decline, before a reserve warning is due.
+    /// Keep a rolling budget even across repeated spikes or volume changes.
+    public struct Sampling: Sendable {
+        private var previous: Point?
+        private var volume: UUID?
+        private var attempts = [Date]()
+        public init() {}
+
+        public mutating func begin(_ point: Point?, volume: UUID?, ready: Bool, low: Point? = nil) -> Bool {
+            defer { previous = point; self.volume = volume }
+            guard let current = point, let previous, let volume, volume == self.volume,
+                  previous.total == current.total, ready else { return false }
+            let seconds = current.date.timeIntervalSince(previous.date)
+            let loss = previous.free - current.free
+            guard seconds > 0, seconds <= 45 else { return false }
+            attempts.removeAll { current.date.timeIntervalSince($0) >= 900 }
+            guard attempts.count < 4, current.date.timeIntervalSince(attempts.last ?? .distantPast) >= 60 else { return false }
+            // Capture the endpoint even if the drop stopped just before the cooldown expired.
+            let trailing = low.map { low in
+                low.date > (attempts.last ?? .distantPast) && low.free == current.free &&
+                    low.total == current.total && (0...20).contains(current.date.timeIntervalSince(low.date))
+            } ?? false
+            guard trailing || (loss >= 16_000_000 && Double(loss) * 60 >= seconds * 100_000_000) else { return false }
+            attempts.append(current.date)
+            return true
+        }
+    }
+
     public init(saved: Data? = nil, now: Date = .now) {
         guard let saved else { return }
         guard saved.count <= 65_536, let archive = try? JSONDecoder().decode([Event].self, from: saved),
@@ -122,7 +150,9 @@ public struct StorageTimeline: Sendable {
             public let id: TrackedFolder
             public let from: Date
             public let to: Date
-            public let change: Int64
+            public let before: Int64
+            public let after: Int64
+            public var change: Int64 { after - before }
             public let aligned: Bool
         }
         public let rows: [Row]
@@ -142,13 +172,21 @@ public struct StorageTimeline: Sendable {
             let matched = watching.subtracting(excluding).compactMap { folder -> Row? in
                 guard !folder.overlaps(watching.subtracting([folder]), home: home),
                       let readings = samples[folder],
-                      let before = readings.last(where: { $0.date <= start + tolerance }),
-                      let after = readings.last, after.date > max(start, before.date),
+                      let after = readings.filter({ $0.date > start }).min(by: {
+                          abs($0.date.timeIntervalSince(end)) < abs($1.date.timeIntervalSince(end))
+                      }),
+                      let before = readings.filter({ $0.date < min(after.date, end) }).min(by: {
+                          abs($0.date.timeIntervalSince(start)) < abs($1.date.timeIntervalSince(start))
+                      }),
                       before.sameFolder(as: after) else { return nil }
-                return Row(id: folder, from: before.date, to: after.date, change: after.bytes - before.bytes,
-                           aligned: before.date >= start - tolerance && after.date >= end - tolerance)
+                return Row(id: folder, from: before.date, to: after.date, before: before.bytes, after: after.bytes,
+                           aligned: abs(before.date.timeIntervalSince(start)) <= tolerance &&
+                               abs(after.date.timeIntervalSince(end)) <= tolerance)
             }
-            rows = matched.sorted { $0.change > $1.change }
+            rows = matched.sorted {
+                if $0.aligned != $1.aligned { return $0.aligned }
+                return $0.change == $1.change ? $0.id.rawValue < $1.id.rawValue : $0.change > $1.change
+            }
             guard matched.count == watching.count, !matched.isEmpty, matched.allSatisfy(\.aligned),
                   let increases = CleanupOutcome.total(matched.map { max(0, $0.change) }),
                   let reductions = CleanupOutcome.total(matched.map { max(0, -$0.change) }) else {

@@ -43,6 +43,79 @@ final class StorageTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.events.count, 3)
     }
 
+    func testAdaptiveSamplingNeedsComparableReadingsAndHasRollingBudget() {
+        var policy = StorageTimeline.Sampling()
+        func read(_ index: Int, ready: Bool = true, volume: UUID? = nil) -> Bool {
+            let point = StorageTrend.Point(available: 100_000_000_000 - Int64(index) * 20_000_000,
+                                           total: 500_000_000_000, date: start + Double(index * 10))
+            return policy.begin(point, volume: volume ?? disk, ready: ready)
+        }
+        XCTAssertFalse(read(0))
+        XCTAssertFalse(read(1, ready: false))
+        XCTAssertTrue(read(2))
+        XCTAssertFalse(read(3))
+        XCTAssertFalse(read(4, volume: UUID()))
+        XCTAssertFalse(read(5))
+        let next = (6...91).filter { read($0) }
+        XCTAssertEqual(next, [8, 14, 20])
+        XCTAssertTrue(read(92))
+        XCTAssertFalse(read(100))
+        XCTAssertFalse(read(101, volume: UUID()))
+        XCTAssertFalse(read(102))
+        XCTAssertFalse(read(103, ready: false))
+        XCTAssertFalse(policy.begin(nil, volume: nil, ready: true))
+        XCTAssertFalse(read(104))
+    }
+
+    func testAdaptiveSamplingClosesAPlateauOnlyOnce() throws {
+        var policy = StorageTimeline.Sampling()
+        func point(_ seconds: Int, _ mb: Int64) -> StorageTrend.Point? {
+            .init(available: mb * 1_000_000, total: 1_000_000_000, date: start + Double(seconds))
+        }
+        XCTAssertFalse(policy.begin(point(0, 900), volume: disk, ready: true))
+        XCTAssertFalse(policy.begin(point(10, 899), volume: disk, ready: true))
+        XCTAssertTrue(policy.begin(point(20, 800), volume: disk, ready: true))
+        let low = point(70, 500)
+        XCTAssertFalse(policy.begin(point(50, 700), volume: disk, ready: true))
+        XCTAssertFalse(policy.begin(low, volume: disk, ready: true, low: low))
+        XCTAssertTrue(policy.begin(point(80, 500), volume: disk, ready: true, low: low))
+        for t in stride(from: 90, through: 150, by: 10) {
+            XCTAssertFalse(policy.begin(point(t, 500), volume: disk, ready: true, low: low))
+        }
+    }
+
+    func testBoundarySamplesSurviveHourlyCoalescingAndRankMatchesFirst() throws {
+        let home = try fixture()
+        let tracked: Set<TrackedFolder> = [.downloads, .runs, .worktrees]
+        var timeline = StorageTimeline()
+        timeline.reset(enabled: true)
+        sample(&timeline, 0, 500)
+        sample(&timeline, 30, 470)
+        sample(&timeline, 60, 400)
+        let event = try XCTUnwrap(timeline.events.first)
+        var history = StorageTrend()
+        for folder in tracked {
+            let root = folder.location(in: home)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let stamp = Stamp(try XCTUnwrap(directoryInfo(root)))
+            let delta: Int64 = folder == .downloads ? 160 : (folder == .runs ? 40 : 60)
+            for (date, bytes) in [(start - 100, Int64(50)), (start + 10, 50), (start + 61, 50 + delta), (start + 85, 900)] {
+                if folder == .downloads && date == start + 10 { continue }
+                let reading = StorageTrend.Measurement(folder: folder, date: date, bytes: bytes, root: stamp)
+                _ = history.record(nil, watching: tracked, measured: [reading], now: start + 90,
+                                   preserving: [event.start.date, event.low.date])
+            }
+        }
+        let report = StorageTimeline.Breakdown(event, history: history, watching: tracked, excluding: [], home: home)
+        XCTAssertEqual(report.rows.map(\.id), [.worktrees, .runs, .downloads])
+        XCTAssertEqual(report.rows.map(\.aligned), [true, true, false])
+        XCTAssertEqual(report.rows.map(\.before), [50, 50, 50])
+        XCTAssertEqual(report.rows.map(\.after), [110, 90, 210])
+        XCTAssertNil(report.unexplained)
+        let complete = StorageTimeline.Breakdown(event, history: history, watching: [.runs, .worktrees], excluding: [], home: home)
+        XCTAssertEqual(complete.unexplained, 0)
+    }
+
     func testRapidDropCanOpenBelowThresholdWithoutBackfillingPreConsentData() throws {
         var pace = StorageTrend.Pace()
         let reserve = StorageReserve(60, binary: true)

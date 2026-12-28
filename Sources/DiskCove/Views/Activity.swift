@@ -5,6 +5,7 @@ struct Activity: View {
     let workspace: Workspace
     @State private var search = ""
     @State private var clearing = false
+    @State private var confirmingDismissal = false
     @State private var latestOnly = false
     @State private var showingSkips = false
     @State private var filter = Filter.all
@@ -176,15 +177,44 @@ struct Activity: View {
             Image(systemName: "pause.circle.fill").font(.title).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Interrupted cleanup · \(page.rawValue)").font(.headline)
-                Text("\(pending.recorded) of \(pending.planned) results saved. Check Trash and original locations for unconfirmed changes. Scan again to review remaining items.")
+                Text("\(pending.recorded) of \(pending.planned) results saved. Nothing was repeated. Scan again to review remaining items.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
+                if let review = pending.review {
+                    Text(review.path).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    switch review.outcome {
+                    case .verified:
+                        Text("Matched the last move in Trash on reopening. Review the receipt before putting it back.")
+                        Button("Review in Recovery Center") {
+                            latestOnly = false
+                            workspace.showingRecovery = true
+                        }.disabled(workspace.locked)
+                    case .atSource:
+                        Text("The original was still in place on reopening. No receipt was added.")
+                    case .uncertain:
+                        Text("Couldn’t verify this move. Check the original location and Trash in Finder. No receipt was added.")
+                            .foregroundStyle(.orange)
+                        Button("Review Trash") { workspace.page = .trash }.disabled(workspace.locked)
+                    }
+                } else if pending.recorded < pending.planned {
+                    Text("Check Trash and original locations for unconfirmed changes.").font(.callout)
+                }
             }
             Spacer()
             Button(page == .activity ? "Review Trash" : "Open \(page.rawValue)") {
                 workspace.page = page == .activity ? .trash : page
             }
-            Button { workspace.dismissInterruption() } label: { Image(systemName: "xmark") }
-                .accessibilityLabel("Dismiss interrupted cleanup notice").buttonStyle(.borderless)
+            Button {
+                if pending.review?.outcome == .uncertain { confirmingDismissal = true }
+                else { workspace.dismissInterruption() }
+            } label: { Image(systemName: "xmark") }
+            .accessibilityLabel("Dismiss interrupted cleanup notice").buttonStyle(.borderless)
+            .disabled(workspace.locked)
+            .confirmationDialog("Have you reviewed the unconfirmed move?", isPresented: $confirmingDismissal, titleVisibility: .visible) {
+                Button("Reviewed · Dismiss Notice") { workspace.dismissInterruption() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the reminder only. TidyBeacon cannot restore the unconfirmed item.")
+            }
         }.padding(14).background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 

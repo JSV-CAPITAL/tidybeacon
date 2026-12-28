@@ -68,11 +68,12 @@ public struct HealthWatch: Sendable {
 
 /// Only recognizes routes posted by TidyBeacon. Receipt of a notification never triggers a scan or quit.
 public enum HealthDestination: Equatable, Sendable {
-    case health, storage, devices, recovery, updates, malware, integrity, app(UUID?)
+    case health, inbox, storage, devices, recovery, updates, malware, integrity, app(UUID?)
 
     public init?(notification: String, incident: String?) {
         switch notification {
         case "diskcove.health": self = .health
+        case "diskcove.inbox": self = .inbox
         case "diskcove.trashReminder": self = .recovery
         case "diskcove.deviceSpace", "diskcove.deviceBattery": self = .devices
         case "diskcove.rapidStorage", "diskcove.growth", "diskcove.storage": self = .storage

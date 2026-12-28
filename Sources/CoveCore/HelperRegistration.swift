@@ -11,7 +11,7 @@ public struct HelperRegistration {
     // A first lookup can return notFound before a registration exists. Validate the packaged
     // job separately, and still require macOS to report approval or a pending request afterward.
     public static func bundled(in app: URL) -> Bool {
-        let program = "Contents/Helpers/TidyBeaconHelper"
+        let program = "Contents/MacOS/TidyBeaconHelper"
         let plist = app.appending(path: "Contents/Library/LaunchAgents/\(label).plist")
         func openFile(_ url: URL, executable: Bool) -> FileHandle? {
             let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)

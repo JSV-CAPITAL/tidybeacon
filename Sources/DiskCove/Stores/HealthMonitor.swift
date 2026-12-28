@@ -6,6 +6,43 @@ import UserNotifications
 @MainActor @Observable
 final class HealthMonitor {
     private let defaults: UserDefaults
+    @ObservationIgnored private var helper: BackgroundProtection?
+    private(set) var inbox: AlertInbox?
+    private(set) var inboxProblem: String?
+
+    func loadInbox(_ helper: BackgroundProtection) {
+        self.helper = helper
+        do {
+            inbox = try helper.inbox()
+            inboxProblem = nil
+        } catch {
+            inbox = nil
+            inboxProblem = "Couldn’t read Alert Inbox. Check Application Support access and try again."
+        }
+    }
+
+    func saveInbox(_ next: AlertInbox?) {
+        guard let helper, inbox != next else { return }
+        do {
+            try helper.saveInbox(next, replacing: inbox)
+            inbox = next
+            inboxProblem = nil
+        } catch {
+            loadInbox(helper)
+            inboxProblem = "Couldn’t save this change. Refresh the inbox and try again."
+        }
+    }
+
+    private func due(_ issue: HealthSignal) -> Bool {
+        guard let kind = AlertInbox.Kind(issue), let inbox else { return true }
+        return inbox.due(kind)
+    }
+
+    private func markPosted(_ kinds: [AlertInbox.Kind]) {
+        guard var next = inbox, !kinds.isEmpty else { return }
+        next.sent(kinds)
+        saveInbox(next)
+    }
     private let pressureSource = DispatchSource.makeMemoryPressureSource(
         eventMask: [.normal, .warning, .critical], queue: .main)
     @ObservationIgnored private var watch = HealthWatch()
@@ -51,7 +88,13 @@ final class HealthMonitor {
     private(set) var asking = false
     private(set) var problem: String?
     private(set) var notifications: Bool {
-        didSet { defaults.set(notifications, forKey: "healthNotifications") }
+        didSet {
+            defaults.set(notifications, forKey: "healthNotifications")
+            if !notifications, var next = inbox, next.afterQuit {
+                next.afterQuit = false
+                saveInbox(next)
+            }
+        }
     }
     var reserve: StorageReserve {
         didSet { reserve.save(in: defaults) }
@@ -136,6 +179,11 @@ final class HealthMonitor {
             saveTimeline()
         }
         if watch.active != active { active = watch.active }
+        if var next = inbox {
+            if freeBytes != nil { next.observe(.storage, active: active[.storage] != nil, helper: false, at: now) }
+            next.observe(.thermal, active: active[.thermal] != nil, helper: false, at: now)
+            saveInbox(next)
+        }
         liveReadings = MacHealth.live(alerts: Set(active.keys), cpu: sample.cpu, heat: sample.thermal,
                                       pressure: pressureLevel, sampleDate: sample.date, free: freeBytes,
                                       diskDate: diskUpdated, reserve: reserve)
@@ -148,7 +196,7 @@ final class HealthMonitor {
                    body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince)
         }
         guard notifications, !posting, !active.isEmpty else { return }
-        let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent)
+        let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent).filter { due($0) }
         guard !pending.isEmpty else { return }
         posting = true
         Task { await post(pending) }
@@ -316,12 +364,24 @@ final class HealthMonitor {
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
 
     func notify(_ key: String, title: String, body: String, since: Date, incident: UUID? = nil) {
+        let category: AlertInbox.Kind? = switch key {
+        case "malware": .malware
+        case "integrity": .integrity
+        case "malwareUnavailable", "signatures": .coverage
+        default: nil
+        }
+        if let category, var next = inbox {
+            next.observe(category, active: true, helper: false, at: since)
+            saveInbox(next)
+            if !next.due(category) { return }
+        }
         guard notifications, !paused else { return }
         if let last = lastSent[key], last >= since || Date.now.timeIntervalSince(last) < 3600 { return }
         lastSent[key] = .now
         Task {
             await verifyPermission()
             guard notifications, !paused else { lastSent[key] = nil; return }
+            if let category, inbox?.due(category) == false { lastSent[key] = nil; return }
             let content = UNMutableNotificationContent()
             if let incident {
                 guard incidents.active.contains(where: { $0.id == incident }),
@@ -337,6 +397,7 @@ final class HealthMonitor {
             do {
                 let request = UNNotificationRequest(identifier: "diskcove.\(key)", content: content, trigger: nil)
                 try await UNUserNotificationCenter.current().add(request)
+                if let category { markPosted([category]) }
                 defaults.set(lastSent, forKey: "lastHealthNotifications")
             } catch {
                 notifications = false
@@ -375,7 +436,7 @@ final class HealthMonitor {
     private func post(_ pending: [HealthSignal]) async {
         defer { posting = false }
         await verifyPermission()
-        let issues = pending.filter { active[$0] != nil }
+        let issues = pending.filter { active[$0] != nil && due($0) }
         guard notifications, !paused, !issues.isEmpty else { return }
         let content = UNMutableNotificationContent()
         content.title = issues.map(\.rawValue).joined(separator: " · ")
@@ -387,6 +448,7 @@ final class HealthMonitor {
         do {
             try await UNUserNotificationCenter.current().add(request)
             watch.didPost(issues)
+            markPosted(issues.compactMap { AlertInbox.Kind($0) })
             for issue in issues { lastSent[issue.rawValue] = Date() }
             defaults.set(lastSent, forKey: "lastHealthNotifications")
             problem = nil

@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.41.0
+## What’s new in 0.42.0
 
-- **Upgrades** show when the previous session is still closing. The new copy waits for a safe handoff, and you can check the launch history if it takes longer than expected.
-- **Smart Care** offers a Quick Scan for five local checks. Review the results right away or continue with a fresh Deep Scan using your current options.
-- **Storage Timeline** can record drops in free space for seven days. See how much came back, compare tracked folders and check how much of the drop remains unexplained.
+- **Storage Timeline** can take extra measurements as space runs low. Compare tracked folder sizes before and after a drop, ranked by change. See which readings line up with the drop and which only suggest where to look.
+- **Interrupted cleanup** can recover a missing receipt for a verified move to Trash. Activity shows what TidyBeacon could confirm and what needs manual review. You decide whether to put anything back.
+- **Alert Inbox** groups storage, thermal and protection warnings. Snooze or acknowledge a summary, then open the appropriate tool for a fresh check. With separate permission, the optional helper can send a private notice after you quit.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.41.0
+## Getting around in 0.42.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -117,6 +117,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | System Monitor → Running Apps | Review performance incidents, rank disk writers, inspect helpers, check responsiveness or request a normal quit. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
+| System Monitor → Alert Inbox | Opt into local summaries of low space, thermal pressure, ClamAV findings, signature changes and gaps in monitoring. |
 | System Monitor → Storage | Investigate what uses space now, compare folder growth and track free space. Click the menu bar storage meter to open this view. |
 | Menu bar | Click the CPU percentage for the top apps by memory, CPU or disk writes, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review results by cleanup session, filter failures and use Recovery Center to put back eligible files and folders. |
@@ -189,7 +190,11 @@ Starting with 0.11.0, TidyBeacon saves the most recent 10,000 results for up to 
 
 The local, owner-only file can include action names, dates, paths, sizes, app identifiers, permission categories, update versions, outcomes and file identity metadata. Retry entries include a reason, identity checks and a link to the failed result. They expire on launch or when recording activity and are unavailable after seven days. No approval, open-file verdict, process ID or blocking app name is saved for reuse. Detailed errors remain in memory for the session. The history contains no file contents. **Clear History** removes the records and Put Back options after confirmation and leaves files in place.
 
-During batch actions TidyBeacon records completed results in `Cleanup.jsonl` beside the history file. After saving the history it removes this private log. If the app quits partway through, **Activity** shows the number of recorded results on reopening. Nothing restarts automatically. Check the last item in Finder in case the action finished just before the log was written. Rescan and confirm the remaining work. If a log cannot be verified, reopen the app and review the warning before clearing history.
+Before each supported, recoverable move to Trash, TidyBeacon saves the original path and identity metadata to the private local log `Cleanup.jsonl`. It syncs this record before proceeding. The log stores completed results as the batch progresses and is removed after Activity saves. A failed write or the 16 MiB log limit can stop a large batch early.
+
+After an interruption, open **Activity**. If the last result was never saved, TidyBeacon checks the original and home Trash. A unique verified match can recover its receipt even if Finder changed the name. If the original is still there, no receipt is created. If access, identity, ownership, contents, the Ignore List or destination conflicts prevent verification, review the original location and Trash in Finder before dismissing the notice. A missing or unverifiable Trash location can leave the move uncertain.
+
+Nothing moves automatically. Use **Review in Recovery Center** to check a recovered receipt and confirm a restore separately. Rescan before continuing other work. This recovery covers eligible files, folders and apps. It cannot undo permanent deletion, update replacements or actions without recovery support.
 
 Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Unsupported folders, unverified app removals, Docker prunes, cloud download removal and changes to system settings have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
 
@@ -265,7 +270,7 @@ Open **Protection → Malware Scan → Monitoring coverage** to see the last com
 
 While you are signed in and the main app is closed, macOS can start one pass about every 15 minutes. Sleep, permissions and system load can delay checks. The helper samples free space and thermal warnings. If enabled separately, it checks app integrity daily against the app’s saved comparison, watches selected locations for changes and runs due Quick Scans. Integrity changes alone cannot identify malware. Malware checks need an existing ClamAV installation and current signatures. The helper never updates definitions, launches apps, removes files or quarantines anything.
 
-The helper yields when TidyBeacon opens. A pass requests cancellation after ten minutes. Review the last attempt, incomplete coverage and outstanding alerts here when you reopen the app. The helper stores consent, checkpoints, counts and dates in the private local file `BackgroundProtection.json` without file paths or threat names. It sends no notifications of its own. The menu bar shows the latest coverage count and opens Malware Scan. Up to 12 recent alert records retain scope fingerprints and review status locally. In **Helper alerts**, **Review Now** checks eligible files of all ages within the still-enabled location. Choose **Continue** for remaining manual batches. A confirmed finding requires a fresh detection. Resolution requires a complete, reliable, nonempty recheck with matching location and exclusion rules and no findings across batches. Missing access, empty checks and changed coverage cannot establish resolution. Earlier alerts without location information need manual review. **Review Integrity** opens the separate signature check.
+The helper yields when TidyBeacon opens. A pass requests cancellation after ten minutes. Review the last attempt, incomplete coverage and outstanding alerts here when you reopen the app. The helper stores consent, checkpoints, counts and dates in the private local file `BackgroundProtection.json` without file paths or threat names. It stays silent unless you enable delivery separately in Alert Inbox. The menu bar shows the latest coverage count and opens Malware Scan. Up to 12 recent alert records retain scope fingerprints and review status locally. In **Helper alerts**, **Review Now** checks eligible files of all ages within the still-enabled location. Choose **Continue** for remaining manual batches. A confirmed finding requires a fresh detection. Resolution requires a complete, reliable, nonempty recheck with matching location and exclusion rules and no findings across batches. Missing access, empty checks and changed coverage cannot establish resolution. Earlier alerts without location information need manual review. **Review Integrity** opens the separate signature check.
 
 **Acknowledge Helper Alerts** dismisses outstanding alerts without marking a location clean. It never moves files. Existing protection history, quarantine and the main app’s own checks remain separate.
 
@@ -394,9 +399,21 @@ Free space is refreshed about every 20 seconds. The default warning is below 20 
 
 macOS notifications are off by default. Enable them under **System Monitor → Health**. Snooze for one hour or switch them off at any time. Each issue is announced once per continuous episode while running, and at most once an hour across launches. Settings and notification times stay on this Mac. Quitting stops these notifications and main-app checks until the next launch. The optional protection helper has separate controls.
 
+### Alert Inbox
+
+In **System Monitor → Alert Inbox**, turn on **Keep alerts on this Mac** to retain one summary per category. This is optional and does not enable monitoring or register a helper. Each summary contains its category, time, source and review state. File paths, app names and threat details stay out of the inbox. Choose a warning’s action to review current readings or run the relevant check. A signature change by itself cannot identify malware.
+
+**Snooze 1 hr** pauses that category. **Acknowledge** dismisses the summary without resolving a protection finding. A new detection can require review again. Turn off the inbox and confirm to clear its summaries and disable delivery after quit. Original findings, scan settings, ordinary health notifications and quarantine remain independent.
+
+**Notify me after quitting TidyBeacon** is a separate opt-in. It requires an enabled, approved protection helper and notification permission in Health and macOS. While signed in, an eligible background pass can send one generic notice linking back to the inbox. Notices are limited to once per category per hour. Open the inbox for incomplete coverage or delivery warnings. A quiet inbox cannot establish that a check ran or that your Mac is clean.
+
 ## Assistant and storage history
 
 In **System Monitor → Storage**, choose **Set Up Timeline** to record rapid warnings and significant drops while storage history is on. This optional timeline keeps up to 32 events locally for seven days. Compare the starting, lowest and latest free space. A gap in readings, restart or volume change can leave recovery unknown.
+
+Select **Measure tracked folders during fast drops** for adaptive checks. This starts off. With previously measured folders selected, free space is sampled about every 10 seconds while the app runs. A drop of at least 16 MB at a rate of at least 100 MB/min can trigger a measurement. A follow-up may capture a new low when the decline stops. Extra checks are at least a minute apart, with at most four in a rolling 15-minute window per session. They use the existing folder history and skip changed folder identities. Pausing history, clearing the timeline or removing all tracked folders turns this option off.
+
+**Confirmed folder changes** ranks comparable readings by signed change and shows both sizes and timestamps. Each reading must be within a quarter of the event duration or 20 seconds of its endpoint, whichever is shorter. **Possible contributors** includes other intervals and coincident activity. Those never count toward the estimate. Short drops, slow measurements or missing baselines can leave the amount unknown. Open a folder’s review to check current cleanup eligibility. Managed disks, VMs, worktrees and Codex runs stay inspection-only.
 
 The timeline estimates the unexplained difference only when comparable tracked folders have readings close to both ends of the drop. Folder sizes and changes in free space can differ. Nearby disk writes and APFS snapshots provide context only. Managed disks, worktrees and Codex runs remain inspection-only. You can clear the timeline independently. Clearing all storage history also clears the timeline.
 

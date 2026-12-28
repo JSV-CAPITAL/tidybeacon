@@ -96,13 +96,18 @@ public enum TrackedFolder: RawRepresentable, Hashable, Codable, Sendable {
         return home.appending(path: path, directoryHint: .isDirectory)
     }
 
-    public func measure(home: URL, ignoring rules: IgnoreList, includeResources: Bool = false) throws -> StorageTrend.Measurement? {
+    public func measure(home: URL, ignoring rules: IgnoreList, includeResources: Bool = false,
+                        matching history: StorageTrend? = nil) throws -> StorageTrend.Measurement? {
         let folder = location(in: home)
         if case .custom = self, Self(folder: folder, home: home, ignoring: rules) != self { return nil }
         // Active VMs can contain sockets or FIFOs. Worktrees contain Git markers.
         // Measure regular files only, with no cleanup eligibility for any of these roots.
         guard !rules.overlaps(folder), let root = directoryInfo(folder), root.st_uid == getuid(),
               root.st_dev == directoryInfo(home)?.st_dev, root.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+        if let history {
+            guard let prior = history.measurements.last(where: { $0.folder == self }),
+                  TrashRecovery.sameObject(prior.root, root) else { return nil }
+        }
         let size: Int64
         var resources: EnvironmentSnapshot?
         if managed && includeResources {
@@ -418,7 +423,8 @@ public struct StorageTrend: Codable, Sendable {
         return result
     }
 
-    mutating func record(_ point: Point?, watching: Set<TrackedFolder>, measured: [Measurement], now: Date, includeResources: Bool = false) -> Bool {
+    mutating func record(_ point: Point?, watching: Set<TrackedFolder>, measured: [Measurement], now: Date,
+                         includeResources: Bool = false, preserving boundaries: [Date] = []) -> Bool {
         let cutoff = now.addingTimeInterval(-90 * 86_400)
         let counts = (points.count, measurements.count)
         if let point, let last = points.last, last.total != point.total {
@@ -440,6 +446,7 @@ public struct StorageTrend: Codable, Sendable {
                 if !last.sameFolder(as: item) {
                     measurements.removeAll { $0.folder == item.folder }
                 } else if item.date.timeIntervalSince(last.date) < 3600,
+                          !boundaries.contains(where: { abs(last.date.timeIntervalSince($0)) <= 20 }),
                           measurements.contains(where: { $0.folder == item.folder && $0.date < last.date &&
                               (item.resources == nil || last.resources == nil || $0.resources != nil) }) {
                     // Keep the first reading so an immediate second measurement can show growth.
@@ -449,7 +456,12 @@ public struct StorageTrend: Codable, Sendable {
             measurements.append(item)
             changed = true
         }
-        if !measured.isEmpty { measurements.sort { $0.date < $1.date } }
+        if !measured.isEmpty {
+            measurements.sort { $0.date < $1.date }
+            // Extra readings at incident boundaries share the original archive budget.
+            let excess = measurements.count - 2162 * (TrackedFolder.presets.count + TrackedFolder.customLimit)
+            if excess > 0 { measurements.removeFirst(excess) }
+        }
         // Bound detail independently of the 90-day folder totals and the support file size.
         let since = now.addingTimeInterval(-7 * 86_400)
         var rows = [TrackedFolder: Int]()
@@ -481,7 +493,8 @@ public actor StorageTrendStore {
 
     public func update(point: StorageTrend.Point?, watching: Set<TrackedFolder>,
                        measured: [StorageTrend.Measurement] = [], now: Date = .now, includeResources: Bool = false,
-                       rapidCheck: StorageTrend.RapidCheck? = nil, clearRapidChecks: Bool = false) throws -> StorageTrend {
+                       rapidCheck: StorageTrend.RapidCheck? = nil, clearRapidChecks: Bool = false,
+                       preserving boundaries: [Date] = []) throws -> StorageTrend {
         if history == nil {
             let (stamp, data) = try file.read()
             self.stamp = stamp
@@ -492,7 +505,8 @@ public actor StorageTrendStore {
             }
         }
         var next = history ?? StorageTrend()
-        let changed = next.record(point, watching: watching, measured: measured, now: now, includeResources: includeResources)
+        let changed = next.record(point, watching: watching, measured: measured, now: now,
+                                  includeResources: includeResources, preserving: boundaries)
         if next.updateRapidChecks(rapidCheck, clear: clearRapidChecks, now: now) || changed {
             stamp = try file.write(JSONEncoder().encode(next), replacing: stamp)
         }

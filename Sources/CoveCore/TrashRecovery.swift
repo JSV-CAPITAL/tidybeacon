@@ -86,6 +86,10 @@ public struct TrashRecovery: Identifiable, Sendable {
                   Stamp(before) == item.rootStamp, item.isCurrent() else { throw RecoveryError.cache }
             support = Stamp(folder)
         }
+        if let journal = CleanupJournal.current, let tree = item.recoveryTree {
+            try journal.prepare(item.url, before: before, parent: directory, tree: tree, support: support)
+            guard item.isCurrent() else { throw RecoveryError.changed }
+        }
         // A successful move can still lack a receipt, e.g. linked frameworks or an inaccessible Trash.
         guard let target = try move(item.url), let tree = item.recoveryTree, target.isFileURL,
               target.deletingLastPathComponent().pathComponents == bin.pathComponents,
@@ -102,6 +106,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         guard let directory = directoryInfo(folder), let before = metadata(source), FileItem.eligible(before) else {
             throw CocoaError(.fileReadNoPermission)
         }
+        try CleanupJournal.current?.prepare(source, before: before, parent: directory)
         // Finder can rename a file in Trash. Never guess the name or report a failed move
         // just because the resulting file is inaccessible.
         guard let target = try move(source), target.isFileURL,

@@ -25,15 +25,30 @@ final class FolderRecoveryTests: XCTestCase {
         return ActivityRecord.tool(try XCTUnwrap(moved.first))
     }
 
+    func testInterruptedFolderMoveWithChangedDescendantRemainsUncertain() async throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let history = await ActivityHistory.load(home: home)
+        let log = try history.startBatch(source: "Browser Privacy", planned: 1)
+        let entry = try CleanupJournal.$current.withValue(log) { try moveCache(home) }
+        let receipt = try XCTUnwrap(entry.recovery)
+        try Data("changed".utf8).write(to: receipt.trashed.appending(path: "entries/.index"))
+        let reopened = await ActivityHistory.load(home: home)
+        XCTAssertEqual(reopened.interrupted?.review?.outcome, .uncertain)
+        XCTAssertTrue(reopened.records.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: receipt.original.path))
+    }
+
     func testFolderTicketSurvivesJournalRecoveryAndArchiveReload() async throws {
         let home = try fixture()
         try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
         let history = await ActivityHistory.load(home: home)
         let batch = try history.startBatch(source: "Browser Privacy", planned: 1)
-        let record = try moveCache(home)
+        let record = try CleanupJournal.$current.withValue(batch) { try moveCache(home) }
         batch.record(record)
         let resumed = await ActivityHistory.load(home: home)
         XCTAssertEqual(resumed.interrupted?.recorded, 1)
+        XCTAssertNil(resumed.interrupted?.review)
         let reopened = await ActivityHistory.load(home: home)
         XCTAssertNil(reopened.warning)
         let receipt = try XCTUnwrap(reopened.records.first?.recovery)

@@ -33,6 +33,101 @@ final class ActivityHistoryTests: XCTestCase {
         return reloaded
     }
 
+    private func interrupt(moved: Bool = true) async throws -> (URL, URL, URL) {
+        let (home, earlier) = try scenario()
+        let source = earlier.original
+        let bin = earlier.trashed.deletingLastPathComponent()
+        let target = bin.appending(path: "Report #1 3.pdf")
+        try contents.write(to: source)
+        let history = await ActivityHistory.load(home: home)
+        let log = try history.startBatch(source: "Downloads", planned: 2)
+        let path = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        _ = try CleanupJournal.$current.withValue(log) {
+            try TrashRecovery.record(source, bin: bin) { original in
+                let data = try Data(contentsOf: path)
+                let (_, entries, pending) = try CleanupJournal.decode(data)
+                XCTAssertTrue(entries.isEmpty)
+                XCTAssertEqual(pending?.path, source.path)
+                XCTAssertNil(data.range(of: contents))
+                guard moved else { return nil }
+                try self.fm.moveItem(at: original, to: target)
+                return target
+            }
+        }
+        // Simulate termination during the result append.
+        let handle = try FileHandle(forWritingTo: path)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{\"kind\":".utf8))
+        try handle.close()
+        return (home, source, target)
+    }
+
+    func testInterruptedMoveMatchesObjectDespiteRenameAndRequiresFreshReview() async throws {
+        let (home, source, target) = try await interrupt()
+        let history = await ActivityHistory.load(home: home)
+        XCTAssertNil(history.warning)
+        XCTAssertEqual(history.interrupted?.review?.outcome, .verified)
+        XCTAssertEqual(history.interrupted?.recorded, 1)
+        let receipt = try XCTUnwrap(history.records.first?.recovery)
+        XCTAssertEqual(receipt.trashed, target)
+        XCTAssertFalse(fm.fileExists(atPath: source.path))
+        let reopened = await ActivityHistory.load(home: home)
+        XCTAssertEqual(reopened.records.compactMap(\.recovery).map(\.id), [receipt.id])
+        XCTAssertEqual(try RecoverySession.review(reopened, cleanupID: nil, ignoring: .init()).first?.items.first?.ready?.id, receipt.id)
+        try Data("New version".utf8).write(to: source)
+        XCTAssertThrowsError(try receipt.restore())
+        XCTAssertEqual(try Data(contentsOf: source), Data("New version".utf8))
+        XCTAssertEqual(try Data(contentsOf: target), contents)
+    }
+
+    func testUnfinishedAndUncertainMovesAreNeverReplayedOrMadeRestorable() async throws {
+        let (home, original, _) = try await interrupt(moved: false)
+        let untouched = await ActivityHistory.load(home: home)
+        XCTAssertEqual(untouched.interrupted?.review?.outcome, .atSource)
+        XCTAssertTrue(untouched.records.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: original), contents)
+        for reason in ["changed", "linked", "ignored", "occupied", "missing", "replaced bin"] {
+            let (home, source, target) = try await interrupt()
+            var ignored = IgnoreList()
+            switch reason {
+            case "changed": try Data("modified".utf8).write(to: target)
+            case "linked": try fm.linkItem(at: target, to: home.appending(path: "Other"))
+            case "ignored": ignored.insert(source)
+            case "occupied": try contents.write(to: source)
+            case "missing": try fm.moveItem(at: target, to: home.appending(path: "Elsewhere"))
+            default:
+                let bin = target.deletingLastPathComponent()
+                let swapped = home.appending(path: "Old")
+                try fm.moveItem(at: bin, to: swapped)
+                try fm.createSymbolicLink(at: bin, withDestinationURL: swapped)
+            }
+            let history = await ActivityHistory.load(home: home, ignoring: ignored)
+            XCTAssertEqual(history.interrupted?.review?.outcome, .uncertain, reason)
+            XCTAssertTrue(history.records.isEmpty, reason)
+            XCTAssertEqual(fm.fileExists(atPath: source.path), reason == "occupied")
+            let reopened = await ActivityHistory.load(home: home)
+            XCTAssertEqual(reopened.interrupted?.review?.outcome, .uncertain)
+        }
+    }
+
+    func testReplacedJournalPreventsTheMoveItself() async throws {
+        let (home, earlier) = try scenario()
+        let history = await ActivityHistory.load(home: home)
+        let log = try history.startBatch(source: "Downloads", planned: 1)
+        let path = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        try contents.write(to: earlier.original)
+        try contents.write(to: path, options: .atomic)
+        XCTAssertThrowsError(try CleanupJournal.$current.withValue(log) {
+            try TrashRecovery.record(earlier.original, bin: earlier.trashed.deletingLastPathComponent()) { _ in
+                XCTFail("Must save pending evidence first")
+                return nil
+            }
+        })
+        XCTAssertTrue(log.failed)
+        XCTAssertEqual(try Data(contentsOf: earlier.original), contents)
+        XCTAssertEqual(try Data(contentsOf: path), contents)
+    }
+
     func testInterruptedBatchRestoresOnlyRecordedResultsAndNeverReplays() async throws {
         let (home, receipt) = try scenario()
         let empty = await ActivityHistory.load(home: home)

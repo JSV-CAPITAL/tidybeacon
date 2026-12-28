@@ -105,6 +105,8 @@ struct HealthView: View {
                     HStack {
                         Text("Mac Health").font(.title2.bold())
                         HealthBadge(assessment: assessment)
+                        Spacer()
+                        Button("Alert Inbox") { workspace.monitorTab = .inbox }
                     }
                     Text(assessment.coverage).font(.callout).foregroundStyle(.secondary)
                 }
@@ -142,7 +144,7 @@ struct HealthView: View {
                 } else if health.notifications && health.paused {
                     Text("Notifications paused until \(health.pausedUntil.formatted(date: .omitted, time: .shortened)).")
                 }
-                Text("Checks run locally while TidyBeacon is open, even with its window closed. Each issue sends at most one notification per hour and must clear before another can be sent.")
+                Text("Health checks run locally while TidyBeacon is open. Health warnings are limited to one per episode and hour. Configure alerts after quitting separately in Alert Inbox.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(1)
         }

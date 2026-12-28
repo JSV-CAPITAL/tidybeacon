@@ -92,6 +92,7 @@ public struct BackgroundProtection: Sendable {
     private struct Record: Codable {
         var mode = Mode.off
         var status: Status?
+        var inbox: AlertInbox?
         // Older records had a single shared watermark. Resume those from each opt-in's anchor.
         var watches: [ProtectionCoverage.Target: Watch]?
         var partialIntegrity = false
@@ -125,6 +126,17 @@ public struct BackgroundProtection: Sendable {
     public var isChecking: Bool { occupied("helper") }
     public var mode: Mode { (try? read().record.mode) ?? .off }
     public var status: Status? { try? read().record.status }
+    public func inbox() throws -> AlertInbox? { try read().record.inbox }
+
+    public func saveInbox(_ value: AlertInbox?, replacing old: AlertInbox?) throws {
+        try update { record, _ in
+            guard record.inbox == old, value?.valid != false,
+                  value?.afterQuit != true || old?.afterQuit == true || record.mode == .enabled else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            record.inbox = value
+        }
+    }
 
     private func read() throws -> (record: Record, stamp: Stamp?) {
         let saved = try file.read()
@@ -132,7 +144,7 @@ public struct BackgroundProtection: Sendable {
         guard let data = saved.data, data.count <= Self.recordLimit else { throw CocoaError(.fileReadCorruptFile) }
         let record = try JSONDecoder().decode(Record.self, from: data)
         let reviews = record.status?.reviews ?? []
-        guard reviews.count <= 12, Set(reviews.map(\.id)).count == reviews.count,
+        guard record.inbox?.valid != false, reviews.count <= 12, Set(reviews.map(\.id)).count == reviews.count,
               Set(reviews.map(\.target)).count == reviews.count,
               reviews.allSatisfy({ (1...100_000).contains($0.count) && $0.scope.count == 32 && $0.target != .integrity })
         else { throw CocoaError(.fileReadCorruptFile) }
@@ -157,7 +169,9 @@ public struct BackgroundProtection: Sendable {
             record.mode = mode
             if mode == .off {
                 let old = record.status
-                record = Record()
+                record = Record(inbox: record.inbox)
+                record.inbox?.afterQuit = false
+                record.inbox?.deliveryFailed = false
                 if let old, old.flagged > 0 || old.integrityChanges > 0 {
                     record.status = Status(date: old.date, keepingAlertsFrom: old)
                 }
@@ -250,6 +264,47 @@ public struct BackgroundProtection: Sendable {
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
+    /// Deliver one generic notification for this pass. Re-read consent after waiting for macOS.
+    @MainActor
+    public func deliverAlerts(since start: Date, preferences: () -> [String: Any],
+                              authorized: () async -> Bool, send: () async throws -> Void) async throws {
+        func allowed() -> Bool {
+            let settings = preferences()
+            return settings["healthNotifications"] as? Bool == true &&
+                (settings["healthPausedUntil"] as? Date ?? .distantPast) <= .now &&
+                !Task.isCancelled && !occupied("instance")
+        }
+        guard allowed(), let owner = try InstanceLock(at: lock("helper")) else { return }
+        defer { withExtendedLifetime(owner) {} }
+        let (record, stamp) = try read()
+        guard record.mode == .enabled, let status = record.status, status.date >= start,
+              (0...900).contains(Date.now.timeIntervalSince(status.date)),
+              var inbox = record.inbox, inbox.afterQuit else { return }
+        let pending = AlertInbox.Kind.allCases.filter { kind in
+            guard inbox.due(kind) else { return false }
+            switch kind {
+            case .storage: return status.lowSpace
+            case .thermal: return status.thermalWarning
+            case .malware: return status.flagged > 0
+            case .integrity: return status.integrityChanges > 0
+            case .coverage: return status.incomplete
+            }
+        }
+        guard !pending.isEmpty else { return }
+        let permission = await authorized()
+        guard allowed(), try read().stamp == stamp else { return }
+        inbox.deliveryFailed = true
+        if permission {
+            do {
+                try await send()
+                inbox.sent(pending)
+                inbox.deliveryFailed = false
+            } catch is CancellationError { throw CancellationError() }
+            catch { /* Persist a redacted delivery warning for the next open. */ }
+        }
+        try saveInbox(inbox, replacing: record.inbox)
+    }
+
     func check(preferences: [String: Any], now: Date, freeBytes: Int64?, thermal: ProcessInfo.ThermalState,
                scanner: MalwareScanner, inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
         guard mode == .enabled, !occupied("instance"), let owner = try InstanceLock(at: lock("helper")) else { return }
@@ -274,6 +329,7 @@ public struct BackgroundProtection: Sendable {
         func save(finished: Bool = false) throws {
             var progress = result
             if !finished { progress.incomplete = true }
+            if finished { record.inbox?.observe(progress) }
             record.status = progress
             stamp = try update { saved, current in
                 guard current == stamp else { throw CancellationError() }

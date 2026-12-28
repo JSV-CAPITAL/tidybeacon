@@ -96,13 +96,14 @@ public struct ActivityHistory: Sendable {
     private static let limit = 10_000
     private static let lifetime: TimeInterval = 30 * 86_400
 
-    public static func load(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: Date = .now) async -> Self {
+    public static func load(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: Date = .now,
+                            ignoring ignored: IgnoreList = .init()) async -> Self {
         var history = Self(file: SupportFile(home: home, filename: "Activity.json"))
         do {
             let (stamp, data) = try history.file.read()
             history.stamp = stamp
             guard stamp != nil else {
-                history.recover(now: now)
+                history.recover(now: now, ignoring: ignored)
                 return history
             }
             guard let data else { throw CocoaError(.fileReadCorruptFile) }
@@ -121,7 +122,7 @@ public struct ActivityHistory: Sendable {
             if rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
                 history.save()
             }
-            history.recover(now: now)
+            history.recover(now: now, ignoring: ignored)
         } catch {
             history.readable = false
             history.pending = try? history.journal.read().stamp
@@ -135,20 +136,24 @@ public struct ActivityHistory: Sendable {
         return try CleanupJournal(file: journal, source: source, planned: planned)
     }
 
-    private mutating func recover(now: Date) {
+    private mutating func recover(now: Date, ignoring ignored: IgnoreList) {
         do {
             let (stamp, data) = try journal.read()
             guard let stamp else { return }
             pending = stamp
             guard let data else { throw SupportFile.Failure.storage }
-            let (header, entries) = try CleanupJournal.decode(data)
+            let (header, entries, move) = try CleanupJournal.decode(data)
             // A crash after archive replacement but before journal removal must not duplicate receipts.
             if header.id != lastBatch, now.timeIntervalSince(header.date) < Self.lifetime {
                 var checked = entries
                 for i in checked.indices { try checked[i].reopen(home: file.home) }
                 guard Set(records.map(\.id)).isDisjoint(with: checked.map(\.id)) else { throw SupportFile.Failure.stale }
+                let review = move.map { item in
+                    let outcome = item.reconcile(home: file.home, ignoring: ignored, date: header.date, entries: &checked)
+                    return InterruptedCleanup.Review(path: item.path, outcome: outcome)
+                }
                 interrupted = InterruptedCleanup(source: header.source, date: header.date,
-                                                 planned: header.planned, recorded: entries.count)
+                                                 planned: header.planned, recorded: checked.count, review: review)
                 lastBatch = header.id
                 insert(checked, now: now)
                 guard save() else { return }

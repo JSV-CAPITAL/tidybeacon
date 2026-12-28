@@ -100,6 +100,7 @@ enum MonitorTab: String, CaseIterable {
     case apps = "Running Apps"
     case network = "Network"
     case health = "Health"
+    case inbox = "Alert Inbox"
     case storage = "Storage"
     case diagnostics = "Disk Health"
     case devices = "Devices"
@@ -122,6 +123,7 @@ struct Monitor: View {
             case .apps: AppUsageView(health: metrics.health)
             case .network: NetworkView(metrics: metrics)
             case .health: HealthView(metrics: metrics)
+            case .inbox: AlertInboxView(metrics: metrics)
             case .storage: StorageTrendView(metrics: metrics)
             case .diagnostics: DiskDiagnosticsView(metrics: metrics).tint(.ocean)
             case .devices: ConnectedDevicesView(metrics: metrics).tint(.ocean)

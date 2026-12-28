@@ -105,6 +105,11 @@ struct MenuMonitor: View {
                     }
                 }.accessibilityElement(children: .combine)
             }.buttonStyle(.plain).disabled(workspace.locked).help("Review helper alerts and monitoring coverage")
+            if let inbox = metrics.health.inbox {
+                Button { open(.inbox) } label: {
+                    Label("Alert Inbox · \(inbox.entries.filter { $0.pending(at: .now) }.count) pending", systemImage: "bell")
+                }.buttonStyle(.plain).disabled(workspace.locked)
+            }
             DeviceSummary(monitor: metrics.devices, locked: workspace.locked) { open(.devices) }
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()

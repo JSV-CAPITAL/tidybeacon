@@ -25,14 +25,14 @@ def build(root):
     return binary
 
 
-def bundle(home, identifier, binary, version):
+def bundle(home, identifier, binary, version, *, accessory=False):
     app = home / f"Fixture{version}.app"
     exe = app / "Contents/MacOS/TidyBeacon"
     exe.parent.mkdir(parents=True)
     shutil.copy(binary, exe)
     info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=exe.name, CFBundlePackageType="APPL",
                 CFBundleVersion=str(version), CFBundleShortVersionString=f"0.{version}.0",
-                NSPrincipalClass="NSApplication", LSUIElement=version == 40)
+                NSPrincipalClass="NSApplication", LSUIElement=accessory)
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--sign", "-", "--timestamp=none", app], check=True)
     return exe
@@ -57,8 +57,11 @@ def exercise(home, binary, mode):
     support = home / "Library/Application Support"
     support.mkdir(parents=True)
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=os.environ["TMPDIR"], PATH="/usr/bin:/bin")
-    old = bundle(home, identifier, binary, 40)
-    new = bundle(home, identifier, binary, 41)
+    current = int(plistlib.loads(Path("Resources/Info.plist").read_bytes())["CFBundleVersion"])
+    require(current > 1, "Expected an upgrade candidate")
+    old = bundle(home, identifier, binary, current - 1, accessory=True)
+    new = bundle(home, identifier, binary, current)
+    print(f"Checking {mode} with fixture builds {current - 1} and {current}", flush=True)
     children = {}
 
     def launch(exe, role):
