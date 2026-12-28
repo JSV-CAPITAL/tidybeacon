@@ -11,6 +11,7 @@ final class Workspace {
                 showingEnvironments = false
             }
             if page != .startup { startupOwner = nil }
+            if oldValue == .files && page != .files { reviewingCaptures = false }
             if oldValue == .downloads && page != .downloads { showingInstallers = false }
             if oldValue == .ai && page != .ai { showingAssistants = false }
             if oldValue != page { reviewTool = nil }
@@ -19,6 +20,7 @@ final class Workspace {
             if page != .activity { showingRecovery = false }
         }
     }
+    var reviewingCaptures = false
     var showingInstallers = false
     var startupOwner: URL?
     var showingRecovery = false
@@ -218,6 +220,8 @@ final class Workspace {
     var count = 0
     var busy: Page?
     var moving = false
+    private(set) var previewChecks = [CareCheck]()
+    private(set) var previewSpace: SpaceProgress?
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
@@ -282,8 +286,13 @@ final class Workspace {
         return false
     }
 
-    func chooseFolder(_ page: Page) {
+    func chooseFolder(_ page: Page, captures: Bool = false) {
         guard !locked else { return }
+        if captures && picks[.files]?.isEmpty == false {
+            self.page = .files
+            error = "Review or clear your Large & Old selection before choosing a screen capture folder."
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -292,11 +301,15 @@ final class Workspace {
         panel.message = page == .cloud ? "Choose a folder in iCloud Drive, Google Drive, Dropbox or OneDrive." :
             page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
+        if captures {
+            panel.message = "Choose a local folder such as Desktop to review screenshots and screen recordings."
+            panel.prompt = "Find Screen Captures"
+        }
         if panel.runModal() == .OK, let folder = panel.url {
             switch page {
             case .duplicates: start(.duplicates(folder))
             case .similar: start(.similar(folder))
-            case .files: start(.files(folder))
+            case .files: start(.files(folder), captures: captures || reviewingCaptures)
             case .cloud: scanCloud(folder)
             default: explore(folder)
             }
@@ -312,10 +325,11 @@ final class Workspace {
         }
     }
 
-    func start(_ scope: Scope) {
+    func start(_ scope: Scope, captures: Bool = false) {
         runScan(scope.page) { scanner, progress in
             try scanner.scan(scope, progress: progress)
         } receive: { report in
+            if scope.page == .files { self.reviewingCaptures = captures }
             self.reports[scope.page] = report
             self.picks[scope.page] = [:]
         }
@@ -453,9 +467,9 @@ final class Workspace {
         if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
     }
 
-    func scanLibrary() {
+    func scanLibrary(dates: Range<Date>? = nil, continuing next: PhotoLibrary.Batch? = nil) {
         runScan(.photos) { _, progress in
-            try await LibraryScan.scan(progress: progress)
+            try await LibraryScan.scan(dates: dates, continuing: next, progress: progress)
         } receive: {
             self.libraryScan = $0
             self.libraryPicks.removeAll()
@@ -469,7 +483,7 @@ final class Workspace {
         beginOperation("Verifying images with Apple Photos")
         Task {
             do {
-                try await PhotoLibrary.delete(groups: scan.groups.map { $0.compactMap(\.asset) }, selected: ids)
+                try await scan.delete(selected: ids)
                 libraryScan = nil
                 libraryPicks.removeAll()
                 await finish([ActivityRecord(.photos, title: "\(ids.count) \(ids.count == 1 ? "image" : "images") in Apple Photos")])
@@ -619,7 +633,21 @@ final class Workspace {
         let id = UUID()
         token = id
         let job = Task.detached(priority: .userInitiated) { [self, scanner] in
-            try await operation(scanner) { phase, count in
+            var active = scanner
+            if destination == .overview || destination == .space {
+                active.onPreview = { [weak self] preview in
+                    Task { @MainActor in
+                        guard let self, self.token == id else { return }
+                        switch preview {
+                        case .check(let reading):
+                            self.previewChecks.append(reading)
+                        case .space(let reading):
+                            if reading.files > (self.previewSpace?.files ?? 0) { self.previewSpace = reading }
+                        }
+                    }
+                }
+            }
+            return try await operation(active) { phase, count in
                 Task { @MainActor in
                     if self.token == id { self.phase = phase; self.count = count }
                 }
@@ -636,11 +664,17 @@ final class Workspace {
             }
             catch { if !(error is CancellationError) { failed?(); self.error = error.localizedDescription } }
             retrying = nil
-            scanTask = nil
-            busy = nil
-            startedAt = nil
-            token = nil
+            finishScan()
         }
+    }
+
+    private func finishScan() {
+        token = nil
+        previewChecks = []
+        previewSpace = nil
+        scanTask = nil
+        busy = nil
+        startedAt = nil
     }
 
     func cancel() {
@@ -650,10 +684,7 @@ final class Workspace {
             coverageNotice = "\(retrying.rawValue) retry cancelled. Previous results and selections kept."
             self.retrying = nil
         }
-        scanTask = nil
-        self.busy = nil
-        startedAt = nil
-        token = nil
+        finishScan()
         scanNotice = ScanNotice(page: busy, cancelled: true)
     }
 
@@ -1122,7 +1153,7 @@ final class Metrics {
             if samples.count > 300 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= 20 { refresh() }
             health.growth = trends.alert
-            if let latest { health.check(latest, freeBytes: disk?.available, diskUpdated: updated) }
+            if let latest { health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume) }
             try? await Task.sleep(for: .seconds(2))
         }
     }

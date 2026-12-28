@@ -12,6 +12,24 @@ final class DuplicatesTests: XCTestCase {
         return try XCTUnwrap(FileItem.capture(url))
     }
 
+    func testLargeCandidatesNeedWholeFileEqualityEvenWhenBothEndsMatch() throws {
+        let root = try fixture()
+        var data = Data(repeating: 33, count: 4 * 1024 * 1024)
+        let copy = try file(root, "a", data)
+        let same = try file(root, "b", data)
+        data[data.count / 2] = 88
+        let middle = try file(root, "middle", data)
+        data[0] = 9
+        let front = try file(root, "front", data)
+        data[data.count - 1] = 11
+        let back = try file(root, "back", data)
+        let missing = try file(root, "gone", data)
+        try FileManager.default.removeItem(at: missing.url)
+        let result = try Duplicates.find(in: [copy, same, middle, front, back, missing])
+        XCTAssertEqual(result.groups, [[copy, same]])
+        XCTAssertEqual(result.skipped, 1)
+    }
+
     func testGroupsByContentAndOrdersBySavingsThenAgeAndPath() throws {
         let dir = try fixture()
         let small = Data("abcd".utf8)

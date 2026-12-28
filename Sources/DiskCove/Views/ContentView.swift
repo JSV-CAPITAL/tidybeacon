@@ -24,7 +24,7 @@ struct ContentView: View {
                     switch workspace.page {
                     case .overview:
                         if let report = workspace.care, workspace.showingSummary {
-                            CareSummary(workspace: workspace, report: report).id(report.date)
+                            CareSummary(workspace: workspace, report: report, metrics: metrics).id(report.date)
                         } else { Overview(workspace: workspace, metrics: metrics) }
                     case .space: Explorer(workspace: workspace)
                     case .assistant: AssistantView(workspace: workspace, metrics: metrics)

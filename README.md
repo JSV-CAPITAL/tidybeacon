@@ -25,7 +25,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build number requests a normal quit from older copies. If the running copy is moving files or saving results, wait for it to finish and launch the newer build again. The small lock file in Application Support is reusable. macOS releases its lock when the app exits.
 
-## Getting around in 0.37.0
+## Getting around in 0.38.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -118,6 +118,8 @@ Nothing is selected automatically. The review sheet lists every selection, inclu
 ## Space Explorer
 
 Choose **Scan Startup Disk**, a connected local drive or **Choose Folder** (⌘O). macOS may request access. The map measures allocated blocks without opening file contents. External drives and protected locations are read-only. Links, online-only items, nested volumes and some system locations are excluded. Hard links are counted once. Skipped paths and unaccounted space help explain differences from reported usage. Shared APFS storage and snapshots can also affect totals.
+
+While the scan runs, **Measured so far** shows a partial category map, the file count, allocated bytes and skips. These values come from the same inventory as the final map. The preview has no file actions. Canceling discards it.
 
 Drill into folders on the map or in the list. Open **Categories** to see estimated totals based on paths and file types and go to the relevant review. The largest-files view lists up to 1,000 items. Very large scans keep a summary and let you rescan a folder to see more detail. Scanning the startup disk skips other users’ private homes, selected system databases and common credential folders. Use Quick Look on eligible documents or media, or reveal an item in Finder.
 
@@ -364,6 +366,10 @@ App Updates saves remaining app paths, bundle IDs, sources and version pairs on 
 
 While TidyBeacon runs, Smart Care and the menu bar flag low space, sustained CPU load, serious or critical thermal state, and memory pressure events reported by macOS. Click the health status to see guidance. TidyBeacon takes no automatic cleanup or process actions.
 
+**Mac Health** ranks current issues across Smart Care and the menu bar, with urgent drive, malware and thermal warnings first. Open **Health** for evidence and the relevant review. The summary uses existing readings and scan results. It distinguishes limited, unavailable and expired evidence from a check that completed without alerts. Optional checks that are off or have never run do not lower your standing.
+
+Live readings expire in 10–45 seconds depending on the source. Device conditions and scan results expire after 24 hours. A confirmed improvement can appear for 15 minutes in the current session when comparable readings show that an alert cleared. It does not establish what caused the change.
+
 Free space is refreshed about every 20 seconds. The default warning is below 20 GB and clears at 22 GB. CPU must stay at or above 90% for a minute. It clears at 80% or below. Sleep or a long gap interrupts that minute. **Listening** means no memory pressure event has been observed yet.
 
 macOS notifications are off by default. Enable them under **System Monitor → Health**. Snooze for one hour or switch them off at any time. Each issue is announced once per continuous episode while running, and at most once an hour across launches. Settings and notification times stay on this Mac. Quitting stops these notifications and main-app checks until the next launch. The optional protection helper has separate controls.
@@ -416,6 +422,8 @@ To include eligible items in a manual Smart Scan, choose **Scan Options → Othe
 
 ## Smart Scan and file review
 
+Smart Scan shows completed checks as results arrive, including partial and unavailable checks. Counts can overlap, so the preview does not add their estimates together. Wait for the final review to choose an action. Canceling discards the preview. A targeted retry shows only the checks being refreshed and preserves the prior report if canceled.
+
 Open **Scan Coverage** from the Smart Scan results or Assistant. Incomplete checks come first. Expand **Folder coverage** to distinguish confirmed denials from ignored, unavailable and excluded content. Review permissions in System Settings only if needed. You can also finish without granting access. The guide links to the same settings.
 
 **Retry** refreshes one check and lists any related checks that share its inventory. Folder comparisons run together and refresh Advanced Cleanup when enabled. Startup checks and enabled helpers share one scan. **Retry Online** uses the same enabled update sources. A retry keeps the full scan date and marks the time of each refreshed check. Cancelling a retry keeps the previous report. File selections carry over only when the item, its category and any retained copy still match. Refreshing helpers or app updates clears those task selections for review. Use a fresh Smart Scan to apply changed options or include a disabled check.
@@ -452,11 +460,19 @@ The image scan covers single-frame JPEG, PNG, HEIC, HEIF and WebP files supporte
 
 **Screenshots only** filters similar screenshot groups. TidyBeacon uses Photos metadata, Spotlight or common screenshot filename prefixes. **Select Extras** selects the other eligible images in visible groups you haven’t started. Switching preferences won’t replace existing choices. The review includes selections hidden by a filter. Group estimates use allocated bytes for local files. Moving them to Trash leaves that space occupied.
 
+### Screen Captures
+
+Open **Storage → Screen Captures** or switch to **Screen Captures** in **Large & Old**. Choose a local folder to review individual screenshots and screen recordings, including files without a similar copy. Filter by modification date, search paths or show only recordings using at least 100 MB on disk. Both dates are included.
+
+**Capture tag** and **Name match** explain how a file was identified. Common English filename patterns are a fallback and can miss renamed or localized captures or match an unrelated file. Preview files before selecting them. The regular file review, confirmation and recoverable Trash rules apply.
+
 ### Apple Photos
 
 Choose **Storage → Apple Photos → Scan Apple Photos**. This is a separate, manual PhotoKit request. Smart Scan and background checks never ask for Photos access. If access is denied, review **System Settings → Privacy & Security → Photos** or choose a folder in Similar Images.
 
-The scan compares up to 10,000 recent accessible images using local previews with network downloads disabled. It skips hidden photos, low-detail images and unavailable previews. Favorites, edits, bursts, Live Photos and unsupported formats cannot be selected for removal. Media sizes appear when Photos provides them and do not predict space freed on this Mac.
+Choose all dates or an inclusive creation date range. Undated images appear only with all dates. Each batch covers up to 10,000 accessible images, newest first. **Scan Older** continues through the same library snapshot and replaces the current results. You must confirm before clearing any selections. **Rescan** starts over. Coverage includes the batch position and skipped images. Comparisons stay within one batch, and crowded preview searches consider up to 128 recent candidates per bucket.
+
+Similar matches use local previews. Within those groups, **exact** matches require identical local original bytes. The scan requests no iCloud downloads. It limits original checks to 32 MiB per image, 512 requests and a conservative 512 MiB budget per batch. Missing or unchecked originals cannot establish an exact match. Low-detail or unavailable previews can be skipped. Favorites, edits, bursts, Live Photos and unsupported formats cannot be selected for removal. Each exact set must keep a copy, even in a group that includes similar images. Media sizes do not predict space freed on this Mac.
 
 **Review Removal** shows images to keep and remove together. You must acknowledge the sync warning before choosing **Remove from Photos**. TidyBeacon rechecks affected images, permissions and retained matches before submitting a change to Photos. It never edits the library package. With iCloud Photos, removals can affect every synced device. Check **Recently Deleted** in Photos for recovery. TidyBeacon’s Trash and Recovery Center cannot restore library photos. Successful requests record a count in Activity without photo names or library identifiers.
 
@@ -563,6 +579,6 @@ swift test -Xswiftc -warnings-as-errors
 ./script/build_and_run.sh --verify
 ```
 
-For a larger local check, run `DISKCOVE_BENCHMARK=1 swift test -c release --filter ScanPerformanceTests`. The test creates 10,000 temporary files, checks 100 duplicate pairs and excludes a partial download. It prints elapsed times for Space Explorer, Smart Scan and cancellation during enumeration and comparison. The default test uses 600 files. Timing depends on the Mac and current workload. Cancellation timings start at the scanner’s progress callback and exclude UI latency.
+For a larger local check, run `DISKCOVE_BENCHMARK=1 swift test -c release --filter ScanPerformanceTests`. The test creates 10,000 temporary files and checks 100 duplicate pairs. The read-only map also measures a partial download, which Smart Scan excludes from file review. The test times the first preview and completion of Space Explorer and the offline Smart Scan workflow, plus cancellation during enumeration and comparison. The default test uses 600 files. Timing depends on the Mac and current workload. Cancellation timings start at the scanner’s progress callback and exclude UI latency.
 
 See [artwork provenance](Resources/Artwork.md) and the [MIT license](LICENSE).

@@ -68,14 +68,10 @@ final class HealthMonitor {
         }
     }
     private var growthSince: Date?
-    var alertCount: Int { active.count + (growth == nil ? 0 : 1) + incidents.active.count }
-    var summary: String {
-        if growth != nil && alertCount == 1 { return "Storage growth" }
-        if processAdvice != nil && alertCount == 1 { return "App needs review" }
-        if let issue = active.keys.first, alertCount == 1 { return issue.rawValue }
-        if alertCount > 1 { return "\(alertCount) active alerts" }
-        return checked == nil ? "Checking…" : "No active alerts"
-    }
+    private(set) var liveReadings = [MacHealth.Item]()
+    private(set) var observedChanges = MacHealth.Changes()
+    var driveReading: MacHealth.Item?
+    var batteryReading: MacHealth.Item?
     var paused: Bool { pausedUntil > (checked ?? .now) }
     private var pressureLevel: CarePerformance.Pressure {
         let level: CarePerformance.Pressure
@@ -129,7 +125,7 @@ final class HealthMonitor {
         }
     }
 
-    func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date? = nil, now: Date = .now) {
+    func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date?, volume: UUID?, now: Date = .now) {
         latest = sample
         if quit != nil { compareQuit(sample) }
         watch.sample(at: now, freeBytes: freeBytes, limitGB: limitGB, cpu: sample.cpu, thermal: sample.thermal,
@@ -141,6 +137,10 @@ final class HealthMonitor {
             saveTimeline()
         }
         if watch.active != active { active = watch.active }
+        liveReadings = MacHealth.live(alerts: Set(active.keys), cpu: sample.cpu, heat: sample.thermal,
+                                      pressure: pressureLevel, sampleDate: sample.date, free: freeBytes,
+                                      diskDate: diskUpdated, limitGB: limitGB)
+        observedChanges.observe(liveReadings, limitGB: limitGB, volume: volume, at: now)
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
         if growth != nil, let growthSince {
             notify("growth", title: "Storage growth",

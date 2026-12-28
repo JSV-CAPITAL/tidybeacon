@@ -115,6 +115,14 @@ private struct NestedFolders {
     }
 }
 
+/// Measured so far, using the same de-duplicated allocated blocks as the completed map.
+public struct SpaceProgress: Sendable {
+    public let files: Int
+    public let measured: Int64
+    public let categories: [SpaceCategory: Int64]
+    public let skipped: Int
+}
+
 /// Read-only inventory. This is deliberately separate from movable file reports.
 public struct SpaceInventory: Sendable {
     public let root: URL
@@ -168,7 +176,8 @@ public struct SpaceInventory: Sendable {
     }
 
     init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
-         tracking: TrackedFolder? = nil, progress: @Sendable (String, Int) -> Void) throws {
+         tracking: TrackedFolder? = nil, preview: (@Sendable (ScanPreview) -> Void)? = nil,
+         progress: @Sendable (String, Int) -> Void) throws {
         try Task.checkCancellation()
         guard url.isFileURL, (url.host() ?? "").isEmpty, !url.pathComponents.contains(".."),
               !rules.contains(url), !Walk.protectedRoot(url),
@@ -187,7 +196,7 @@ public struct SpaceInventory: Sendable {
            total >= free, free >= 0 { used = Int64(total - free) }
         else { used = nil }
         var walk = Walk(device: info.st_dev, rules: rules, hasRules: !rules.paths.isEmpty,
-                        volume: wholeVolume, budget: detailBudget, tracking: tracking)
+                        volume: wholeVolume, budget: detailBudget, tracking: tracking, preview: preview)
         let parts = url.pathComponents
         let rootCategory = parts.indices.dropFirst(wholeVolume ? parts.count : 1).reduce(nil as SpaceCategory?) {
             SpaceCategory.folder(parts[$1], in: parts[$1 - 1], parent: $0)
@@ -257,7 +266,7 @@ public struct SpaceInventory: Sendable {
 
 public extension Scanner {
     func explore(_ url: URL, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SpaceInventory {
-        try SpaceInventory(url, home: home, rules: ignored, progress: progress)
+        try SpaceInventory(url, home: home, rules: ignored, preview: onPreview, progress: progress)
     }
 }
 
@@ -268,6 +277,9 @@ private struct Walk {
     let volume: Bool
     var budget: Int
     let tracking: TrackedFolder?
+    let preview: (@Sendable (ScanPreview) -> Void)?
+    var measuredFiles = 0
+    var nextPreview = ContinuousClock.Instant.now
     private static let owner = getuid()
     var snapshot = EnvironmentSnapshot()
     var ambiguous = 0
@@ -392,6 +404,17 @@ private struct Walk {
                 let kind = category ?? SpaceCategory.file(ext)
                 guard allocated <= Int64.max - categories[kind, default: 0] else { throw SpaceInventory.Failure.changed }
                 categories[kind, default: 0] += allocated
+                if let preview {
+                    measuredFiles += 1
+                    if (measuredFiles == 1 || measuredFiles.isMultiple(of: 128)), ContinuousClock.now >= nextPreview {
+                        guard let bytes = CleanupOutcome.total(categories.values.lazy.map { Optional($0) }) else {
+                            throw SpaceInventory.Failure.changed
+                        }
+                        preview(.space(.init(files: measuredFiles, measured: bytes, categories: categories, skipped: skipped)))
+                        nextPreview = .now + .milliseconds(150)
+                        try Task.checkCancellation()
+                    }
+                }
                 let previewable = kind == .documents || kind == .media
                 let reviewable = category == nil && (previewable || ExplorerSelection.archives.contains(ext)) &&
                     !name.hasPrefix(".") && FileItem.eligible(info)

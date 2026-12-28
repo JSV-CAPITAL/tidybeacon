@@ -24,8 +24,32 @@ public enum Duplicates {
         var groups: [[FileItem]] = []
         var skipped = 0
         var examined = 0
-        for candidates in sizes.values {
+        for filesBySize in sizes.values {
             try Task.checkCancellation()
+            var candidates = filesBySize
+            if filesBySize.count > 1, let size = filesBySize.first?.size, size >= 4 * 1024 * 1024 {
+                // Reject obvious mismatches cheaply. A sample never establishes a match.
+                var samples = [SHA256.Digest: [FileItem]]()
+                for file in filesBySize {
+                    do {
+                        let digest = try withFile(file) { handle, _ in
+                            var hash = SHA256()
+                            for offset in [Int64(0), size - 32_768] {
+                                try Task.checkCancellation()
+                                guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
+                                      let data = try? handle.read(upToCount: 32_768), data.count == 32_768
+                                else { throw Unreadable(item: file) }
+                                hash.update(data: data)
+                            }
+                            return hash.finalize()
+                        }
+                        samples[digest, default: []].append(file)
+                    } catch is Unreadable { skipped += 1 }
+                }
+                candidates = samples.values.filter { $0.count > 1 }.flatMap { $0 }
+                examined += filesBySize.count - candidates.count
+                progress(examined)
+            }
             var buckets: [SHA256.Digest: [FileItem]] = [:]
             var identities = Set<Identity>()
             for file in candidates {

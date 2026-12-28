@@ -69,7 +69,7 @@ enum Page: String, Identifiable, CaseIterable {
         case .cleanup: "cache logs installers clutter junk smart insights explain this item"
         case .space: "disk map storage folder what grew baselines nested folders volume external drive SSD USB"
         case .downloads: "installers archives documents source app browser origin"
-        case .files: "big files unused last used"
+        case .files: "big files unused last used screenshots screen captures screen recordings"
         case .duplicates: "identical files copies"
         case .similar: "photos pictures screenshots quality resolution sharpness folder"
         case .photos: "photo library similar images icloud pictures screenshots"

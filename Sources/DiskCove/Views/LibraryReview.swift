@@ -3,30 +3,67 @@ import CoveCore
 
 struct LibraryReview: View {
     let workspace: Workspace
+    private enum Action: String {
+        case close = "Close Results", rescan = "Rescan", next = "Scan Older"
+    }
+
     @State private var replacing = false
+    @State private var pending = Action.rescan
+    @State private var chooseDates = false
+    @State private var start = Calendar.current.date(byAdding: .year, value: -1, to: .now) ?? .now
+    @State private var end = Date.now
+    @State private var coverage = false
+
+    private var dates: Range<Date>? {
+        chooseDates ? PhotoLibrary.dateRange(from: start, through: end) : nil
+    }
+
+    private func perform(_ action: Action, scan: LibraryScan) {
+        switch action {
+        case .close:
+            workspace.libraryScan = nil
+            workspace.libraryPicks.removeAll()
+        case .rescan:
+            workspace.scanLibrary(dates: scan.batch.dates)
+        case .next:
+            if let next = scan.batch.next { workspace.scanLibrary(continuing: next) }
+        }
+    }
+
+    private func control(_ action: Action, scan: LibraryScan) -> some View {
+        Button(action.rawValue) {
+            if workspace.libraryPicks.isEmpty { perform(action, scan: scan) }
+            else { pending = action; replacing = true }
+        }.disabled(workspace.locked)
+    }
+
+    private func scope(_ batch: PhotoLibrary.Batch) -> String {
+        let first = batch.positions.isEmpty ? 0 : batch.positions.lowerBound + 1
+        let page = "\(first.formatted())–\(batch.positions.upperBound.formatted()) of \(batch.total.formatted())"
+        guard let dates = batch.dates else { return "All dates · \(page)" }
+        let last = dates.upperBound.addingTimeInterval(-1)
+        return "\(dates.lowerBound.formatted(date: .abbreviated, time: .omitted)) – \(last.formatted(date: .abbreviated, time: .omitted)) · \(page)"
+    }
 
     var body: some View {
         if let scan = workspace.libraryScan {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("\(scan.groups.count.formatted()) groups · \(scan.examined.formatted()) checked").font(.headline)
-                    Text("· \(scan.skipped.formatted()) skipped").foregroundStyle(.secondary)
-                        .help("Unavailable local previews, unsupported and low-detail images are skipped.")
+                    Text(scope(scan.batch)).font(.headline)
                     Spacer()
-                    Button("Close Results") {
-                        workspace.libraryScan = nil
-                        workspace.libraryPicks.removeAll()
-                    }.disabled(workspace.locked)
-                    Button("Rescan") {
-                        if workspace.libraryPicks.isEmpty { workspace.scanLibrary() }
-                        else { replacing = true }
-                    }.disabled(workspace.locked)
+                    if scan.batch.next != nil { control(.next, scan: scan) }
+                    control(.rescan, scan: scan)
+                    control(.close, scan: scan)
                 }
-                if scan.limited || scan.truncated {
-                    Label(scan.limited ? "Limited Photos access. Only allowed photos within the scan limit were checked."
-                          : "Only the newest 10,000 accessible images were checked.", systemImage: "info.circle")
-                        .foregroundStyle(.secondary).font(.callout)
+                HStack {
+                    Text("\(scan.groups.count.formatted()) preview groups · \(scan.originals.count.formatted()) exact sets · \(scan.skipped.formatted()) previews skipped")
+                    Spacer()
+                    Button("Coverage…") { coverage = true }.popover(isPresented: $coverage) {
+                        LibraryCoverage(scan: scan)
+                    }
                 }
+                Text((scan.limited ? "Limited Photos access. " : "") + "Only this batch was compared. Exact sets share original bytes. Keep one in each set. Other matches use previews only.")
+                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
                 if scan.groups.isEmpty {
                     ContentUnavailableView("No similar groups in the images checked", systemImage: "photo.stack",
                         description: Text("Photos without a usable local preview are skipped. Library scans never request iCloud downloads."))
@@ -35,7 +72,7 @@ struct LibraryReview: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(workspace.libraryPicks.count.formatted()) selected in Photos").font(.headline)
-                            Text("Sizes reflect media, not local savings. Removals can sync across devices.")
+                            Text("Media sizes can differ from local savings. Removal can sync across devices.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -46,24 +83,51 @@ struct LibraryReview: View {
                     }
                 }
             }.id(scan.date)
-            .confirmationDialog("Rescan and clear your photo selections?", isPresented: $replacing, titleVisibility: .visible) {
-                Button("Rescan") { workspace.scanLibrary() }
+            .confirmationDialog("Clear your photo selections and continue?", isPresented: $replacing, titleVisibility: .visible) {
+                Button(pending.rawValue) { perform(pending, scan: scan) }
                 Button("Cancel", role: .cancel) {}
             }
         } else {
             VStack(spacing: 16) {
                 ScanEmblem(symbol: Page.photos.icon)
                 Text("Find similar photos and screenshots").font(.title.bold())
-                Text("Compare local previews from up to 10,000 recent images in Apple Photos. Favorites, edits, Live Photos and other protected images stay in place.")
+                Text("Compare local previews in batches of 10,000, newest first. Matching previews can be checked against local originals. Favorites, edits and Live Photos stay protected.")
                     .frame(maxWidth: 435)
                 Text("Photos may ask for read and write access. Nothing changes until you review and confirm. Removing a photo can affect every device using iCloud Photos.")
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
-                Button("Scan Apple Photos") { workspace.scanLibrary() }
-                    .buttonStyle(BeaconButton()).controlSize(.large).disabled(workspace.locked)
+                Toggle("Choose a creation date range", isOn: $chooseDates).toggleStyle(.checkbox)
+                if chooseDates {
+                    HStack {
+                        DatePicker("From", selection: $start, displayedComponents: .date)
+                        DatePicker("Through", selection: $end, displayedComponents: .date)
+                    }.fixedSize()
+                    Text(dates == nil ? "Choose an end date on or after the start date." : "Includes both days. Photos without dates are excluded.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Scan Apple Photos") { workspace.scanLibrary(dates: dates) }
+                    .buttonStyle(BeaconButton()).controlSize(.large).disabled(workspace.locked || (chooseDates && dates == nil))
                 Label("No iCloud downloads requested", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
                 Button("Compare a local folder instead") { workspace.page = .similar }.buttonStyle(.link)
             }.multilineTextAlignment(.center).lineSpacing(3).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private struct LibraryCoverage: View {
+    let scan: LibraryScan
+
+    var body: some View {
+        let originals = scan.originals
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Comparison coverage").font(.headline)
+            Text("\(scan.examined.formatted()) images checked · \(scan.unavailable) local previews unavailable · \(scan.unsupported) unsupported or changed · \(scan.lowDetail) low detail")
+            Text("Each batch covers up to 10,000 accessible images. Matches can be missed across batches or in crowded groups where only the last 128 candidates per bucket are checked. Rescan starts over with the same dates.")
+            Divider()
+            Text("Original bytes").font(.headline)
+            Text("\(originals.checked) checked · \(originals.matchedImages) in exact sets · \(originals.protected) protected · \(originals.unavailable) unavailable or too large · \(originals.capped) over budget")
+            Text("Only eligible preview matches are compared. Each batch allows 512 local resource reads including repeat checks, up to 32 MiB each and 512 MiB total. Exact sets require matching bytes. Albums and Photos metadata can differ.")
+            Text("No iCloud downloads requested. Close Results to choose different dates.")
+        }.font(.callout).padding(18).frame(width: 400).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -83,13 +147,18 @@ struct LibraryConfirmation: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(groups.indices, id: \.self) { index in
-                        Text("Group \(index + 1)").font(.headline)
+                        Text("\(scan.originals.label(groups[index])) · \(index + 1)").font(.headline)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 14) {
                             ForEach(groups[index]) { item in
                                 let remove = item.asset.map { ids.contains($0.id) } == true
                                 VStack(alignment: .leading, spacing: 6) {
                                     PhotoPreview(file: item, large: false)
                                     Text(item.name).lineLimit(1).truncationMode(.middle).help(item.name)
+                                    if let id = item.asset?.id, let number = scan.originals.number(id) {
+                                        Text("Exact set \(number)").font(.caption)
+                                    } else {
+                                        Text("Similar preview only").font(.caption)
+                                    }
                                     Label(remove ? "Remove" : "Keep", systemImage: remove ? "trash" : "checkmark.circle")
                                         .foregroundStyle(remove ? Color.red : Color.ocean)
                                 }

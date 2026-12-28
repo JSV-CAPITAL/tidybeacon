@@ -106,7 +106,14 @@ public struct Report: Sendable {
     }
 }
 
+/// Interim measurements never carry selectable files, removal plans or permissions.
+public enum ScanPreview: Sendable {
+    case check(CareCheck)
+    case space(SpaceProgress)
+}
+
 public struct Scanner: Sendable {
+    public var onPreview: (@Sendable (ScanPreview) -> Void)?
     let home: URL
     public var ignored = IgnoreList()
     var downloadsRoot: URL { home.appending(path: "Downloads", directoryHint: .isDirectory) }
@@ -298,6 +305,7 @@ public struct Scanner: Sendable {
             if kind == .caches && dir != root && entries.contains(where: {
                 Self.storeMarkers.contains($0.lastPathComponent.uppercased())
             }) { continue }
+            let partialFolder = checkTransfer && Downloads.hasPartialComponent(dir)
             for url in entries {
                 try Task.checkCancellation()
                 if ignored.contains(url) { report.ignored += 1; continue }
@@ -320,7 +328,7 @@ public struct Scanner: Sendable {
                     if kind != .installers && !excluded(url) { stack.append(url) }
                     else { report.excluded += 1 }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
-                          !checkTransfer || Downloads.isComplete(file) {
+                          !checkTransfer || (!partialFolder && Downloads.completeLeaf(file)) {
                     found.append(file)
                 } else { report.excluded += 1 }
             }

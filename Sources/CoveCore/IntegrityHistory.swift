@@ -15,12 +15,22 @@ public struct IntegrityHistory: Codable, Sendable {
         let stamp: Stamp
         let plist: Stamp
         let executable: Stamp?
+        let checkedAt: Date?
         let status: IntegrityRow.Status
         let signer: String?
         let team: String?
         var identity: String { [signer, team].compactMap { $0 }.joined(separator: " · ") }
     }
 
+    // A quiet incremental pass does not reverify the last known signatures.
+    struct Signatures: Codable, Sendable {
+        var invalid = 0
+        var untrusted = 0
+        var other = 0
+        var latestIssue: Date?
+    }
+
+    private(set) var signatures: Signatures?
     private var observed = [String: Evidence]()
     private var retry = Set<String>()
     private var helpers: StartupReport.Baseline?
@@ -72,7 +82,8 @@ public struct IntegrityHistory: Codable, Sendable {
             next.retry.remove(key)
             next.checked += 1
             let value = Evidence(bundleID: app.bundleID, stamp: app.directoryStamp, plist: app.plistStamp,
-                                 executable: app.executableStamp, status: row.status, signer: row.signer, team: row.teamID)
+                                 executable: app.executableStamp, checkedAt: now, status: row.status,
+                                 signer: row.signer, team: row.teamID)
             if let old {
                 if value.bundleID != old.bundleID {
                     record(app.name, "App identifier changed from \(old.bundleID) to \(value.bundleID).")
@@ -86,7 +97,7 @@ public struct IntegrityHistory: Codable, Sendable {
                 let count = inventory.entries.lazy.filter { $0.owner == app.url }.count
                 let components = count > 0 ? " · \(count) background components" : ""
                 record(app.name, "First seen at this location\(components) · \(row.detail)")
-            } else if value.status == .invalid {
+            } else if value.status == .invalid || value.status == .untrusted {
                 record(app.name, row.detail)
             }
             next.observed[key] = value
@@ -95,6 +106,21 @@ public struct IntegrityHistory: Codable, Sendable {
         if inventory.skippedApps == 0 { next.observed = next.observed.filter { present.contains($0.key) } }
         next.retry.formIntersection(present)
         guard next.observed.count <= 2000 else { throw CocoaError(.fileReadTooLarge) }
+
+        var summary = Signatures()
+        for key in present where !next.retry.contains(key) {
+            guard let value = next.observed[key] else { continue }
+            switch value.status {
+            case .invalid: summary.invalid += 1
+            case .untrusted: summary.untrusted += 1
+            case .verified: continue
+            default: summary.other += 1; continue
+            }
+            if let date = value.checkedAt, date <= now {
+                summary.latestIssue = max(summary.latestIssue ?? date, date)
+            }
+        }
+        next.signatures = summary
 
         let snapshot = inventory.reviewBaseline(replacing: helpers)
         next.incompleteHelpers = !inventory.canSaveBaseline

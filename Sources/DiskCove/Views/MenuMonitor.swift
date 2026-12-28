@@ -6,13 +6,14 @@ struct MenuReading: View {
     let workspace: Workspace
 
     var body: some View {
+        let assessment = metrics.assessment(for: workspace)
         let cpu = metrics.latest?.cpuText ?? "—"
         HStack(spacing: 4) {
-            Image(systemName: metrics.health.alertCount > 0 || workspace.protectionWarning ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
+            Image(systemName: !assessment.actions.isEmpty ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
             Text(cpu).monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("TidyBeacon CPU load \(cpu). \(metrics.health.summary). \(workspace.protectionStatus)")
+        .accessibilityLabel("TidyBeacon CPU load \(cpu). \(assessment.headline). \(workspace.protectionStatus)")
         .onAppear { metrics.start() }
     }
 }
@@ -72,27 +73,32 @@ struct MenuMonitor: View {
                         ? "Network. Download \(NetworkUsage.rate(s.network.download)), upload \(NetworkUsage.rate(s.network.upload))"
                         : "Network. \(s.network.status)")
             } else { ProgressView("Sampling…") }
-            let storageAlert = metrics.health.alertCount == 1 && (metrics.health.growth != nil || metrics.health.active[.storage] != nil)
-            Button { open(storageAlert ? .storage : .health) } label: { HealthBadge(health: metrics.health) }
-                .buttonStyle(.plain).disabled(workspace.locked).help(storageAlert ? "Review storage" : "View health monitoring")
-            Divider()
-            Button { open(nil) } label: {
+            let assessment = metrics.assessment(for: workspace)
+            Button { open(.health) } label: {
                 HStack {
-                    Label(workspace.protectionStatus, systemImage: workspace.protectionWarning ? "exclamationmark.shield" : "shield")
-                        .foregroundStyle(workspace.protectionWarning ? Color.orange : Color.primary)
+                    HealthBadge(assessment: assessment)
                     Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(workspace.locked).help("Open Malware Scan")
-            if let advice = metrics.health.processAdvice {
+            }.buttonStyle(.plain).disabled(workspace.locked).help("View all Mac Health readings")
+            if let first = assessment.actions.first {
                 Button {
-                    metrics.health.requestedIncident = metrics.health.incidents.active.first?.id
-                    open(.apps)
+                    first.id.review(workspace: workspace, metrics: metrics)
+                    dismiss()
+                    openWindow(id: "main", value: "dashboard")
+                    NSApp.activate()
                 } label: {
-                    Label(advice, systemImage: "cpu").font(.callout).foregroundStyle(.orange)
-                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                }.buttonStyle(.plain).disabled(workspace.locked).help("Review this app’s performance")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(first.evidence).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        Text(first.action).foregroundStyle(Color.ocean)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(workspace.locked)
+            } else if let change = assessment.improvements.first {
+                Text("Observed · \(change.id.rawValue) · \(change.before) → \(change.after)").font(.callout)
             }
+            Button { open(nil) } label: {
+                Label(workspace.protectionStatus, systemImage: "shield").lineLimit(2)
+            }.buttonStyle(.plain).disabled(workspace.locked).help("Open Malware Scan")
             DeviceSummary(monitor: metrics.devices, locked: workspace.locked) { open(.devices) }
             TopApps(health: metrics.health, locked: workspace.locked) { open(.apps) }
             Divider()

@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import CoveCore
 
 final class SpaceInventoryTests: XCTestCase {
@@ -10,6 +11,41 @@ final class SpaceInventoryTests: XCTestCase {
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 42, count: count).write(to: url)
         return try XCTUnwrap(FileItem.capture(url))
+    }
+
+    func testPartialSpaceReadingsUseTheSameAccountingAsTheFinalMap() throws {
+        let root = try fixture()
+        let a = try write(root, "a.pdf")
+        let b = try write(root, "Folder/b.mov")
+        try fm.linkItem(at: a.url, to: root.appending(path: "copy.pdf"))
+        _ = try write(root, "Ignored/media.jpg")
+        let readings = OSAllocatedUnfairLock(initialState: [SpaceProgress]())
+        var scanner = CoveCore.Scanner(home: root)
+        scanner.ignored = IgnoreList(paths: [root.appending(path: "Ignored").path])
+        scanner.onPreview = { if case .space(let value) = $0 { readings.withLock { $0.append(value) } } }
+        let report = try scanner.explore(root)
+        let samples = readings.withLock { $0 }
+        XCTAssertEqual(samples.first?.files, 1)
+        XCTAssertEqual(report.files, 2)
+        XCTAssertEqual(report.measured, a.allocated + b.allocated)
+        XCTAssertEqual(report.ignored, 1)
+        for sample in samples {
+            XCTAssertEqual(sample.categories.values.reduce(0, +), sample.measured)
+            XCTAssertLessThanOrEqual(sample.measured, report.measured)
+            XCTAssertLessThanOrEqual(sample.files, report.files)
+        }
+    }
+
+    func testCancellationFromFirstSpacePreviewDiscardsTheMap() async throws {
+        let root = try fixture()
+        _ = try write(root, "Folder/item.txt")
+        let job = Task {
+            var scanner = CoveCore.Scanner(home: root)
+            scanner.onPreview = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            return try scanner.explore(root)
+        }
+        do { _ = try await job.value; XCTFail("Cancelled preview returned a map") }
+        catch is CancellationError {}
     }
 
     func testReadOnlyCoverageBeyondHomeAndCleanupScopes() async throws {

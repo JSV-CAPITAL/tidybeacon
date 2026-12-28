@@ -9,8 +9,8 @@ final class ScanPerformanceTests: XCTestCase {
         let scanner = CoveCore.Scanner(home: home)
         let root = scanner.downloadsRoot
         let folders = ProcessInfo.processInfo.environment["DISKCOVE_BENCHMARK"] == "1" ? 100 : 6
-        for kind in [Kind.caches, .logs] {
-            try FileManager.default.createDirectory(at: home.appending(path: kind.path), withIntermediateDirectories: true)
+        for path in [Kind.caches.path, Kind.logs.path, "Apps", "Shared", "Library/LaunchAgents"] {
+            try FileManager.default.createDirectory(at: home.appending(path: path), withIntermediateDirectories: true)
         }
         for folder in 0..<folders {
             let dir = root.appending(path: "Project \(folder)", directoryHint: .isDirectory)
@@ -25,13 +25,20 @@ final class ScanPerformanceTests: XCTestCase {
         }
         try Data("partial".utf8).write(to: root.appending(path: "transfer.crdownload"))
 
+        let firstMap = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
+        let firstCheck = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
+        var explorer = scanner
+        explorer.onPreview = { _ in firstMap.withLock { $0 = $0 ?? .now } }
         let start = ContinuousClock.now
-        let space = try scanner.scan(.space(root))
+        let space = try explorer.explore(root)
         let middle = ContinuousClock.now
-        let smart = try scanner.smartScan()
+        let care = try await CareScanTests.scan(home, preview: { _ in firstCheck.withLock { $0 = $0 ?? .now } })
         let end = ContinuousClock.now
+        let smart = care.smart
         let files = folders * 100
-        XCTAssertEqual(space.files.count, files)
+        // Explorer measures the partial file too. Smart Scan excludes it from review.
+        XCTAssertEqual(space.files, files + 1)
+        XCTAssertEqual(space.measured, space.categories.values.reduce(0, +))
         XCTAssertEqual(space.skipped, 0)
         XCTAssertEqual(smart.cleanup.skipped, 0)
         XCTAssertEqual(smart.downloads?.files.count, files)
@@ -42,7 +49,10 @@ final class ScanPerformanceTests: XCTestCase {
         let picks = Set(smart.suggestions.flatMap(\.files).map(\.url))
         XCTAssertEqual(picks.count, folders)
         XCTAssertEqual(TrashPlan(smart: smart, selection: picks)?.keepers.count, folders)
-        print("DiskCove benchmark files=\(files) space=\(middle - start) smart=\(end - middle) pairs=\(groups.count)")
+        let map = try XCTUnwrap(firstMap.withLock { $0 })
+        let check = try XCTUnwrap(firstCheck.withLock { $0 })
+        print("TidyBeacon first previews map=\(map - start) check=\(check - middle)")
+        print("TidyBeacon benchmark files=\(files) space=\(middle - start) smart=\(end - middle) pairs=\(groups.count)")
 
         for phase in ["Reading Downloads", "Comparing file contents"] {
             let request = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
@@ -59,7 +69,7 @@ final class ScanPerformanceTests: XCTestCase {
                 } catch is CancellationError {
                     let stopped = ContinuousClock.now
                     let requested = try XCTUnwrap(request.withLock { $0 })
-                    print("DiskCove benchmark phase=\(phase) cancellation=\(stopped - requested)")
+                    print("TidyBeacon benchmark phase=\(phase) cancellation=\(stopped - requested)")
                 }
             }
             try await task.value

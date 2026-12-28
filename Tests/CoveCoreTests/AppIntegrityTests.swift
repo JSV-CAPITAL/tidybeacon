@@ -143,6 +143,39 @@ final class AppIntegrityTests: XCTestCase {
         XCTAssertEqual(HealthDestination(notification: "diskcove.integrity", incident: nil), .integrity)
     }
 
+    func testHealthUsesActualSignatureResultsAndNewerEvidenceOnlyWhenEnabled() throws {
+        let root = try fixture()
+        try install(root)
+        let verified = try AppIntegrity { IntegrityRow(app: $0, status: .verified) }.scan(inventory(root))
+        let invalid = try update(.init(), root, status: .invalid)
+        XCTAssertEqual(invalid.signatures?.invalid, 1)
+        XCTAssertEqual(invalid.signatures?.untrusted, 0)
+        let restored = try IntegrityHistory.load(JSONEncoder().encode(invalid))
+        let quiet = try update(restored, root, full: false)
+        XCTAssertEqual(quiet.checked, 0)
+        let date = try XCTUnwrap(invalid.date)
+        let now = date + 60
+        func health(_ history: IntegrityHistory, manual: IntegrityReport? = nil, enabled: Bool = true) -> MacHealth.Item {
+            MacHealth.signatures(report: manual, monitoring: enabled, history: history,
+                                 manualEnabled: false, at: now)
+        }
+        XCTAssertEqual(health(quiet).state, .review)
+        XCTAssertEqual(health(quiet).observed, date)
+        XCTAssertEqual(health(quiet, enabled: false).state, .off)
+        let older = IntegrityReport(rows: verified.rows, skipped: 0, date: date - 1)
+        let newer = IntegrityReport(rows: verified.rows, skipped: 0, date: date + 1)
+        XCTAssertEqual(health(quiet, manual: older).state, .review)
+        XCTAssertEqual(health(quiet, manual: newer).state, .measured)
+        XCTAssertEqual(health(quiet, manual: older, enabled: false).state, .measured)
+        let untrusted = try update(.init(), root, status: .untrusted)
+        XCTAssertEqual(untrusted.signatures?.untrusted, 1)
+        XCTAssertEqual(health(untrusted, manual: older).state, .review)
+        let local = try update(.init(), root, status: .adHoc)
+        XCTAssertEqual(health(local).state, .partial)
+        XCTAssertEqual(health(local, manual: older).state, .partial)
+        XCTAssertEqual(health(try update(invalid, root, status: .unavailable)).state, .partial)
+    }
+
     func testIntegrityMonitorFirstSeenAndNewHelpersWithIgnoreAndGapHandling() throws {
         let root = try fixture()
         let app = try install(root)

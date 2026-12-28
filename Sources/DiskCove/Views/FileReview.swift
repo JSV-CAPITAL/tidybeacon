@@ -8,6 +8,8 @@ struct FileReview: View {
         let ignored: Int
         let byUsage: Bool
         let byApp: Bool
+        let captures: Bool
+        let modified: ClosedRange<Date>?
     }
 
     let workspace: Workspace
@@ -22,6 +24,15 @@ struct FileReview: View {
     @State private var result: (key: FilterKey, groups: [Downloads.Category: FileQuery.Batch])?
     @State private var appResult: (key: FilterKey, groups: [Downloads.Source: FileQuery.Batch])?
     @State private var preview: URL?
+    @State private var captures: ScreenCaptures?
+    @State private var captureResult: (key: FilterKey, groups: [ScreenCaptures.Category: FileQuery.Batch])?
+    @State private var captureType = ScreenCaptures.Category.all
+    @State private var dateRange = false
+    @State private var from = Date.now.addingTimeInterval(-30 * 86_400)
+    @State private var through = Date.now
+
+    private var showingCaptures: Bool { report.scope.page == .files && workspace.reviewingCaptures }
+    private var showingUsage: Bool { byUsage && !showingCaptures }
 
     init(workspace: Workspace, report: Report) {
         self.workspace = workspace
@@ -33,10 +44,14 @@ struct FileReview: View {
 
     var body: some View {
         let page = report.scope.page
-        let key = FilterKey(query: query, ignored: report.ignored, byUsage: byUsage, byApp: byApp)
+        let key = FilterKey(query: query, ignored: report.ignored, byUsage: showingUsage, byApp: byApp,
+                            captures: showingCaptures, modified: showingCaptures && dateRange ? from...through : nil)
         VStack(alignment: .leading, spacing: 12) {
             ReportLine(report: report)
-            if page == .files { criteria }
+            if page == .files {
+                fileMode
+                if showingCaptures { captureCriteria } else { criteria }
+            }
             HStack(spacing: 12) {
                 if page == .downloads {
                     Picker("Show", selection: $query.filter) {
@@ -67,7 +82,16 @@ struct FileReview: View {
                     }
                 }
             }
-            if let appResult, appResult.key == key {
+            if let captureResult, captureResult.key == key {
+                HStack(spacing: 7) {
+                    ForEach(ScreenCaptures.Category.allCases, id: \.self) { type in
+                        groupButton(type.rawValue, batch: captureResult.groups[type], active: type == captureType) {
+                            captureType = type
+                        }
+                    }
+                }
+                results(captureResult.groups[captureType], page: page)
+            } else if let appResult, appResult.key == key {
                 apps(appResult.groups)
                 results(appResult.groups[source], page: page)
             } else if let result, result.key == key {
@@ -75,10 +99,12 @@ struct FileReview: View {
                 results(result.groups[category], page: page)
             } else {
                 VStack(spacing: 12) {
-                    if byApp && sources == nil {
+                    if showingCaptures && captures == nil {
+                        ProgressView("Checking local capture tags and filenames…")
+                    } else if byApp && sources == nil {
                         ProgressView("Reading download app names…")
                         Button("Use file types") { byApp = false }
-                    } else if byUsage && dates == nil {
+                    } else if showingUsage && dates == nil {
                         ProgressView("Looking up last use in Spotlight…")
                         Button("Use modification dates") { byUsage = false }
                     } else { ProgressView("Filtering files…") }
@@ -95,6 +121,17 @@ struct FileReview: View {
         .task(id: key) {
             if !key.query.search.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            }
+            if key.captures {
+                if captures == nil {
+                    guard let index = try? await ScreenCaptures.identify(in: report), !Task.isCancelled else { return }
+                    captures = index
+                }
+                guard let captures else { return }
+                let groups = await captures.groups(in: report, query: key.query, modified: key.modified)
+                guard !Task.isCancelled else { return }
+                captureResult = (key, groups)
+                return
             }
             if key.byApp {
                 if sources == nil {
@@ -120,6 +157,38 @@ struct FileReview: View {
             guard !Task.isCancelled else { return }
             result = (key, groups)
         }
+    }
+
+    private var fileMode: some View {
+        @Bindable var workspace = workspace
+        let picked = workspace.picks[.files]?.isEmpty == false
+        return HStack(spacing: 12) {
+            Picker("Review", selection: $workspace.reviewingCaptures) {
+                Text("Size & Age").tag(false)
+                Text("Screen Captures").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(workspace.locked || picked)
+                .help(picked ? "Review or clear your selection before switching views." : "Choose files to review.")
+            if showingCaptures {
+                Toggle("Modified between", isOn: $dateRange).toggleStyle(.checkbox)
+                if dateRange {
+                    DatePicker("Start date", selection: $from, in: ...through, displayedComponents: .date)
+                        .labelsHidden().fixedSize()
+                    Text("and")
+                    DatePicker("End date", selection: $through, in: from..., displayedComponents: .date)
+                        .labelsHidden().fixedSize()
+                }
+            }
+        }
+    }
+
+    private var captureCriteria: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Likely captures based on local tags or common English filenames. Matches can be wrong or incomplete. Preview before selecting. Sizes are on disk.")
+            if let skipped = captures?.skipped, skipped > 0 {
+                Text("\(skipped.formatted()) potential media files changed, were incomplete or couldn’t be read.")
+                    .foregroundStyle(.orange)
+            }
+        }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private var criteria: some View {
@@ -166,7 +235,7 @@ struct FileReview: View {
             Spacer()
             Text(page == .downloads && query.filter == .candidates
                  ? "At least 100 MB or last modified ≥ 90 days ago"
-                 : byUsage ? "Last used · Size on disk" : "Modified · Size on disk")
+                 : showingUsage ? "Last used · Size on disk" : "Modified · Size on disk")
                 .font(.callout).foregroundStyle(.secondary)
             if page == .files || byApp, let batch, count > 0 {
                 Button(visible == count ? "Deselect Shown" : "Select Shown") {
@@ -187,7 +256,10 @@ struct FileReview: View {
                             Image(nsImage: NSWorkspace.shared.icon(forFile: file.url.path))
                                 .resizable().frame(width: 28, height: 28).accessibilityHidden(true)
                             FileLine(file: file, workspace: workspace,
-                                     lastUsed: byUsage ? dates?[file.url]?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown" : nil)
+                                     lastUsed: showingUsage ? dates?[file.url]?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown" : nil)
+                            if showingCaptures, let evidence = captures?.evidence(for: file) {
+                                Text(evidence.rawValue).font(.callout).foregroundStyle(.secondary)
+                            }
                             if byApp, source == .all {
                                 let label = (sources?[file.url] ?? .unknown).title
                                 Text(verbatim: label).font(.callout).foregroundStyle(.secondary)
@@ -203,12 +275,17 @@ struct FileReview: View {
             }.panel(12).clipShape(RoundedRectangle(cornerRadius: 12))
         } else {
             ContentUnavailableView {
-                Label("No matching files", systemImage: "doc.text.magnifyingglass")
+                Label(showingCaptures ? "No matching captures" : "No matching files", systemImage: "doc.text.magnifyingglass")
             } description: {
                 Text(report.files.isEmpty ? "No eligible files in this folder." : "Try a different filter or search.")
             } actions: {
                 if !report.files.isEmpty {
-                    Button("Show all files") { query.search = ""; query.filter = .all; category = .all; source = .all }
+                    if showingCaptures {
+                        Button("Show all captures") { query.search = ""; dateRange = false; captureType = .all }
+                            .disabled(query.search.isEmpty && !dateRange && captureType == .all)
+                    } else {
+                        Button("Show all files") { query.search = ""; query.filter = .all; category = .all; source = .all }
+                    }
                 }
             }
         }

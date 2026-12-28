@@ -58,6 +58,7 @@ extension Workspace {
 struct CareSummary: View {
     @Bindable var workspace: Workspace
     let report: CareReport
+    let metrics: Metrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -78,6 +79,7 @@ struct CareSummary: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        CareHealth(workspace: workspace, metrics: metrics)
                         ForEach(workspace.checks(for: report).filter { $0.category == workspace.careCategory }) { check in
                             CheckRow(workspace: workspace, check: check)
                         }

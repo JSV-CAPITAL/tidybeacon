@@ -32,7 +32,10 @@ extension Workspace {
         switch photo.id {
         case .file(let url): picks[.similar, default: [:]][url] = on ? photo.size : nil
         case .asset(let id):
-            if on { libraryPicks.insert(id) } else { libraryPicks.remove(id) }
+            if on {
+                guard let scan = libraryScan, !scan.originals.mustKeep(id, selected: libraryPicks) else { return }
+                libraryPicks.insert(id)
+            } else { libraryPicks.remove(id) }
         }
     }
 }
@@ -54,7 +57,8 @@ struct PhotoGallery: View {
         let visible = screenshotsOnly ? groups.filter { $0.first?.quality.screenshot == true } : groups
         let picks = library ? Set(workspace.libraryPicks.map(PhotoCandidate.ID.asset))
             : Set((workspace.picks[.similar] ?? [:]).keys.map(PhotoCandidate.ID.file))
-        let extras = preference.extras(in: visible, keeping: picks)
+        let suggested = preference.extras(in: visible, keeping: picks)
+        let extras = library ? workspace.libraryScan?.originals.safeExtras(suggested) ?? [] : suggested
         let hidden = screenshotsOnly ? picks.count - visible.reduce(0) { $0 + $1.filter { picks.contains($0.id) }.count } : 0
         HStack {
             Picker("Prefer", selection: $preference) {
@@ -101,7 +105,9 @@ struct PhotoGallery: View {
     private func gallery(_ group: [PhotoCandidate], number: Int) -> some View {
         let picked = group.filter { workspace.picked($0) }
         let suggestion = preference.keeper(in: group)
-        let others = group.filter { $0.id != suggestion?.id && $0.protection == nil }
+        let proposed = group.filter { $0.id != suggestion?.id && $0.protection == nil }
+        let originals = library ? workspace.libraryScan?.originals : nil
+        let others = originals?.safeExtras(proposed) ?? proposed
         let maximum = group.map(\.quality.detail).max() ?? 0
         let minimum = group.map(\.quality.detail).min() ?? 0
         let estimate = CleanupOutcome.total((picked.isEmpty ? others : picked).map(\.size))
@@ -123,6 +129,9 @@ struct PhotoGallery: View {
                     Button("Select Group Extras") { for item in others { workspace.select(item, true) } }
                 }
             }.font(.callout)
+            if let originals {
+                Text(originals.label(group)).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 12)], alignment: .leading, spacing: 12) {
                 ForEach(group.indices, id: \.self) { index in
                     let file = group[index]
@@ -134,6 +143,10 @@ struct PhotoGallery: View {
                         } label: {
                             PhotoPreview(file: file, large: false)
                         }.buttonStyle(.plain).accessibilityLabel("Compare \(file.name)")
+                        if let asset = file.asset {
+                            Text(originals?.number(asset.id).map { "Exact set \($0)" } ?? "Similar preview only")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         HStack(spacing: 5) {
                             PhotoChoice(workspace: workspace, file: file, keep: keep, label: file.name)
                             Spacer(minLength: 0)
@@ -175,14 +188,17 @@ private struct PhotoChoice: View {
             Label(protection, systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
                 .help("\(file.name) · \(protection)")
         } else {
+            let exactKeeper = file.asset.map {
+                workspace.libraryScan?.originals.mustKeep($0.id, selected: workspace.libraryPicks) == true
+            } ?? false
             Toggle(label, isOn: Binding(
                 get: { workspace.picked(file) }, set: { workspace.select(file, $0) }
             ))
-            .toggleStyle(.checkbox).disabled(keep).lineLimit(1).truncationMode(.middle)
+            .toggleStyle(.checkbox).disabled(keep || exactKeeper).lineLimit(1).truncationMode(.middle)
             .accessibilityLabel("Select \(file.name) for \(file.asset == nil ? "Trash" : "removal in Apple Photos")")
-            if keep {
+            if keep || exactKeeper {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary)
-                    .accessibilityLabel("Keep").help("At least one image in this group must stay.")
+                    .accessibilityLabel("Keep").help(exactKeeper ? "Keep one verified original in this set." : "At least one image in this group must stay.")
             }
         }
     }
@@ -237,6 +253,10 @@ private struct PhotoComparison: View {
                 }
             }
             PhotoPreview(file: file, large: true).id(file.id)
+            if let asset = file.asset {
+                Text(workspace.libraryScan?.originals.number(asset.id).map { "Exact set \($0)" } ?? "Similar preview only")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if let date = file.date {
                 Text("\(file.asset == nil ? "Modified" : "Created") \(date.formatted(date: .abbreviated, time: .shortened))")
                     .font(.callout).foregroundStyle(.secondary)

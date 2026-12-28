@@ -1,12 +1,69 @@
 import CoveCore
 import SwiftUI
 
+extension MacHealth.Signal {
+    var destination: Page {
+        switch self {
+        case .malware, .protection: .malware
+        case .integrity: .integrity
+        case .updates: .updates
+        default: .monitor
+        }
+    }
+
+    @MainActor func review(workspace: Workspace, metrics: Metrics) {
+        guard !workspace.locked else { return }
+        switch self {
+        case .storage, .growth: workspace.monitorTab = .storage
+        case .drive: workspace.monitorTab = .diagnostics
+        case .battery: workspace.monitorTab = .system
+        case .processes, .cpu, .memory, .thermal:
+            metrics.health.requestedIncident = self == .processes ? metrics.health.incidents.active.first?.id : nil
+            workspace.monitorTab = .apps
+        default: break
+        }
+        workspace.showResults(destination)
+    }
+}
+
 struct HealthBadge: View {
-    let health: HealthMonitor
+    let assessment: MacHealth
 
     var body: some View {
-        Label(health.summary, systemImage: health.alertCount > 0 ? "exclamationmark.triangle.fill" : "heart.text.square.fill")
-            .font(.callout.weight(.medium)).foregroundStyle(health.alertCount > 0 ? Color.orange : .teal)
+        let warning = assessment.actions.first
+        Label(assessment.headline, systemImage: warning == nil ? "heart.text.square.fill" : "exclamationmark.triangle.fill")
+            .font(.callout.weight(.medium))
+            .foregroundStyle(warning == nil ? Color.ocean : warning?.state == .urgent ? Color.red : Color.orange)
+    }
+}
+
+struct CareHealth: View {
+    let workspace: Workspace
+    let metrics: Metrics
+
+    var body: some View {
+        let assessment = metrics.assessment(for: workspace)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Mac Health").font(.headline)
+                    HealthBadge(assessment: assessment)
+                }
+                Text(assessment.actions.first?.evidence ?? assessment.coverage)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let change = assessment.improvements.first {
+                    Text("Observed · \(change.id.rawValue) · \(change.before) → \(change.after)").font(.callout)
+                }
+            }
+            Spacer()
+            if let first = assessment.actions.first {
+                Button(first.action) { first.id.review(workspace: workspace, metrics: metrics) }
+            }
+            Button("All readings") {
+                workspace.monitorTab = .health
+                workspace.page = .monitor
+            }
+        }.disabled(workspace.locked).padding(14).panel(12)
     }
 }
 
@@ -17,7 +74,10 @@ struct FreeSpaceTarget: View {
         Picker("Free space target", selection: Binding(get: { metrics.health.limitGB }, set: { value in
             metrics.health.limitGB = value
             metrics.refresh()
-            if let sample = metrics.latest { metrics.health.check(sample, freeBytes: metrics.disk?.available) }
+            if let sample = metrics.latest {
+                metrics.health.check(sample, freeBytes: metrics.disk?.available,
+                                     diskUpdated: metrics.updated, volume: metrics.disk?.volume)
+            }
         })) {
             ForEach(HealthMonitor.limits, id: \.self) { Text("\($0) GB") }
         }.fixedSize()
@@ -27,66 +87,40 @@ struct FreeSpaceTarget: View {
 struct HealthView: View {
     let metrics: Metrics
     @Environment(Workspace.self) private var workspace
-    let reviewApps: () -> Void
     private var health: HealthMonitor { metrics.health }
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
+        let assessment = metrics.assessment(for: workspace)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    HealthBadge(health: health)
-                    Spacer()
-                    if let date = health.checked {
-                        Text("Checked \(date.formatted(date: .omitted, time: .standard))")
-                            .foregroundStyle(.secondary).monospacedDigit()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Mac Health").font(.title2.bold())
+                        HealthBadge(assessment: assessment)
                     }
+                    Text(assessment.coverage).font(.callout).foregroundStyle(.secondary)
                 }
-                if let sample = metrics.latest {
-                    VStack(spacing: 12) {
-                        if let advice = health.processAdvice {
-                            HStack {
-                                Label(advice, systemImage: "cpu").foregroundStyle(.orange)
-                                Spacer()
-                                Button("Running Apps") {
-                                    health.requestedIncident = health.incidents.active.first?.id
-                                    reviewApps()
-                                }
-                            }
-                            Divider()
-                        }
-                        if health.growth != nil || health.active[.storage] != nil {
-                            HStack {
-                                Label(health.growth ?? "Review storage usage", systemImage: "chart.line.uptrend.xyaxis")
-                                    .foregroundStyle(.orange)
-                                Spacer()
-                                if let folder = metrics.trends.reviewFolder {
-                                    Button(folder.reviewTitle) { folder.review(in: workspace, home: metrics.trends.home) }
-                                        .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
-                                        .disabled(workspace.locked)
-                                }
-                                Button("Storage") { workspace.monitorTab = .storage }
-                            }
-                            Divider()
-                        }
-                        row(.storage, "internaldrive", "Free space", metrics.disk.map { bytes($0.available) } ?? "Unavailable",
-                            "Warn below \(health.limitGB) GB. Clears at \(health.limitGB + 2) GB.",
-                            "Review large files in Smart Scan. Check Trash before emptying it.")
-                        Divider()
-                        row(.cpu, "cpu", "CPU load", sample.cpuText,
-                            "Warn after one minute at 90% or higher. Clears at 80%.",
-                            "Check Running Apps for heavy workloads and pause tasks you don’t need.")
-                        Divider()
-                        row(.thermal, "thermometer.medium", "Thermal state", sample.state,
-                            "Warn when macOS reports serious or critical heat.",
-                            "Pause demanding tasks and make sure the Mac has airflow.")
-                        Divider()
-                        row(.memory, "memorychip", "Memory pressure", health.pressureText,
-                            "Listens for macOS memory pressure warnings.",
-                            "Save your work and close unused tabs or memory-intensive apps.")
-                    }.padding(16).panel()
-                    if sample.battery != nil { BatteryPanel() }
+                if !assessment.actions.isEmpty {
+                    Text("Review first").font(.headline)
+                    ForEach(assessment.actions) { item in reading(item) }
                 }
+                if !assessment.improvements.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Observed improvements", systemImage: "chart.line.uptrend.xyaxis").font(.headline)
+                        ForEach(assessment.improvements) { change in
+                            Text("\(change.id.rawValue) · \(change.before) → \(change.after) · \(change.date.formatted(date: .omitted, time: .shortened))")
+                                .monospacedDigit()
+                        }
+                        Text("These alerts cleared in the last 15 minutes. Other activity can affect readings, so the cause is unknown.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14).panel(12)
+                }
+                Text("Other readings").font(.headline)
+                Text("Live readings expire after 10–45 seconds. Device and scan results expire after 24 hours. Off and unchecked options don’t count as warnings.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(assessment.items.filter { !$0.needsReview }) { item in reading(item) }
+                if metrics.latest?.battery != nil { BatteryPanel(monitor: health) }
                 HStack {
                     FreeSpaceTarget(metrics: metrics)
                     Spacer()
@@ -108,25 +142,24 @@ struct HealthView: View {
         .task(id: phase) { if phase == .active { await health.verifyPermission() } }
     }
 
-    private func row(_ issue: HealthSignal, _ icon: String, _ title: String, _ value: String,
-                     _ rule: String, _ action: String) -> some View {
-        let since = health.active[issue]
-        return HStack(spacing: 14) {
-            Image(systemName: icon).font(.title2).frame(width: 26)
-                .foregroundStyle(since == nil ? Color.ocean : .orange)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(since == nil ? rule : action).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(value).monospacedDigit().fontWeight(.medium)
-                if let since {
-                    Text("Alert since \(since.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption).foregroundStyle(.orange)
+    private func reading(_ item: MacHealth.Item) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(item.id.rawValue).font(.headline)
+                    Text(item.state.rawValue).font(.callout.weight(.medium))
+                        .foregroundStyle(item.needsReview ? Color.orange : Color.secondary)
+                    if let date = item.observed {
+                        Text(date.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-            }.fixedSize()
-        }.accessibilityElement(children: .combine)
+                Text(item.evidence).monospacedDigit()
+                Text(item.guidance).font(.callout).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
+            Spacer()
+            Button(item.action) { item.id.review(workspace: workspace, metrics: metrics) }
+                .disabled(workspace.locked)
+                .accessibilityLabel("\(item.action) for \(item.id.rawValue)")
+        }.padding(14).panel(12)
     }
 }

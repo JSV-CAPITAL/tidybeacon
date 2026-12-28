@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 @testable import CoveCore
 
 final class CareScanTests: XCTestCase {
@@ -28,13 +29,15 @@ final class CareScanTests: XCTestCase {
         return home
     }
 
-    private static func scan(_ home: URL, options: CareOptions = .init(),
+    static func scan(_ home: URL, options: CareOptions = .init(),
                              retry: (report: CareReport, tool: CareTool)? = nil,
                              catalog: AppCatalog = AppCatalog { XCTFail("Unexpected catalog access"); return Data() },
                              running: Set<String> = [], ignoring: IgnoreList = .init(), advanced: AdvancedStorage? = nil,
                              processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
+                             preview: (@Sendable (ScanPreview) -> Void)? = nil,
                              progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
         var scanner = CoveCore.Scanner(home: home)
+        scanner.onPreview = preview
         scanner.ignored = ignoring
         let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { arguments in
@@ -51,6 +54,40 @@ final class CareScanTests: XCTestCase {
                 if id == "com.apple.mail" { XCTAssertTrue(options.includeMail) }
                 return running.contains(id)
             }, isKnown: { _ in false }, processContext: processContext, visibleApps: { [:] }, progress: progress)
+    }
+
+    func testInterimCheckCountsMatchTheReportAndRetryOnlyPublishesFreshChecks() async throws {
+        let home = try prepare()
+        let checks = OSAllocatedUnfairLock(initialState: [CareCheck]())
+        let preview: @Sendable (ScanPreview) -> Void = {
+            if case .check(let value) = $0 { checks.withLock { $0.append(value) } }
+        }
+        let result = try await Self.scan(home, preview: preview) { stage, _ in
+            if stage == "Comparing file contents" {
+                XCTAssertEqual(checks.withLock { $0.map(\.id) }, [.cleanup, .files])
+            }
+        }
+        let received = checks.withLock { $0 }
+        XCTAssertEqual(received.count, result.checks.filter { $0.status != .off }.count)
+        XCTAssertEqual(Set(received.map(\.id)).count, received.count)
+        for value in received {
+            let check = try XCTUnwrap(result.checks.first { $0.id == value.id })
+            XCTAssertEqual(value.status, check.status)
+            XCTAssertEqual(value.count, check.count)
+            XCTAssertEqual(value.bytes, check.bytes)
+        }
+        checks.withLock { $0 = [] }
+        _ = try await Self.scan(home, retry: (result, .duplicates), preview: preview)
+        XCTAssertEqual(checks.withLock { $0.map(\.id) }, [.files, .duplicates])
+    }
+
+    func testCancellationAtFirstCompletedCheckReturnsNoReview() async throws {
+        let home = try prepare()
+        let job = Task {
+            try await Self.scan(home, preview: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        do { _ = try await job.value; XCTFail("Cancelled checks must not produce a plan") }
+        catch is CancellationError {}
     }
 
     func testOfflineChecksAndReviewFlags() async throws {

@@ -131,19 +131,17 @@ extension CareCheck {
                         skipped: report.skipped, "Possible remnants of removed apps. Check each path.")
     }
 
-    static func files(_ smart: SmartReport) -> Self {
-        guard let report = smart.files else { return noFolders(.files, smart) }
-        return findings(.files, count: smart.largeOrOld.count, bytes: smart.largeOrOld.bytes, skipped: report.skipped,
+    static func files(_ report: Report, count: Int, bytes: Int64) -> Self {
+        findings(.files, count: count, bytes: bytes, skipped: report.skipped,
                         "At least 100 MB or last changed 90 days ago or more.")
     }
 
-    private static func noFolders(_ tool: CareTool, _ smart: SmartReport) -> Self {
+    static func noFolders(_ tool: CareTool, _ smart: SmartReport) -> Self {
         smart.coverage.isEmpty ? Self(tool, .off, "No personal folders selected.") :
             Self(tool, .unavailable, "Selected folders unavailable or excluded. Check access and the Ignore List.")
     }
 
-    static func duplicates(_ smart: SmartReport) -> Self {
-        guard let report = smart.duplicates else { return noFolders(.duplicates, smart) }
+    static func duplicates(_ report: Report) -> Self {
         let extras = report.groups.lazy.map { Optional(report.copySelection.savings(in: $0)) }
         let protected = report.groups.filter { $0.copyProtection != nil }.count
         let detail = protected == 0 ? "Matching groups. Size excludes one copy in each group."

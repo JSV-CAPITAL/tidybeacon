@@ -21,7 +21,7 @@ struct DiskDiagnosticsView: View {
                     investigation
                     snapshots(disk)
                 }.padding(1)
-            }
+            }.onAppear { metrics.health.driveReading = MacHealth.drive(disk.stores.map(\.status), at: disk.date) }
         }.id(revision)
     }
 

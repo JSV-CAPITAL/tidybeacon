@@ -89,6 +89,12 @@ struct StorageTrendView: View {
                         ForEach([7, 30, 90], id: \.self) { days in Text("\(days) days").tag(days) }
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
                 }
+                HStack {
+                    Label("Review screenshots and screen recordings in a local folder.", systemImage: "rectangle.dashed")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Screen Captures…") { workspace.chooseFolder(.files, captures: true) }.disabled(workspace.locked)
+                }
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }

@@ -80,6 +80,7 @@ extension Scanner {
     }
 
     func smartScan(fileFolders: [URL]?, includeSimilar: Bool, copySelection: CopySelection, previous: SmartReport?, tools: Set<CareTool>,
+                   completed: (CareCheck) -> Void = { _ in },
                    progress: @Sendable (String, Int) -> Void) throws -> SmartReport {
         try Task.checkCancellation()
         if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer]) { return previous }
@@ -92,6 +93,8 @@ extension Scanner {
                 $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
             }
             cleanup = try scan(.cleanup, includeInstallers: installers, progress: progress)
+            completed(.cleanup(cleanup))
+            try Task.checkCancellation()
         }
         let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
         var duplicates: Report?, similar: Report?
@@ -113,8 +116,13 @@ extension Scanner {
                         bytes += file.allocated
                     }
                 }
-                duplicates = try comparison(files, scope: .duplicates(root), progress: progress)
-                duplicates?.copySelection = copySelection
+                completed(.files(files, count: count, bytes: bytes))
+                try Task.checkCancellation()
+                var copies = try comparison(files, scope: .duplicates(root), progress: progress)
+                copies.copySelection = copySelection
+                duplicates = copies
+                completed(.duplicates(copies))
+                try Task.checkCancellation()
                 if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
             }
         }

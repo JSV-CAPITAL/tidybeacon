@@ -117,6 +117,89 @@ private struct UpdateProgress: View {
     }
 }
 
+private struct LiveSpaceMap: View {
+    let reading: SpaceProgress
+
+    private func tint(_ category: SpaceCategory) -> Color {
+        switch category {
+        case .applications: .blue
+        case .developer: .purple
+        case .documents: .ocean
+        case .media: .orange
+        case .caches: .pink
+        case .models: .indigo
+        case .cloud: .cyan
+        case .other: .gray
+        }
+    }
+
+    private var rows: [SpaceCategory] {
+        SpaceCategory.allCases.filter { reading.categories[$0] != nil }.sorted {
+            reading.categories[$0, default: 0] > reading.categories[$1, default: 0]
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Measured so far").font(.headline)
+                Spacer()
+                Text("\(reading.files.formatted()) \(reading.files == 1 ? "file" : "files") · \(bytes(reading.measured))").monospacedDigit()
+            }
+            GeometryReader { area in
+                HStack(spacing: 0) {
+                    ForEach(rows, id: \.self) { category in
+                        tint(category).frame(width: area.size.width * CGFloat(reading.categories[category, default: 0]) /
+                                            CGFloat(max(reading.measured, 1)))
+                    }
+                }.clipShape(Capsule())
+            }.frame(height: 12).accessibilityHidden(true)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                ForEach(rows, id: \.self) { category in
+                    HStack(spacing: 5) {
+                        Circle().fill(tint(category)).frame(width: 8, height: 8)
+                        Text(category.rawValue)
+                        Spacer()
+                        Text(bytes(reading.categories[category, default: 0])).monospacedDigit()
+                    }.accessibilityElement(children: .combine)
+                }
+            }.font(.callout)
+            Text("Partial map · \(reading.skipped.formatted()) skipped so far · Review after the scan finishes.")
+                .font(.callout).foregroundStyle(.secondary)
+        }.frame(maxWidth: 520).padding(16).panel(16)
+    }
+}
+
+private struct CompletedChecks: View {
+    let checks: [CareCheck]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Scan in progress · \(checks.count) reported").font(.headline)
+            ScrollView {
+                VStack(spacing: 7) {
+                    ForEach(checks) { check in
+                        HStack {
+                            Image(systemName: check.category.symbol).foregroundStyle(Color.ocean)
+                            Text(check.title)
+                            Spacer()
+                            if check.status == .unavailable {
+                                Text("Unavailable").foregroundStyle(.secondary)
+                            } else {
+                                if check.status == .partial { Text("Partial").foregroundStyle(.orange) }
+                                Text(check.count.formatted()).monospacedDigit()
+                                if let amount = check.bytes { Text("· \(bytes(amount))").monospacedDigit() }
+                            }
+                        }.accessibilityElement(children: .combine).help(check.detail)
+                    }
+                }
+            }.frame(height: 90).defaultScrollAnchor(.bottom)
+            Text("Findings may overlap. Review the final results before choosing any actions.")
+                .foregroundStyle(.secondary).font(.callout)
+        }.frame(maxWidth: 510).padding(16).panel(16)
+    }
+}
+
 struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -135,6 +218,10 @@ struct ProgressPanel: View {
         VStack(spacing: 21) {
             if let run = workspace.updateRun {
                 UpdateProgress(run: run)
+            } else if let reading = workspace.previewSpace {
+                LiveSpaceMap(reading: reading)
+            } else if !workspace.previewChecks.isEmpty {
+                CompletedChecks(checks: workspace.previewChecks)
             } else {
                 BeaconScene(scanning: !reduceMotion && workspace.moveTotal == nil)
                     .frame(width: 288, height: 158)

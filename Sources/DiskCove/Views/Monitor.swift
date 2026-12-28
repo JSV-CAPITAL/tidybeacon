@@ -121,7 +121,7 @@ struct Monitor: View {
             case .system: system
             case .apps: AppUsageView(health: metrics.health)
             case .network: NetworkView(metrics: metrics)
-            case .health: HealthView(metrics: metrics) { tab = .apps }
+            case .health: HealthView(metrics: metrics)
             case .storage: StorageTrendView(metrics: metrics)
             case .diagnostics: DiskDiagnosticsView(metrics: metrics).tint(.ocean)
             case .devices: ConnectedDevicesView(metrics: metrics).tint(.ocean)
@@ -186,7 +186,7 @@ struct Monitor: View {
                             stat(source, s.batteryIcon, battery.formatted(.percent.precision(.fractionLength(0))))
                         }
                     }.padding(20).panel()
-                    if s.battery != nil { BatteryPanel() }
+                    if s.battery != nil { BatteryPanel(monitor: metrics.health) }
                     Toggle("Show CPU load in the menu bar", isOn: $showMenuMonitor)
                         .toggleStyle(.switch).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(1)
@@ -250,6 +250,7 @@ struct Monitor: View {
 }
 
 struct BatteryPanel: View {
+    let monitor: HealthMonitor
     @State private var health: BatteryHealth?
     @State private var loading = true
 
@@ -266,7 +267,10 @@ struct BatteryPanel: View {
             } else { Text("Unavailable").foregroundStyle(.secondary) }
         }.monospacedDigit().padding(16).panel()
         .task {
-            health = await Task.detached(priority: .utility) { BatteryHealth.read() }.value
+            let result = await Task.detached(priority: .utility) { BatteryHealth.read() }.value
+            guard !Task.isCancelled else { return }
+            health = result
+            monitor.batteryReading = MacHealth.battery(result, at: .now)
             loading = false
         }
     }

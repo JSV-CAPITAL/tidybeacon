@@ -1,5 +1,6 @@
 import AppKit
 import Photos
+import os
 
 public enum PhotoLibrary {
     public struct Item: Identifiable, Hashable, Sendable {
@@ -27,7 +28,7 @@ public enum PhotoLibrary {
         }
     }
 
-    private enum Problem: LocalizedError {
+    enum Problem: LocalizedError {
         case access, selection, changed
 
         var errorDescription: String? {
@@ -49,7 +50,7 @@ public enum PhotoLibrary {
         return try limitedAccess()
     }
 
-    private static func limitedAccess() throws -> Bool {
+    static func limitedAccess() throws -> Bool {
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .authorized: return false
         case .limited: return true
@@ -108,35 +109,133 @@ public enum PhotoLibrary {
         return result
     }
 
-    /// Run off the main thread. Decode one local thumbnail at a time and stop between requests.
-    public static func scan(_ visit: (Item, CGImage) -> Void, progress: (Int, Int) -> Void = { _, _ in }) throws
-        -> (examined: Int, skipped: Int, truncated: Bool) {
-        let limited = try limitedAccess()
-        let limit = 10_000
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = false
-        options.includeAssetSourceTypes = .typeUserLibrary
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.fetchLimit = limit + 1
-        let assets = PHAsset.fetchAssets(with: .image, options: options)
-        let count = min(assets.count, limit)
-        var skipped = 0
-        for index in 0..<count {
+    public static func dateRange(from: Date, through: Date, calendar: Calendar = .current) -> Range<Date>? {
+        let start = calendar.startOfDay(for: from)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: through)),
+              start < end else { return nil }
+        return start..<end
+    }
+
+    // Continue within one lazy fetch result. Dates alone cannot paginate ties or undated assets.
+    public struct Batch: Sendable {
+        fileprivate let assets: PHFetchResult<PHAsset>
+        let limited: Bool
+        public let dates: Range<Date>?
+        public let positions: Range<Int>
+        public var total: Int { assets.count }
+        public var next: Self? {
+            guard positions.upperBound < total else { return nil }
+            return Self(assets: assets, limited: limited, dates: dates,
+                        positions: Self.positions(start: positions.upperBound, count: total))
+        }
+
+        static func positions(start: Int, count: Int) -> Range<Int> {
+            start..<min(count, start + 10_000)
+        }
+
+        static func first(dates: Range<Date>?, limited: Bool) -> Self {
+            let options = PHFetchOptions()
+            options.includeHiddenAssets = false
+            options.includeAssetSourceTypes = .typeUserLibrary
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            if let dates {
+                options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate < %@",
+                                                dates.lowerBound as NSDate, dates.upperBound as NSDate)
+            }
+            let assets = PHAsset.fetchAssets(with: .image, options: options)
+            return Self(assets: assets, limited: limited, dates: dates, positions: positions(start: 0, count: assets.count))
+        }
+    }
+
+    static func scan(_ batch: Batch, visit: (Item, CGImage) -> Void, progress: (Int, Int) -> Void) throws
+        -> (unsupported: Int, unavailable: Int) {
+        var fresh = [String: PHAsset]()
+        var unsupported = 0
+        var unavailable = 0
+        let count = batch.positions.count
+        for (offset, index) in batch.positions.enumerated() {
             try Task.checkCancellation()
-            if index.isMultiple(of: 16) {
-                guard try limitedAccess() == limited else { throw Problem.access }
-                progress(index, count)
+            if offset.isMultiple(of: 16) {
+                guard try limitedAccess() == batch.limited else { throw Problem.access }
+                progress(offset, count)
+            }
+            // A later batch can outlive a permission change, edit or removal. Preserve its positions only.
+            if offset.isMultiple(of: 128) {
+                let ids = (index..<min(index + 128, batch.positions.upperBound)).map {
+                    batch.assets.object(at: $0).localIdentifier
+                }
+                let current = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+                fresh.removeAll(keepingCapacity: true)
+                for position in 0..<current.count {
+                    let asset = current.object(at: position)
+                    fresh[asset.localIdentifier] = asset
+                }
             }
             autoreleasepool {
-                let asset = assets.object(at: index)
-                guard let item = snapshot(asset), let thumbnail = image(asset, size: 128) else { skipped += 1; return }
+                let saved = batch.assets.object(at: index)
+                guard let asset = fresh[saved.localIdentifier], asset.creationDate == saved.creationDate,
+                      asset.modificationDate == saved.modificationDate, let item = snapshot(asset)
+                else { unsupported += 1; return }
+                guard let thumbnail = image(asset, size: 128) else { unavailable += 1; return }
                 visit(item, thumbnail)
             }
         }
         try Task.checkCancellation()
-        guard try limitedAccess() == limited else { throw Problem.access }
+        guard try limitedAccess() == batch.limited else { throw Problem.access }
         progress(count, count)
-        return (count, skipped, assets.count > count)
+        return (unsupported, unavailable)
+    }
+
+    private struct Transfer {
+        var id: PHAssetResourceDataRequestID?
+        var data: Data? = Data()
+    }
+
+    /// Read only a single, local, unedited original. Cap memory even when its size is unknown.
+    static func original(_ item: Item) async -> Data? {
+        guard !Task.isCancelled, item.protection == nil, (item.bytes ?? 0) <= PhotoOriginals.maxBytes,
+              (try? limitedAccess()) != nil,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil).firstObject,
+              snapshot(asset) == item else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard resources.count == 1, let resource = resources.first, resource.type == .photo else { return nil }
+        let manager = PHAssetResourceManager.default()
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        let state = OSAllocatedUnfairLock(initialState: Transfer())
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let request = manager.requestData(for: resource, options: options) { chunk in
+                    let stop = state.withLock { transfer -> PHAssetResourceDataRequestID? in
+                        guard let count = transfer.data?.count else { return nil }
+                        guard chunk.count <= PhotoOriginals.maxBytes - count else {
+                            transfer.data = nil
+                            return transfer.id
+                        }
+                        transfer.data?.append(chunk)
+                        return nil
+                    }
+                    if let stop { manager.cancelDataRequest(stop) }
+                } completionHandler: { error in
+                    let data = state.withLock { transfer in
+                        transfer.id = nil
+                        return transfer.data
+                    }
+                    continuation.resume(returning: error == nil ? data : nil)
+                }
+                let stop = state.withLock { transfer in
+                    transfer.id = request
+                    return transfer.data == nil
+                }
+                if stop { manager.cancelDataRequest(request) }
+            }
+        } onCancel: {
+            let id = state.withLock { transfer in
+                transfer.data = nil
+                return transfer.id
+            }
+            if let id { manager.cancelDataRequest(id) }
+        }
     }
 
     /// Run off the main thread. A stale Photos result must never preview a different revision.
@@ -198,14 +297,15 @@ public enum PhotoLibrary {
     }
 
     /// The caller must present the full selection and sync warning before requesting this Photos change.
-    public static func delete(groups: [[Item]], selected: Set<String>) async throws {
+    static func delete(groups: [[Item]], selected: Set<String>, originals: PhotoOriginals, limited: Bool) async throws {
         let touched = try review(groups: groups, selected: selected)
         let items = touched.flatMap { $0 }
-        let limited = try limitedAccess()
+        guard try limitedAccess() == limited else { throw Problem.access }
         let assets = try current(items)
         try verifyImages(touched, selected: selected) { item in
             assets[item.id].flatMap { image($0, size: 128) }
         }
+        try await originals.verify(items, selected: selected, read: original)
         // Re-fetch keepers as well as deletion targets after the potentially long image checks.
         let fresh = try current(items)
         let targets = selected.compactMap { fresh[$0] }

@@ -43,7 +43,7 @@ struct Overview: View {
                             Button {
                                 workspace.monitorTab = .health
                                 workspace.page = .monitor
-                            } label: { HealthBadge(health: metrics.health) }
+                            } label: { HealthBadge(assessment: metrics.assessment(for: workspace)) }
                                 .buttonStyle(.plain).help("Open health monitoring and notification settings")
                             Spacer()
                             Button("View details") { workspace.monitorTab = .system; workspace.page = .monitor }
@@ -63,9 +63,9 @@ struct Overview: View {
             ForEach(items, id: \.page) { item in
                 if item.page != items.first?.page { Divider().padding(.leading, 55) }
                 Button {
-                    if item.page == .monitor {
-                        workspace.monitorTab = metrics.trends.alert != nil || metrics.health.active[.storage] != nil
-                            ? .storage : .health
+                    if let signal = item.signal {
+                        signal.review(workspace: workspace, metrics: metrics)
+                        return
                     }
                     if item.page == .overview {
                         let hasTasks = workspace.selectedTaskCount > 0 || (workspace.care?.cleanup.count ?? 0) > 0
@@ -107,6 +107,7 @@ struct Overview: View {
         let detail: String
         var amount: Int64?
         var report: Report?
+        var signal: MacHealth.Signal?
     }
 
     private var recommendations: [Recommendation] {
@@ -119,11 +120,8 @@ struct Overview: View {
         if let interrupted = workspace.history?.interrupted {
             add(.activity, "Review interrupted cleanup", "\(interrupted.recorded) of \(interrupted.planned) results saved. Nothing resumes automatically.")
         }
-        if !workspace.detections.isEmpty {
-            add(.malware, "Review flagged files", "Flagged by ClamAV · \(workspace.detections.count) to review · No automatic changes")
-        }
-        if let growth = metrics.trends.alert {
-            add(.monitor, "Review storage growth", growth)
+        if let top = metrics.assessment(for: workspace).actions.first {
+            items.append(Recommendation(page: top.id.destination, title: top.action, detail: top.evidence, signal: top.id))
         }
         if workspace.maintenance.pending != nil {
             add(.assistant, "Background scan ready", "Review the latest local checks. No files have been changed.")
@@ -131,9 +129,6 @@ struct Overview: View {
             add(.assistant, "Background scan in progress", "View the schedule or stop the current scan.")
         } else if workspace.maintenance.reminderDue {
             add(.assistant, "Time for a Mac checkup", "Open Assistant for your maintenance reminder.")
-        }
-        if metrics.health.alertCount > 0 {
-            add(.monitor, metrics.health.summary, "Check current readings and review your alert settings.")
         }
         if workspace.selectedTaskCount > 0 {
             add(.overview, "Continue Smart Scan", "\(workspace.selectedTaskCount.formatted()) selected for review")
@@ -158,9 +153,6 @@ struct Overview: View {
                 add(.developer, "Check Xcode build data", "Generated folders unchanged for at least seven days",
                     amount: CleanupOutcome.total(scan.xcode.map(\.bytes)))
             }
-        }
-        if let count = workspace.visibleUpdates?.rows.filter(\.available).count, count > 0 {
-            add(.updates, "Review possible app updates", "\(count.formatted()) found in your last update check")
         }
         if let report = workspace.care, workspace.checks(for: report).contains(where: { $0.count > 0 && $0.category != .storage }) {
             add(.assistant, "Review your recommendations", "See suggested next steps across all five categories.")

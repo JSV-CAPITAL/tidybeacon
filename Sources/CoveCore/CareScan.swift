@@ -135,6 +135,7 @@ public extension Scanner {
         var checks = Dictionary(uniqueKeysWithValues: (previous?.checks ?? []).map { ($0.id, $0) })
         func record(_ check: CareCheck) {
             checks[check.id] = check
+            if check.status != .off, !Task.isCancelled { onPreview?(.check(check)) }
             if previous != nil && check.status != .off { checks[check.id]?.checkedAt = .now }
         }
 
@@ -145,14 +146,13 @@ public extension Scanner {
         }
 
         let smart = try smartScan(fileFolders: options.fileFolders, includeSimilar: options.includeSimilar,
-                                  copySelection: options.copySelection, previous: previous?.smart, tools: tools, progress: progress)
-        if tools.contains(.cleanup) { record(.cleanup(smart.cleanup)) }
+                                  copySelection: options.copySelection, previous: previous?.smart, tools: tools,
+                                  completed: record, progress: progress)
         if tools.contains(.files) {
-            record(.files(smart))
-            record(.duplicates(smart))
+            if smart.files == nil { record(.noFolders(.files, smart)) }
+            if smart.duplicates == nil { record(.noFolders(.duplicates, smart)) }
             record(.similar(smart, enabled: options.includeSimilar))
         }
-        if tools.contains(.developer) { record(.developer(smart)) }
 
         // Failures in an optional inventory must not discard successful reviews.
         var browserReport = previous?.browsers
@@ -271,8 +271,9 @@ public extension Scanner {
             cleanup = previous.cleanup
         } else {
             let xcodeBusy = !smart.xcode.isEmpty && (tools.contains(.developer) ? XcodeStorage.isBusy() : checks[.developer]?.status == .unavailable)
-            if xcodeBusy && tools.contains(.developer) {
-                record(CareCheck(.developer, .unavailable, "Quit Xcode and finish builds, then retry to include build data."))
+            if tools.contains(.developer) {
+                record(xcodeBusy ? CareCheck(.developer, .unavailable, "Quit Xcode and finish builds, then retry to include build data.")
+                                  : .developer(smart))
             }
             cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
                                        advanced: advanced?.entries ?? [], xcodeBusy: xcodeBusy)
@@ -282,6 +283,7 @@ public extension Scanner {
             signatures = try signatures?.revalidated(in: applications)
             record(.integrity(signatures, enabled: options.includeIntegrity))
         }
+        try Task.checkCancellation()
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           malware: threats, startup: helpers, startupFlags: flags, performance: performance, updates: updates,
                           unusedApps: unused, usageInventory: usageInventory, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },

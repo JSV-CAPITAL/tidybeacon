@@ -117,19 +117,31 @@ extension Report {
 
 public struct LibraryScan: Sendable {
     public let groups: [[PhotoCandidate]]
-    public let examined: Int
-    public let skipped: Int
-    public let truncated: Bool
-    public let limited: Bool
+    public let batch: PhotoLibrary.Batch
+    public let originals: PhotoOriginals
+    public let unsupported: Int
+    public let unavailable: Int
+    public let lowDetail: Int
+    public var examined: Int { batch.positions.count }
+    public var skipped: Int { unsupported + unavailable + lowDetail }
+    public var limited: Bool { batch.limited }
     public let date = Date()
 
-    public static func scan(progress: @Sendable (String, Int) -> Void) async throws -> Self {
+    public func delete(selected: Set<String>) async throws {
+        try await PhotoLibrary.delete(groups: groups.map { $0.compactMap(\.asset) }, selected: selected,
+                                      originals: originals, limited: limited)
+    }
+
+    public static func scan(dates: Range<Date>? = nil, continuing next: PhotoLibrary.Batch? = nil,
+                            progress: @Sendable (String, Int) -> Void) async throws -> Self {
         progress("Waiting for Photos access", 0)
         let limited = try await PhotoLibrary.requestAccess()
         try Task.checkCancellation()
+        let batch = next ?? PhotoLibrary.Batch.first(dates: dates, limited: limited)
+        guard batch.limited == limited else { throw PhotoLibrary.Problem.access }
         var index = SimilarImages.Index<PhotoCandidate>()
         var lowDetail = 0
-        let stats = try PhotoLibrary.scan({ item, image in
+        let stats = try PhotoLibrary.scan(batch, visit: { item, image in
             guard let fingerprint = SimilarImages.Fingerprint(image, width: item.width, height: item.height) else {
                 lowDetail += 1
                 return
@@ -142,7 +154,11 @@ public struct LibraryScan: Sendable {
             }
         })
         try Task.checkCancellation()
-        return Self(groups: index.groups.filter { $0.count > 1 }, examined: stats.examined,
-                    skipped: stats.skipped + lowDetail, truncated: stats.truncated, limited: limited)
+        let groups = index.groups.filter { $0.count > 1 }
+        progress("Checking local originals in matching groups", 0)
+        let originals = try await PhotoOriginals.compare(groups.map { $0.compactMap(\.asset) }, read: PhotoLibrary.original)
+        guard try PhotoLibrary.limitedAccess() == limited else { throw PhotoLibrary.Problem.access }
+        return Self(groups: groups, batch: batch, originals: originals, unsupported: stats.unsupported,
+                    unavailable: stats.unavailable, lowDetail: lowDetail)
     }
 }

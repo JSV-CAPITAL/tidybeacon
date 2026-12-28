@@ -87,9 +87,16 @@ public enum Downloads {
     ]
 
     public static func isComplete(_ file: FileItem) -> Bool {
-        for name in file.url.pathComponents.reversed() {
-            if partial.contains((name as NSString).pathExtension.lowercased()) { return false }
-        }
+        !hasPartialComponent(file.url.deletingLastPathComponent()) && completeLeaf(file)
+    }
+
+    static func hasPartialComponent(_ directory: URL) -> Bool {
+        directory.pathComponents.contains { partial.contains(($0 as NSString).pathExtension.lowercased()) }
+    }
+
+    // A walk can check the shared parent once. Revalidation always checks the full path.
+    static func completeLeaf(_ file: FileItem) -> Bool {
+        guard !partial.contains((file.url.lastPathComponent as NSString).pathExtension.lowercased()) else { return false }
         // aria2 can preallocate the final filename while the download is still in progress.
         return metadata(file.url.appendingPathExtension("aria2")) == nil && errno == ENOENT
     }
@@ -122,7 +129,7 @@ public extension FileQuery {
         }
     }
 
-    private func grouped<Key: Hashable>(_ files: [FileItem], all: Key, key: (FileItem) -> Key) -> [Key: Batch] {
+    internal func grouped<Key: Hashable>(_ files: [FileItem], all: Key, key: (FileItem) -> Key) -> [Key: Batch] {
         var groups = [all: Batch(files: files)]
         for file in files {
             if Task.isCancelled { return [:] }
