@@ -92,6 +92,12 @@ public struct AppRelease: Sendable {
             notes: "itsycal.s3.amazonaws.com/releasenotes.html"),
         PublisherPackage.keyboardCleanTool.bundleID: .init(name: PublisherPackage.keyboardCleanTool.name, format: .sparkle,
             endpoint: PublisherPackage.keyboardCleanTool.feed, website: "folivora.ai/keyboardcleantool/", notes: nil),
+        PublisherPackage.codexBar.bundleID: .init(name: PublisherPackage.codexBar.name, format: .sparkle,
+            endpoint: PublisherPackage.codexBar.feed, website: "github.com/steipete/CodexBar",
+            notes: "github.com/steipete/CodexBar/releases"),
+        PublisherPackage.ice.bundleID: .init(name: PublisherPackage.ice.name, format: .sparkle,
+            endpoint: PublisherPackage.ice.feed, website: "github.com/jordanbaird/Ice",
+            notes: "github.com/jordanbaird/Ice/releases"),
         "com.microsoft.VSCode": .init(name: "Visual Studio Code", format: .code,
             endpoint: "update.code.visualstudio.com/api/releases/stable", website: "code.visualstudio.com",
             notes: "code.visualstudio.com/updates/archive"),
@@ -226,9 +232,18 @@ public struct AppRelease: Sendable {
             version = (info?["versions"] as? [[String: String]])?.first?["version"]
         }
         guard let version, AppVersion(version) != nil else { return nil }
-        return Self(source: publisher.format == .sparkle ? "Sparkle" : "Publisher", version: version,
+        var release = Self(source: publisher.format == .sparkle ? "Sparkle" : "Publisher", version: version,
                     minimumSystem: minimum, destination: page, notes: nil, notesURL: publisher.notes.flatMap { URL(string: "https://" + $0) },
                     package: package)
+        if package == nil {
+            if ["org.m0k.transmission", "eu.exelban.Stats", "app.monitorcontrol.MonitorControl",
+                "com.knollsoft.Rectangle", "com.colliderli.iina"].contains(id) {
+                release.publisherBlock = "Direct updates require a verified ZIP. Use the publisher’s updater for disk images."
+            } else if PublisherPackage.supported.contains(where: { $0.bundleID == id }) {
+                release.publisherBlock = "This release lacks an unambiguous signed ZIP from the expected source. Check the app’s own updater."
+            }
+        }
+        return release
     }
 
     private static func appcast(_ data: Data, id: String) -> (String, String?, PublisherPackage?)? {

@@ -41,7 +41,7 @@ struct ContentView: View {
                     case .integrity: IntegrityReview(workspace: workspace)
                     case .privacy: PrivacyReview(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)
-                    case .developer: DeveloperStorage(workspace: workspace)
+                    case .developer: DeveloperStorage(workspace: workspace, trends: metrics.trends)
                     case .activity: Activity(workspace: workspace)
                     case .ignored: IgnoreReview(workspace: workspace)
                     case .mail: MailReview(workspace: workspace)

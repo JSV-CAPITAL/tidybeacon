@@ -51,6 +51,18 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
     }
 
     static func capture(_ url: URL, label: String, accepting: ((stat) -> Bool)? = nil) throws -> ToolItem? {
+        try snapshot(url, label: label, accepting: accepting, frameworkLinks: false)
+    }
+
+    // The exception for framework aliases never produces a general-purpose ToolItem or Trash receipt.
+    static func appSnapshot(_ url: URL) throws -> (tree: Data, bytes: Int64)? {
+        guard let item = try snapshot(url, label: "", accepting: nil, frameworkLinks: true),
+              let tree = item.recoveryTree, let bytes = item.bytes else { return nil }
+        return (tree, bytes)
+    }
+
+    private static func snapshot(_ url: URL, label: String, accepting: ((stat) -> Bool)?,
+                                 frameworkLinks: Bool) throws -> ToolItem? {
         var digest = SHA256()
         var rootRecord = Data()
         var rootStamp: Stamp?
@@ -62,8 +74,14 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
             modified = max(modified, Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9))
             let stamp = Stamp(info)
             let kind = info.st_mode & S_IFMT
-            if info.st_uid != getuid() || kind == S_IFLNK || (kind == S_IFREG && info.st_nlink != 1) {
+            if info.st_uid != getuid() || (kind != S_IFDIR && info.st_nlink != 1) {
                 recoverable = false
+            } else if kind == S_IFLNK {
+                if frameworkLinks, let target = AppRecovery.frameworkTarget(next, in: url, stamp: stamp) {
+                    digest.update(data: Data((target + "\0").utf8))
+                } else {
+                    recoverable = false
+                }
             }
             let record = "\0\(stamp.device):\(stamp.inode):\(stamp.time):\(stamp.nanos):\(stamp.birth):\(stamp.birthNanos):\(info.st_mode):\(info.st_size)\n"
             if next == url {

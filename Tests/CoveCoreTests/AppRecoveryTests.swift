@@ -29,7 +29,35 @@ final class AppRecoveryTests: XCTestCase {
         }
     }
 
-    private func sample(signed: Bool = true) throws -> Sample {
+    private func makeFramework(_ home: URL, _ contents: URL) throws {
+        let framework = contents.appending(path: "Frameworks/Beacon.framework")
+        let version = framework.appending(path: "Versions/A")
+        let source = home.appending(path: "Beacon.c")
+        try fm.createDirectory(at: version.appending(path: "Resources"), withIntermediateDirectories: true)
+        try Data("int beacon(void) { return 1; }".utf8).write(to: source)
+        let info = ["CFBundleIdentifier": "org.example.Beacon", "CFBundlePackageType": "FMWK",
+                    "CFBundleExecutable": "Beacon", "CFBundleVersion": "1"]
+        try PropertyListEncoder().encode(info).write(to: version.appending(path: "Resources/Info.plist"))
+        try fm.createSymbolicLink(atPath: framework.path + "/Versions/Current", withDestinationPath: "A")
+        for name in ["Beacon", "Resources"] {
+            try fm.createSymbolicLink(atPath: framework.path + "/" + name, withDestinationPath: "Versions/Current/" + name)
+        }
+        let compiler = Process()
+        compiler.executableURL = URL(filePath: "/usr/bin/clang")
+        compiler.arguments = ["-dynamiclib", "-install_name", "@rpath/Beacon.framework/Versions/A/Beacon",
+                              source.path, "-o", version.appending(path: "Beacon").path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        XCTAssertEqual(compiler.terminationStatus, 0)
+        let sign = Process()
+        sign.executableURL = URL(filePath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--timestamp=none", framework.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+    }
+
+    private func sample(signed: Bool = true, framework: Bool = false) throws -> Sample {
         let home = try fixture()
         let id = "org.example.Fixture"
         let system = home.appending(path: "Shared", directoryHint: .isDirectory)
@@ -46,6 +74,7 @@ final class AppRecoveryTests: XCTestCase {
         try fm.copyItem(at: URL(filePath: "/usr/bin/true"), to: contents.appending(path: "MacOS/Example"))
         try Data("private setting".utf8).write(to: prefs)
         try Data("cache".utf8).write(to: cache.appending(path: "data"))
+        if framework { try makeFramework(home, contents) }
         if signed {
             let sign = Process()
             sign.executableURL = URL(filePath: "/usr/bin/codesign")
@@ -94,6 +123,112 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertTrue(try RecoverySession.review(saved, cleanupID: nil, ignoring: .init()).isEmpty)
     }
 
+    func testSignedFrameworkRestoresWithoutAllowingLinksInGenericRecovery() async throws {
+        let s = try sample(framework: true)
+        XCTAssertNil(s.review.bundle?.recoveryTree)
+        XCTAssertNil(s.review.recoveryIssue)
+        let receipts = s.apps.execute(s.review, extras: [], isRunning: { _ in false }, move: s.move)
+        let initial = await ActivityHistory.load(home: s.home)
+        let history = await initial.adding(receipts.map(ActivityRecord.tool))
+        let row = try XCTUnwrap(history.records.first)
+        let report = try TrashInventory(home: s.home, mounts: []).scan(cleanupID: XCTUnwrap(row.cleanupID), history: history)
+        XCTAssertEqual(report.bins.first?.items.count, 1)
+        let receipt = try XCTUnwrap(row.recovery)
+        XCTAssertNil(receipt.unavailableReason(ignoring: .init()))
+        try receipt.restore()
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: receipt.original.path + "/Contents/Frameworks/Beacon.framework/Versions/Current"), "A")
+        XCTAssertNil(try ToolItem.capture(receipt.original, label: "")?.recoveryTree)
+    }
+
+    func testChangedFrameworkAliasesAndCyclesStayInTrash() throws {
+        let s = try sample(framework: true)
+        let moves = s.apps.execute(s.review, extras: [], isRunning: { _ in false }, move: s.move)
+        let receipt = try XCTUnwrap(moves.first?.recovery)
+        let link = receipt.trashed.path + "/Contents/Frameworks/Beacon.framework/Versions/Current"
+        for target in ["Current", "../Versions/A", s.home.path, "Missing"] {
+            try fm.removeItem(atPath: link)
+            try fm.createSymbolicLink(atPath: link, withDestinationPath: target)
+            XCTAssertNil(try ToolItem.appSnapshot(receipt.trashed))
+        }
+        try fm.removeItem(atPath: link)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: "A")
+        XCTAssertThrowsError(try receipt.restore())
+        XCTAssertFalse(fm.fileExists(atPath: receipt.original.path))
+    }
+
+    func testNestedCachesRequireOriginalSupportAndRecognizedLayout() async throws {
+        let s = try sample()
+        let support = s.home.appending(path: "Library/Application Support/org.example.Fixture", directoryHint: .isDirectory)
+        let gpu = support.appending(path: "GPUCache", directoryHint: .isDirectory)
+        let code = support.appending(path: "Code Cache/js", directoryHint: .isDirectory)
+        for file in [gpu.appending(path: "index"), gpu.appending(path: "data_0"), code.appending(path: "index"),
+                     code.appending(path: "index-dir/the-real-index")] {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("fixture".utf8).write(to: file)
+        }
+        let app = try s.apps.prepare(s.review)
+        XCTAssertTrue(app.recoveryPaths.isSuperset(of: [gpu, code]))
+        let plan = try XCTUnwrap(AppPlan([app], extras: [gpu, code], reset: true))
+        let results = s.apps.execute(plan, isRunning: { _ in false }, move: s.move)
+        let initial = await ActivityHistory.load(home: s.home)
+        _ = await initial.adding(results.map(ActivityRecord.tool))
+        let history = await ActivityHistory.load(home: s.home)
+        let restored = try history.recoverable(cleanupID: nil, ignoring: .init()).compactMap(\.recovery)
+        let graphics = try XCTUnwrap(restored.first { $0.original == gpu })
+        let javascript = try XCTUnwrap(restored.first { $0.original == code })
+        try graphics.restore()
+        XCTAssertTrue(fm.fileExists(atPath: gpu.appending(path: "index").path))
+        let git = support.appending(path: ".git")
+        try fm.createDirectory(at: git, withIntermediateDirectories: false)
+        XCTAssertFalse(javascript.canRestore)
+        try fm.removeItem(at: git)
+        XCTAssertTrue(javascript.canRestore)
+        let old = s.home.appending(path: "Old")
+        try fm.moveItem(at: support, to: old)
+        try fm.createDirectory(at: support, withIntermediateDirectories: false)
+        try fm.moveItem(at: old.appending(path: "Code Cache"), to: code.deletingLastPathComponent())
+        XCTAssertThrowsError(try javascript.restore())
+        XCTAssertTrue(fm.fileExists(atPath: javascript.trashed.path))
+    }
+
+    func testNestedCacheMoveRechecksReviewedSupportAndLateChanges() throws {
+        let s = try sample()
+        let support = s.apps.supportFolder(s.review.bundleID)
+        let code = support.appending(path: "Code Cache/js", directoryHint: .isDirectory)
+        try fm.createDirectory(at: code.appending(path: "index-dir"), withIntermediateDirectories: true)
+        try Data("index".utf8).write(to: code.appending(path: "index"))
+        try Data("fixture".utf8).write(to: code.appending(path: "index-dir/the-real-index"))
+        let app = try s.apps.prepare(s.review)
+        let plan = try XCTUnwrap(AppPlan([app], extras: [code], reset: true))
+        let item = try XCTUnwrap(plan.items.first)
+        let old = s.home.appending(path: "Old")
+        try fm.moveItem(at: support, to: old)
+        try fm.createDirectory(at: support, withIntermediateDirectories: false)
+        try fm.moveItem(at: old.appending(path: "Code Cache"), to: code.deletingLastPathComponent())
+        XCTAssertTrue(item.isCurrent())
+        let results = s.apps.execute(plan, isRunning: { _ in false }) { _ in
+            XCTFail("A replacement support folder must require a fresh review")
+            return nil
+        }
+        XCTAssertNotNil(results.first?.failure)
+
+        let fresh = try s.apps.prepare(s.review)
+        var checked = false
+        XCTAssertThrowsError(try TrashRecovery.recordAppItem(item, app: fresh, home: s.home, validateApp: {
+            checked = true
+            do {
+                try self.fm.moveItem(at: code, to: old.appending(path: "original-js"))
+                try self.fm.createDirectory(at: code, withIntermediateDirectories: false)
+            } catch { XCTFail(error.localizedDescription) }
+            return true
+        }) { _ in
+            XCTFail("A replaced cache must stay in place")
+            return nil
+        })
+        XCTAssertTrue(checked)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: code.path), [])
+    }
+
     func testResetRejectsNewSettingsChangedCacheAndIgnoredOwner() throws {
         let s = try sample()
         let items = try s.remove(reset: true).compactMap(\.recovery)
@@ -107,6 +242,29 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: s.prefs), Data("regenerated".utf8))
         XCTAssertTrue(fm.fileExists(atPath: prefs.trashed.path))
         XCTAssertFalse(fm.fileExists(atPath: s.cache.path))
+    }
+
+    func testInterruptedRestoreRechecksOnlyRemainingFilesOnRelaunch() async throws {
+        let s = try sample()
+        let moves = try s.remove()
+        let initial = await ActivityHistory.load(home: s.home)
+        let history = await initial.adding(moves.map(ActivityRecord.tool))
+        let bundle = try XCTUnwrap(moves.first?.recovery)
+        let log = try history.startBatch(source: "Put Back", planned: moves.count)
+        let result = try XCTUnwrap(TrashRecovery.restore([bundle], ignoring: .init()).first)
+        XCTAssertEqual(result.restoredID, bundle.id)
+        log.record(result)
+        let reloaded = await ActivityHistory.load(home: s.home)
+        XCTAssertEqual(reloaded.interrupted?.recorded, 1)
+        let session = try XCTUnwrap(RecoverySession.review(reloaded, cleanupID: nil, ignoring: .init()).first)
+        XCTAssertEqual(session.appGroups.count, 1)
+        let pending = try XCTUnwrap(session.appGroups.values.first)
+        XCTAssertEqual(Set(pending.map(\.original)), [s.cache, s.prefs])
+        XCTAssertTrue(session.items.allSatisfy { $0.requiresBundle == nil })
+        for item in pending { XCTAssertTrue(fm.fileExists(atPath: item.trashed.path)) }
+        try Data("new setting".utf8).write(to: s.prefs)
+        let rechecked = try XCTUnwrap(RecoverySession.review(reloaded, cleanupID: nil, ignoring: .init()).first)
+        XCTAssertEqual(rechecked.appGroups.values.first?.map(\.original), [s.cache])
     }
 
     func testPartialRestoreLeavesRecreatedCacheAndCanResumePreferences() throws {
@@ -135,7 +293,7 @@ final class AppRecoveryTests: XCTestCase {
         let s = try sample()
         let prefs = try XCTUnwrap(s.review.extras.first { $0.url == s.prefs })
         try Data("different item".utf8).write(to: s.prefs, options: .atomic)
-        XCTAssertThrowsError(try TrashRecovery.recordAppItem(prefs, app: s.review, home: s.home) { _ in
+        XCTAssertThrowsError(try TrashRecovery.recordAppItem(prefs, app: s.review, home: s.home, validateApp: { true }) { _ in
             XCTFail("Changed preference must not move")
             return nil
         })
@@ -153,6 +311,7 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try prefs.restore())
         let other = try sample(signed: false)
         XCTAssertTrue(other.review.recoveryPaths.isEmpty)
+        XCTAssertNotNil(other.review.recoveryIssue)
         XCTAssertTrue(try other.remove().compactMap(\.recovery).isEmpty)
     }
 }

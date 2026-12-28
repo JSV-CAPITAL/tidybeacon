@@ -13,6 +13,20 @@ public struct RecoverySession: Identifiable, Sendable {
     public let date: Date
     public private(set) var items = [Item]()
 
+    // Link each group to one visible row. After a partial restore, only the remaining
+    // verified files participate. No prior selection or approval is reused.
+    public var appGroups: [UUID: [TrashRecovery]] {
+        var groups = [UUID: [TrashRecovery]]()
+        let ready = items.compactMap(\.ready).filter { $0.application != nil }
+        for entries in Dictionary(grouping: ready, by: \.application).values {
+            let ordered = TrashRecovery.restoreOrder(entries)
+            guard let first = ordered.first, ordered.allSatisfy({ $0.ticket.app == first.ticket.app }),
+                  Set(ordered.map(\.destinationKey)).count == ordered.count else { continue }
+            groups[first.id] = ordered
+        }
+        return groups
+    }
+
     public static func review(_ history: ActivityHistory, cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [Self] {
         var sessions = [Self]()
         var indices = [UUID?: Int]()

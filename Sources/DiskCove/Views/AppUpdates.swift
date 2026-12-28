@@ -74,6 +74,7 @@ struct AppUpdates: View {
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(workspace.locked)
             }
 
+            InterruptedPublisherUpdates(workspace: workspace)
             if workspace.pendingUpdates.count > 0 {
                 HStack {
                     Button("Remaining updates (\(workspace.pendingUpdates.count))") { showPending = true }
@@ -320,6 +321,94 @@ struct AppUpdates: View {
 
     private func openStore() {
         workspace.openUpdate(URL(string: "macappstore://showUpdatesPage")!)
+    }
+}
+
+private struct InterruptedPublisherUpdates: View {
+    let workspace: Workspace
+    @State private var pending = [PublisherRecovery]()
+    @State private var reviewing: PublisherRecovery?
+
+    var body: some View {
+        VStack {
+            if !pending.isEmpty {
+                HStack {
+                    Label("Interrupted publisher update", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Menu("Review…") {
+                        ForEach(pending) { item in
+                            Button(item.name) { reviewing = item }
+                        }
+                    }.fixedSize().disabled(workspace.locked)
+                    Button("Refresh") { Task { await refresh() } }.disabled(workspace.locked)
+                }
+            }
+        }.task(id: workspace.moving) {
+            if !workspace.moving { await refresh() }
+        }.sheet(item: $reviewing) { item in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Review \(item.name) update").font(.title2.bold())
+                if let installed = item.installedVersion {
+                    Text("Installed version \(installed)").font(.headline)
+                    if let staged = item.stagedVersion {
+                        Text(item.canRestore
+                             ? "Keep \(installed) and move \(staged) to Trash, or restore \(staged) and move \(installed) to Trash."
+                             : "Keep \(installed) and move the unused \(staged) copy to Trash.")
+                    } else {
+                        Text("The staging folder is empty. Verify the installed version and clear the recovery record.")
+                    }
+                    Text("Quit \(item.name) first. TidyBeacon checks the saved copies and signatures again before making changes.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("The saved record or app copies changed. Review them manually. TidyBeacon won’t replace or remove either copy.")
+                }
+                if let app = item.appURL, let stage = item.stageURL {
+                    Text(app.path).textSelection(.enabled)
+                    Text(stage.path).textSelection(.enabled)
+                    Button("Show Staging Folder") { reveal(stage) }
+                }
+                Divider()
+                HStack {
+                    Button("Cancel") { reviewing = nil }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if let installed = item.installedVersion {
+                        if item.canRestore, let staged = item.stagedVersion {
+                            Button("Restore \(staged)", role: .destructive) { resolve(item, restore: true) }
+                        }
+                        Button(item.stagedVersion == nil ? "Verify and Clear" : "Keep \(installed)") {
+                            resolve(item, restore: false)
+                        }
+                    }
+                }
+            }.padding(22).frame(width: 510).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func refresh() async {
+        let items = await Task.detached(priority: .utility) { PublisherRecovery.pending() }.value
+        if !Task.isCancelled, !workspace.moving { pending = items }
+    }
+
+    private func resolve(_ item: PublisherRecovery, restore: Bool) {
+        guard !workspace.locked else { return }
+        reviewing = nil
+        workspace.moving = true
+        workspace.phase = "Verifying \(item.name)…"
+        Task {
+            defer {
+                workspace.updates = nil
+                workspace.phase = ""
+                workspace.moving = false
+            }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try item.resolve(restorePrevious: restore, isRunning: appIsRunning)
+                }.value
+            } catch {
+                workspace.error = "Couldn’t complete recovery for \(item.name). \(error.localizedDescription) Review the current copies again."
+            }
+        }
     }
 }
 

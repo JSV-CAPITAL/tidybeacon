@@ -130,9 +130,13 @@ struct StorageInvestigationPanel: View {
             }
             Spacer()
             Text(bytes(item.reading.bytes)).font(.body.weight(.semibold)).monospacedDigit()
-            Button(folder.reviewTitle) { folder.review(in: workspace, home: trends.home) }
-                .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
-                .disabled(workspace.locked)
+            if folder.managed && trends.includeResources && trends.recording && trends.watching.contains(folder) {
+                EnvironmentGrowthButton(trends: trends, folder: folder, from: item.previous?.date, to: item.reading.date)
+            } else {
+                Button(folder.reviewTitle) { folder.review(in: workspace, home: trends.home) }
+                    .accessibilityLabel("Review \(folder.name) in \(folder.reviewTitle)")
+                    .disabled(workspace.locked)
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ final class StorageTrends {
     private let defaults: UserDefaults
     private(set) var recording: Bool
     private(set) var watching: Set<TrackedFolder>
+    private(set) var includeResources: Bool
     private(set) var unavailable = Set<TrackedFolder>()
     private(set) var history = StorageTrend()
     private(set) var current: StorageTrend.Point?
@@ -79,8 +80,20 @@ final class StorageTrends {
         limitGB = Self.limits.contains(saved) ? saved : 10
         recording = !defaults.bool(forKey: "storageHistoryPaused")
         automaticChecks = defaults.bool(forKey: "investigateStorageSpikes")
-        watching = TrackedFolder.restore(defaults.stringArray(forKey: "storageFolders") ?? [], home: home)
+        let restored = TrackedFolder.restore(defaults.stringArray(forKey: "storageFolders") ?? [], home: home)
+        watching = restored
+        includeResources = restored.contains(where: \.managed) && defaults.bool(forKey: "trackManagedStorage")
         update()
+    }
+
+    func setResourceTracking(_ enabled: Bool) {
+        guard !clearing, !enabled || (recording && watching.contains(where: \.managed)) else { return }
+        stopMeasuring()
+        resetInvestigation()
+        includeResources = enabled
+        defaults.set(enabled, forKey: "trackManagedStorage")
+        update()
+        if enabled { measureFolders() }
     }
 
     func observe(available: Int64?, total: Int64?) {
@@ -114,6 +127,7 @@ final class StorageTrends {
         defaults.set(!enabled, forKey: "storageHistoryPaused")
         if !enabled {
             setAutomaticChecks(false)
+            if includeResources { resetInvestigation() }
             stopMeasuring()
             current = nil
             livePeak = .init()
@@ -175,6 +189,10 @@ final class StorageTrends {
         stopMeasuring()
         if enabled { watching.insert(folder) } else { watching.remove(folder) }
         if watching.isEmpty { setAutomaticChecks(false) }
+        if !watching.contains(where: \.managed) {
+            includeResources = false
+            defaults.removeObject(forKey: "trackManagedStorage")
+        }
         unavailable.remove(folder)
         refreshGrowth()
         defaults.set(watching.map(\.rawValue), forKey: "storageFolders")
@@ -221,9 +239,9 @@ final class StorageTrends {
         inquiryRules = rules
         investigation = nil
         investigating = "Checking folders…"
-        let job = Task.detached(priority: .utility) { [self, home, history, watching] in
+        let job = Task.detached(priority: .utility) { [self, home, history, watching, includeResources, recording] in
             try StorageInvestigation(home: home, ignoring: rules, watching: watching, history: history, since: start,
-                                     automatic: automatic, isRunning: appIsRunning) { folder in
+                                     automatic: automatic, includeResources: recording && includeResources, isRunning: appIsRunning) { folder in
                 Task { @MainActor in
                     guard self.inquiryID == id else { return }
                     self.investigating = "Measuring \(folder.name)…"
@@ -260,10 +278,10 @@ final class StorageTrends {
         checkedDrop = (growth?.drop ?? 0) > 0
         measuring = true
         let rules = IgnoreList(defaults: defaults)
-        let job = Task.detached(priority: .utility) { [home, watching] in
+        let job = Task.detached(priority: .utility) { [home, watching, includeResources] in
             try watching.compactMap { folder in
                 try Task.checkCancellation()
-                return try folder.measure(home: home, ignoring: rules)
+                return try folder.measure(home: home, ignoring: rules, includeResources: includeResources)
             }
         }
         measurement = Task {
@@ -295,10 +313,10 @@ final class StorageTrends {
 
     // Serialize preference changes, completed measurements and clearing in the order requested.
     private func update(_ measured: [StorageTrend.Measurement] = []) {
-        pending = Task { [pending, current, watching] in
+        pending = Task { [pending, current, watching, includeResources] in
             await pending?.value
             do {
-                history = try await store.update(point: current, watching: watching, measured: measured)
+                history = try await store.update(point: current, watching: watching, measured: measured, includeResources: includeResources)
                 warning = nil
             } catch {
                 warning = "Couldn’t read or save storage history. Check Application Support access or clear the saved history."
@@ -320,6 +338,8 @@ final class StorageTrends {
                 try await store.clear()
                 history = StorageTrend()
                 watching = []
+                includeResources = false
+                defaults.removeObject(forKey: "trackManagedStorage")
                 unavailable = []
                 defaults.removeObject(forKey: "storageFolders")
                 warning = nil

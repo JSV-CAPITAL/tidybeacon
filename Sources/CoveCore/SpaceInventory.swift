@@ -134,6 +134,7 @@ public struct SpaceInventory: Sendable {
     private let tree: Node
     let volumeID: String?
     let stamp: Stamp
+    let resources: EnvironmentSnapshot?
     let home: URL
     let rules: IgnoreList
     let missing: [String]
@@ -167,7 +168,7 @@ public struct SpaceInventory: Sendable {
     }
 
     init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
-         progress: @Sendable (String, Int) -> Void) throws {
+         tracking: TrackedFolder? = nil, progress: @Sendable (String, Int) -> Void) throws {
         try Task.checkCancellation()
         guard url.isFileURL, (url.host() ?? "").isEmpty, !url.pathComponents.contains(".."),
               !rules.contains(url), !Walk.protectedRoot(url),
@@ -186,7 +187,7 @@ public struct SpaceInventory: Sendable {
            total >= free, free >= 0 { used = Int64(total - free) }
         else { used = nil }
         var walk = Walk(device: info.st_dev, rules: rules, hasRules: !rules.paths.isEmpty,
-                        volume: wholeVolume, budget: detailBudget)
+                        volume: wholeVolume, budget: detailBudget, tracking: tracking)
         let parts = url.pathComponents
         let rootCategory = parts.indices.dropFirst(wholeVolume ? parts.count : 1).reduce(nil as SpaceCategory?) {
             SpaceCategory.folder(parts[$1], in: parts[$1 - 1], parent: $0)
@@ -198,6 +199,8 @@ public struct SpaceInventory: Sendable {
               info.st_birthtimespec.tv_nsec == end.st_birthtimespec.tv_nsec else { throw Failure.changed }
         try Task.checkCancellation()
         self.tree = tree
+        walk.snapshot.trim()
+        resources = tracking == nil ? nil : walk.snapshot
         categories = walk.categories
         skipped = walk.skipped
         ignored = walk.ignored
@@ -264,6 +267,10 @@ private struct Walk {
     let hasRules: Bool
     let volume: Bool
     var budget: Int
+    let tracking: TrackedFolder?
+    private static let owner = getuid()
+    var snapshot = EnvironmentSnapshot()
+    var ambiguous = 0
     var largest = LargestFiles()
     var folders = NestedFolders()
     var examined = 0
@@ -328,7 +335,11 @@ private struct Walk {
                 skip(url.appending(component: name, directoryHint: .notDirectory))
                 continue
             }
-            guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else { continue }
+            guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else {
+                ambiguous += 1
+                snapshot.partial = true
+                continue
+            }
             let child: Node
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
@@ -343,18 +354,40 @@ private struct Walk {
                     continue
                 }
                 let kind = SpaceCategory.folder(name, in: url.lastPathComponent, parent: category)
+                if tracking != nil, info.st_uid != Self.owner { skip(folderURL); continue }
+                let prior = ambiguous
                 guard let nested = try folder(folderURL, expected: info, category: kind,
                                               depth: depth + 1, progress: progress) else { skip(folderURL); continue }
+                if depth == 0, let tracking, tracking == .runs || tracking == .worktrees {
+                    var after = stat()
+                    if prior == ambiguous, tracking.acceptsResource(name),
+                       fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) == 0, Stamp(after) == Stamp(info) {
+                        snapshot.append(name, info: info, bytes: nested.allocated)
+                    } else { snapshot.partial = true }
+                }
                 guard nested.count > 0 else { continue }
                 child = nested
                 if depth > 0 && depth < SpaceInventory.folderDepth {
                     folders.consider(nested, in: url)
                 }
             case S_IFREG:
+                if tracking != nil, info.st_nlink != 1 || info.st_uid != Self.owner {
+                    ambiguous += 1
+                    snapshot.partial = true
+                }
                 guard info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
                       info.st_nlink == 1 || links.insert(info.st_ino).inserted else { continue }
                 guard links.count < 1_000_000 else { throw SpaceInventory.Failure.tooMany }
                 let allocated = info.st_blocks * 512
+                if let tracking, tracking != .runs && tracking != .worktrees, depth <= 2,
+                   ["basedisk", "diffdisk", "datadisk", "Docker.raw", "Docker.qcow2"].contains(name) {
+                    let path = (url.pathComponents.suffix(depth) + [name]).joined(separator: "/")
+                    if tracking.acceptsResource(path) {
+                        if info.st_nlink == 1, current.st_uid == Self.owner {
+                            snapshot.append(path, info: info, bytes: allocated)
+                        } else { snapshot.partial = true }
+                    }
+                }
                 let ext = category == nil ? (name as NSString).pathExtension.lowercased() : ""
                 let kind = category ?? SpaceCategory.file(ext)
                 guard allocated <= Int64.max - categories[kind, default: 0] else { throw SpaceInventory.Failure.changed }

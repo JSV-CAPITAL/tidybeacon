@@ -22,8 +22,10 @@ public struct InstalledApp: Identifiable, Sendable {
     let directoryStamp: Stamp
     let plistStamp: Stamp
     fileprivate(set) var bundle: ToolItem?
+    fileprivate(set) var cacheParents = [URL: (support: Stamp, parent: Stamp)]()
     fileprivate(set) var recoveryOwner: AppRecovery?
     public fileprivate(set) var recoveryPaths = Set<URL>()
+    public fileprivate(set) var recoveryIssue: String?
     public fileprivate(set) var removed: AppRemoval?
 }
 
@@ -275,14 +277,15 @@ public struct Applications: Sendable {
         }
         review.bundle = bundle
         review = try collect(review, ignoring: ignored)
-        review.recoveryOwner = try AppRecovery.capture(review, in: self)
+        (review.recoveryOwner, review.recoveryIssue) = try AppRecovery.assess(review, in: self)
         review.recoveryPaths = []
         if let owner = review.recoveryOwner {
             review.recoveryPaths.insert(app.url)
-            for item in review.extras where item.recoveryTree != nil && owner.destination(item.url.path, home: home) != nil {
-                if item.url.hasDirectoryPath || metadata(item.url).map(FileItem.eligible) == true {
-                    review.recoveryPaths.insert(item.url)
-                }
+            for item in review.extras {
+                guard item.recoveryTree != nil, owner.destination(item.url.path, home: home) != nil,
+                      directoryInfo(item.url.deletingLastPathComponent())?.st_uid == getuid(),
+                      item.url.hasDirectoryPath || metadata(item.url).map(FileItem.eligible) == true else { continue }
+                review.recoveryPaths.insert(item.url)
             }
         }
         return review
@@ -330,6 +333,7 @@ public struct Applications: Sendable {
     private func collect(_ app: InstalledApp, ignoring ignored: IgnoreList, measureOnly: Bool = false) throws -> InstalledApp {
         var review = app
         review.extras = []
+        review.cacheParents = [:]
         review.resettable = []
         review.protectedData = []
         review.sharedData = measureOnly ? false : (try? sharesData(app)) ?? true
@@ -338,6 +342,11 @@ public struct Applications: Sendable {
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
         for (url, label, resettable) in related(id) where !ignored.overlaps(url) {
             if !measureOnly, !review.sharedData, let item = try captureExtra(url, id: id, label: label) {
+                if inSupport(url) {
+                    guard let support = directoryInfo(supportFolder(id)),
+                          let parent = directoryInfo(url.deletingLastPathComponent()) else { continue }
+                    review.cacheParents[url] = (Stamp(support), Stamp(parent))
+                }
                 review.extras.append(item)
                 if resettable { review.resettable.append(item) }
             } else if !inSupport(url) {
@@ -377,37 +386,51 @@ public struct Applications: Sendable {
         return url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
     }
 
-    private func inSupport(_ url: URL) -> Bool {
+    func inSupport(_ url: URL) -> Bool {
         url.pathComponents.starts(with: home.appending(path: "Library/Application Support").pathComponents)
+    }
+
+    func supportFolder(_ id: String) -> URL {
+        home.appending(path: "Library/Application Support/\(id)", directoryHint: .isDirectory)
+    }
+
+    // Finder can rename a cache in Trash. Validate its contents against the original
+    // cache kind, and require the same app-specific support folder on return.
+    func cacheSupport(_ original: URL, contentsAt url: URL, id: String) -> stat? {
+        let support = supportFolder(id)
+        let parent = original.deletingLastPathComponent()
+        guard inSupport(original), related(id).contains(where: { $0.0 == original }),
+              let folder = directoryInfo(url), folder.st_uid == getuid(),
+              let owner = directoryInfo(support), owner.st_uid == getuid(), owner.st_dev == folder.st_dev,
+              let direct = directoryInfo(parent), direct.st_uid == getuid(), direct.st_dev == folder.st_dev,
+              owner.st_mode & 0o022 == 0, direct.st_mode & 0o022 == 0,
+              metadata(support.appending(path: ".git")) == nil, errno == ENOENT,
+              metadata(parent.appending(path: ".git")) == nil, errno == ENOENT,
+              let children = try? FileManager.default.contentsOfDirectory(atPath: url.path),
+              children.contains("index") else { return nil }
+        if original.lastPathComponent == "GPUCache" {
+            guard children.contains("data_0"), children.allSatisfy({
+                $0.wholeMatch(of: /index|data_[0-3]|f_[a-f0-9]{6}/) != nil
+                && metadata(url.appending(component: $0)).map({ $0.st_mode & S_IFMT == S_IFREG }) == true
+            }) else { return nil }
+        } else {
+            let index = url.appending(path: "index-dir", directoryHint: .isDirectory)
+            guard directoryInfo(index) != nil,
+                  (try? FileManager.default.contentsOfDirectory(atPath: index.path)) == ["the-real-index"],
+                  metadata(index.appending(path: "the-real-index")).map({ $0.st_mode & S_IFMT == S_IFREG }) == true,
+                  children.allSatisfy({ child in
+                      child == "index-dir" || (child.wholeMatch(of: /index|[a-f0-9]{16}_[01s]/) != nil
+                          && metadata(url.appending(component: child)).map({ $0.st_mode & S_IFMT == S_IFREG }) == true)
+                  }) else { return nil }
+        }
+        return owner
     }
 
     func captureExtra(_ url: URL, id: String, label: String) throws -> ToolItem? {
         guard directoryInfo(url.deletingLastPathComponent()) != nil, let info = metadata(url),
               info.st_mode & S_IFMT == (url.hasDirectoryPath ? S_IFDIR : S_IFREG),
-              FileManager.default.isDeletableFile(atPath: url.path) else { return nil }
-        if inSupport(url) {
-            let support = home.appending(path: "Library/Application Support/\(id)", directoryHint: .isDirectory)
-            guard let owner = directoryInfo(support), owner.st_uid == getuid(), owner.st_dev == info.st_dev,
-                  metadata(support.appending(path: ".git")) == nil, errno == ENOENT,
-                  let children = try? FileManager.default.contentsOfDirectory(atPath: url.path),
-                  children.contains("index") else { return nil }
-            // Only known Chromium disk-cache layouts. A folder name alone isn't ownership evidence.
-            if url.lastPathComponent == "GPUCache" {
-                guard children.contains("data_0"), children.allSatisfy({
-                    $0.wholeMatch(of: /index|data_[0-3]|f_[a-f0-9]{6}/) != nil
-                    && metadata(url.appending(component: $0)).map({ $0.st_mode & S_IFMT == S_IFREG }) == true
-                }) else { return nil }
-            } else {
-                let index = url.appending(path: "index-dir", directoryHint: .isDirectory)
-                guard directoryInfo(index) != nil,
-                      (try? FileManager.default.contentsOfDirectory(atPath: index.path)) == ["the-real-index"],
-                      metadata(index.appending(path: "the-real-index")).map({ $0.st_mode & S_IFMT == S_IFREG }) == true,
-                      children.allSatisfy({ child in
-                          child == "index-dir" || (child.wholeMatch(of: /index|[a-f0-9]{16}_[01s]/) != nil
-                              && metadata(url.appending(component: child)).map({ $0.st_mode & S_IFMT == S_IFREG }) == true)
-                      }) else { return nil }
-            }
-        }
+              FileManager.default.isDeletableFile(atPath: url.path),
+              !inSupport(url) || cacheSupport(url, contentsAt: url, id: id) != nil else { return nil }
         return try ToolItem.capture(url, label: label) { entry in
             let type = entry.st_mode & S_IFMT
             return entry.st_uid == getuid() && (type == S_IFDIR || (type == S_IFREG && entry.st_nlink == 1))
@@ -445,7 +468,9 @@ public struct Applications: Sendable {
                     } else if isRunning(app.bundleID) {
                         failure = running
                     } else {
-                        recovery = try TrashRecovery.recordAppItem(bundle, app: app, home: home, move: move)
+                        recovery = try TrashRecovery.recordAppItem(bundle, app: app, home: home, validateApp: {
+                            !isRunning(app.bundleID) && stillInstalled(app)
+                        }, move: move)
                         failure = nil
                     }
                 } else if receipts.first?.failure != nil || metadata(app.url) != nil || errno != ENOENT {
@@ -453,7 +478,9 @@ public struct Applications: Sendable {
                 } else if try !validExtra(item, app: app, isRunning: isRunning) || metadata(app.url) != nil || errno != ENOENT {
                     failure = "Related item changed or is in use. Kept in place."
                 } else {
-                    recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, move: move)
+                    recovery = try TrashRecovery.recordAppItem(item, app: app, home: home, validateApp: {
+                        !isRunning(app.bundleID) && metadata(app.url) == nil && errno == ENOENT
+                    }, move: move)
                     failure = nil
                 }
             } catch {

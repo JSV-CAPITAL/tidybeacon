@@ -183,7 +183,7 @@ struct ToolConfirmation: View {
                     Text("Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
                     Text("Quit the selected apps first. Each app moves to Trash before its checked files. If the app can’t move, its related files stay in place.")
                 }
-                trash(plan.items, recovery: plan.isLeftovers ? nil : Set(plan.apps.flatMap(\.recoveryPaths)))
+                trash(plan.items, recovery: plan.isLeftovers ? nil : plan.apps)
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
                 Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")
@@ -238,7 +238,7 @@ struct ToolConfirmation: View {
             case .uninstall(let app, let extras):
                 Text("Uninstall \(app.name)?").font(.title.bold())
                 Text("The app and checked items will move to Trash. Other copies may share preferences, logs or caches.")
-                trash(app.extras.filter { extras.contains($0.url) }, app: app, recovery: app.recoveryPaths)
+                trash(app.extras.filter { extras.contains($0.url) }, app: app, recovery: [app])
             case .advanced(let items):
                 Text("Move selected items to Trash?").font(.title.bold())
                 Text("Finish builds and downloads first. Package managers may need to download files again. A partial installer you remove may no longer resume. Backups, archives and simulator data stay in place.")
@@ -299,19 +299,21 @@ struct ToolConfirmation: View {
         }
     }
 
-    @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil, recovery: Set<URL>? = nil) -> some View {
+    @ViewBuilder private func trash(_ items: [ToolItem], app: InstalledApp? = nil, recovery: [InstalledApp]? = nil) -> some View {
         let urls = (app.map { [$0.url] } ?? []) + items.map(\.url)
         let sizes = (app.map { [$0.bytes] } ?? []) + items.map(\.bytes)
         TrashImpact(amount: CleanupOutcome.total(sizes), count: urls.count)
-        if recovery != nil {
-            Text("Recovery Center needs a verified Trash receipt and an empty destination. Keep a backup. Emptying Trash ends recovery.")
+        if let recovery {
+            let eligible = Set(recovery.flatMap(\.recoveryPaths))
+            let count = urls.filter { eligible.contains($0) }.count
+            Text("Recovery Center · \(count) of \(urls.count) eligible. Put Back requires a verified Trash receipt and an empty destination. Keep a backup. Emptying Trash ends recovery.")
                 .foregroundStyle(.secondary).font(.callout)
         }
         paths(urls, recovery: recovery)
         actions("Move to Trash")
     }
 
-    private func paths(_ urls: [URL], recovery: Set<URL>? = nil) -> some View {
+    private func paths(_ urls: [URL], recovery: [InstalledApp]? = nil) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(urls, id: \.self) { url in
@@ -319,9 +321,15 @@ struct ToolConfirmation: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(shortPath(url)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             if let recovery {
-                                Label(recovery.contains(url) ? "Eligible for Recovery Center" : "Manual recovery in Finder only",
-                                      systemImage: recovery.contains(url) ? "arrow.uturn.backward.circle" : "folder")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                let owner = recovery.first { $0.url == url || $0.extras.contains { $0.url == url } }
+                                if owner?.recoveryPaths.contains(url) == true {
+                                    Label("Eligible for Recovery Center", systemImage: "arrow.uturn.backward.circle")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                } else {
+                                    let reason = owner?.recoveryIssue ?? "The original location or file could not be verified."
+                                    Label("Manual recovery in Finder. \(reason)", systemImage: "folder")
+                                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
                         Spacer()
@@ -329,7 +337,7 @@ struct ToolConfirmation: View {
                     }
                 }
             }.padding(12)
-        }.frame(height: min(210, CGFloat(urls.count) * (recovery == nil ? 54 : 76) + 30)).panel(12)
+        }.frame(height: min(210, CGFloat(urls.count) * (recovery == nil ? 54 : 100) + 30)).panel(12)
     }
 
     private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {

@@ -12,7 +12,7 @@ extension UpdateRow {
     }
 }
 
-// Pinned from the signed stable apps. A signing key rotation requires a reviewed change here.
+// Pinned to stable releases. A signing key or distribution change requires a reviewed change here.
 struct PublisherPackage: Equatable, Sendable {
     struct Signer: Equatable, Sendable {
         let bundleID: String
@@ -39,6 +39,14 @@ struct PublisherPackage: Equatable, Sendable {
     static let keyboardCleanTool = Signer(bundleID: "com.hegenberg.KeyboardCleanTool", name: "KeyboardCleanTool",
                                           feed: "updates.folivora.ai/keyboardcleantool.xml",
                                           key: "bqXqRGS3hE2phAgEmWWO6EowsrHzStORjh6MsrB8zhQ=", team: "DAFVSXZ82P")
+    // steipete/CodexBar v0.88.3 packaging scripts and jordanbaird/Ice 0.11.12 plist + project settings.
+    static let codexBar = Signer(bundleID: "com.steipete.codexbar", name: "CodexBar",
+                                 feed: "raw.githubusercontent.com/steipete/CodexBar/main/appcast.xml",
+                                 key: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=", team: "Y5PE65HELJ")
+    static let ice = Signer(bundleID: "com.jordanbaird.Ice", name: "Ice",
+                            feed: "jordanbaird.github.io/ice-releases/appcast.xml",
+                            key: "3nfIGMOD8DALPE8vIdFo2tUOIVc2MVbzhc+2J9JLn+Q=", team: "K2ATHQPJDP")
+    static let supported = [iTerm, appCleaner, sloth, latest, itsycal, keyboardCleanTool, codexBar, ice]
 
     let signer: Signer
     let build: String
@@ -87,6 +95,14 @@ struct PublisherPackage: Equatable, Sendable {
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+/) != nil else { return nil }
             let tag = version.hasSuffix(".0") ? String(version.dropLast(2)) : "-" + version
             address = "https://folivora.ai/releases/KeyboardCleanTool\(tag).zip"
+        case Self.codexBar.bundleID:
+            signer = Self.codexBar
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { return nil }
+            address = "https://github.com/steipete/CodexBar/releases/download/v\(version)/CodexBar-macos-universal-\(version).zip"
+        case Self.ice.bundleID:
+            signer = Self.ice
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { return nil }
+            address = "https://github.com/jordanbaird/ice-releases/releases/download/\(version)/Ice.zip"
         default: return nil
         }
         guard signer == Self.appCleaner || enclosureURL == address,
@@ -105,8 +121,13 @@ struct PublisherPackage: Equatable, Sendable {
     func matchesReplacement(_ plist: [String: Any]) -> Bool {
         guard let versionString = plist["CFBundleShortVersionString"] as? String,
               AppVersion(versionString) == AppVersion(version),
-              plist["CFBundleVersion"] as? String == build,
-              let minimum = plist["LSMinimumSystemVersion"] as? String, AppRelease.supportsSystem(minimum)
+              plist["CFBundleVersion"] as? String == build
+        else { return false }
+        return Self.compatible(plist)
+    }
+
+    static func compatible(_ plist: [String: Any]) -> Bool {
+        guard let minimum = plist["LSMinimumSystemVersion"] as? String, AppRelease.supportsSystem(minimum)
         else { return false }
         if let requirements = plist["LSMinimumSystemVersionByArchitecture"] {
             guard let versions = requirements as? [String: String] else { return false }
@@ -126,6 +147,26 @@ struct PublisherPackage: Equatable, Sendable {
         return key.isValidSignature(signature, for: data)
     }
 
+    // GitHub releases use a short-lived asset URL. Allow one handoff only for the pinned repository.
+    var assetRepository: String? {
+        if signer == Self.codexBar { return "1097695258" }
+        if signer == Self.ice { return "744101650" }
+        return nil
+    }
+
+    func assetURL(_ location: String) -> URL? {
+        guard let assetRepository, location.utf8.count <= 8192,
+              let url = URL(string: location, encodingInvalidCharacters: false),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.host == "release-assets.githubusercontent.com",
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+              parts.percentEncodedQuery?.isEmpty == false,
+              let uuid = UUID(uuidString: url.lastPathComponent),
+              parts.percentEncodedPath == "/github-production-release-asset/\(assetRepository)/" + uuid.uuidString.lowercased()
+        else { return nil }
+        return url
+    }
+
     func download() async throws -> Data {
         let catalog = AppCatalog()
         guard let feed = URL(string: "https://" + signer.feed) else { throw PublisherError.changed }
@@ -134,8 +175,16 @@ struct PublisherPackage: Equatable, Sendable {
               release.package == self else { throw PublisherError.changed }
         let session = AppCatalog.session(timeout: 90)
         defer { session.invalidateAndCancel() }
-        let (stream, response) = try await session.bytes(from: url)
-        guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200,
+        var endpoint = url
+        if assetRepository != nil {
+            let (_, redirect) = try await session.bytes(from: url)
+            guard let http = redirect as? HTTPURLResponse, http.url == url, http.statusCode == 302,
+                  let location = http.value(forHTTPHeaderField: "Location"), let asset = assetURL(location)
+            else { throw PublisherError.untrusted }
+            endpoint = asset
+        }
+        let (stream, response) = try await session.bytes(from: endpoint)
+        guard response.url == endpoint, (response as? HTTPURLResponse)?.statusCode == 200,
               response.expectedContentLength == bytes else { throw PublisherError.untrusted }
         var data = Data(capacity: Int(bytes))
         for try await byte in stream {
@@ -147,7 +196,7 @@ struct PublisherPackage: Equatable, Sendable {
     }
 }
 
-private enum PublisherError: LocalizedError {
+enum PublisherError: LocalizedError {
     case changed, untrusted, timeout, rolledBack, inspect(String)
     var errorDescription: String? {
         switch self {
@@ -170,7 +219,9 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
     public var installed: String { app.version }
     public var latest: String { package.version }
     public var bytes: Int64 { package.bytes }
-    public var downloadHost: String { package.url.host ?? "" }
+    public var downloadHost: String {
+        package.assetRepository == nil ? package.url.host ?? "" : "GitHub via release-assets.githubusercontent.com"
+    }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.appURL == rhs.appURL && lhs.app.directoryStamp == rhs.app.directoryStamp &&
@@ -206,8 +257,28 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
 
     private func blocked() -> String? {
         let apps = Applications()
+        guard PublisherRecovery.available(for: package.signer, home: apps.home) else {
+            return "An earlier update needs review or its recovery record is unavailable. Check App Updates first."
+        }
+        if let reason = Self.installationBlock(app, signer: package.signer, apps: apps) { return reason }
+        guard apps.stillInstalled(app), Self.trusted(app, signer: package.signer),
+              apps.stillInstalled(app) else {
+            return "The current copy, compatibility, publisher signature or update feed couldn’t be verified. Check the app’s own updater."
+        }
+        if package.assetRepository != nil {
+            guard let plist = try? apps.readPlist(app.url), plist.stamp == app.plistStamp,
+                  let build = plist.dict["CFBundleVersion"] as? String,
+                  build.wholeMatch(of: /[1-9][0-9]{0,8}/) != nil,
+                  let current = Int(build), let next = Int(package.build), next > current else {
+                return "The publisher’s build number isn’t a verified upgrade. Check in the app."
+            }
+        }
+        return nil
+    }
+
+    static func installationBlock(_ app: InstalledApp, signer: PublisherPackage.Signer, apps: Applications) -> String? {
         let parent = app.url.deletingLastPathComponent()
-        guard app.url.lastPathComponent == package.signer.name + ".app" else {
+        guard app.url.lastPathComponent == signer.name + ".app" else {
             return "This copy has a different name from the signed publisher package."
         }
         guard let root = directoryInfo(parent),
@@ -229,31 +300,27 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         guard (try? apps.shared(app)) == false else {
             return "Another copy may share this app’s identifier. Review copies in App Manager."
         }
-        guard apps.stillInstalled(app), trusted(app), apps.stillInstalled(app) else {
-            return "The current copy, publisher signature or update feed couldn’t be verified. Check the app’s own updater."
-        }
         return nil
     }
 
-    private func trusted(_ app: InstalledApp, replacement: Bool = false) -> Bool {
-        let signer = package.signer
+    static func trusted(_ app: InstalledApp, signer: PublisherPackage.Signer, replacement: PublisherPackage? = nil) -> Bool {
         guard app.bundleID == signer.bundleID, app.name == signer.name, app.blocked == nil,
               let info = directoryInfo(app.url), info.st_uid == getuid(), info.st_mode & 0o022 == 0,
               metadata(app.url.appending(path: "Contents/_MASReceipt")) == nil, errno == ENOENT,
               let plist = try? Applications().readPlist(app.url), plist.stamp == app.plistStamp,
               plist.dict["SUPublicEDKey"] as? String == signer.key,
               plist.dict["SUFeedURL"] as? String == "https://" + signer.feed else { return false }
-        if replacement {
-            guard package.matchesReplacement(plist.dict), let binary = plist.dict["CFBundleExecutable"] as? String else { return false }
-            let executable = app.url.appending(path: "Contents/MacOS").appending(component: binary)
-            #if arch(arm64)
-            let cpu = CPU_TYPE_ARM64
-            #else
-            let cpu = CPU_TYPE_X86_64
-            #endif
-            guard let cpus = CFBundleCopyExecutableArchitecturesForURL(executable as CFURL) as? [NSNumber],
-                  cpus.contains(NSNumber(value: cpu)) else { return false }
-        }
+        // The original must also be compatible in case it needs to be restored.
+        guard replacement?.matchesReplacement(plist.dict) ?? PublisherPackage.compatible(plist.dict),
+              let binary = plist.dict["CFBundleExecutable"] as? String else { return false }
+        let executable = app.url.appending(path: "Contents/MacOS").appending(component: binary)
+        #if arch(arm64)
+        let cpu = CPU_TYPE_ARM64
+        #else
+        let cpu = CPU_TYPE_X86_64
+        #endif
+        guard let cpus = CFBundleCopyExecutableArchitecturesForURL(executable as CFURL) as? [NSNumber],
+              cpus.contains(NSNumber(value: cpu)) else { return false }
         return Self.validSignature(app.url, rule: Self.requirement(id: signer.bundleID, team: signer.team))
     }
 
@@ -287,7 +354,8 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         let data = try await package.download()
         try Task.checkCancellation()
         let parent = appURL.deletingLastPathComponent()
-        let stage = parent.appending(path: ".TidyBeacon-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let slot = UUID()
+        let stage = parent.appending(path: ".TidyBeacon-\(slot.uuidString)", directoryHint: .isDirectory)
         guard mkdir(stage.path, 0o700) == 0, let created = directoryInfo(stage) else { throw PublisherError.changed }
         var preserve = false
         defer {
@@ -297,29 +365,25 @@ public struct PublisherUpdate: Identifiable, Equatable, Sendable {
         }
         try Self.extract(data, into: stage)
         let target = stage.appending(path: appURL.lastPathComponent, directoryHint: .isDirectory)
-        guard let candidate = Applications().inspect(target), trusted(candidate, replacement: true)
+        guard let candidate = Applications().inspect(target), Self.trusted(candidate, signer: package.signer, replacement: package)
         else { throw PublisherError.untrusted }
         try Self.run("/usr/sbin/spctl", ["--assess", "--type", "execute", target.path])
         try Task.checkCancellation()
         guard let current = directoryInfo(stage), TrashRecovery.sameObject(Stamp(created), current),
               current.st_mode & 0o077 == 0, blocked() == nil else { throw PublisherError.changed }
         guard !isRunning(bundleID) else { throw BrewError.running }
+        let recovery = try PublisherRecovery.begin(app, candidate, signer: package.signer, slot: slot, apps: Applications())
+        preserve = true
         do {
+            guard !isRunning(bundleID) else { throw BrewError.running }
             try Self.swap(app, candidate) { installed in
-                trusted(installed, replacement: true)
+                Self.trusted(installed, signer: package.signer, replacement: package)
             }
-            preserve = true
-            guard let old = directoryInfo(target), TrashRecovery.sameObject(app.directoryStamp, old) else {
-                throw PublisherError.inspect(stage.path)
-            }
-            try retire(target)
-            preserve = false
-        } catch PublisherError.inspect {
-            preserve = true
-            throw PublisherError.inspect(stage.path)
+            try recovery.finishInstall(isRunning: isRunning, retire: retire)
+        } catch PublisherError.rolledBack {
+            throw PublisherError.rolledBack
         } catch {
-            if preserve { throw PublisherError.inspect(stage.path) }
-            throw error
+            throw PublisherError.inspect(stage.path)
         }
     }
 

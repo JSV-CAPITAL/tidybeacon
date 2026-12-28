@@ -25,22 +25,52 @@ extension AdvancedStorage {
         return inventory.measured
     }
 
-    private func runDetail(_ folder: URL, ignoring ignored: IgnoreList) -> (detail: String, needsReview: Bool) {
+    // Harness markers use LC_ALL=C ps -o lstart, a local time with whole-second precision.
+    private static let processDate: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = .autoupdatingCurrent
+        format.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        return format
+    }()
+
+    static func runDetail(_ folder: URL, ignoring ignored: IgnoreList, now: Date) -> (detail: String, needsReview: Bool) {
+        let unknown = ("Run status unknown", false)
         let marker = folder.appending(path: ".harness-run.json")
-        guard !ignored.contains(marker), let file = FileItem.capture(marker), file.size <= 65_536,
-              let data = try? Duplicates.withFile(file, { handle, _ in try handle.read(upToCount: Int(file.size)) }),
+        guard !ignored.contains(marker), let directory = directoryInfo(folder),
+              directory.st_uid == getuid(), directory.st_mode & 0o022 == 0,
+              let file = FileItem.capture(marker), file.size <= 65_536,
+              let data = try? Duplicates.withFile(file, { handle, info -> Data? in
+                  guard info.st_mode & 0o022 == 0 else { return nil }
+                  return try handle.read(upToCount: Int(file.size))
+              }), data.count == file.size,
               let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               values["schema"] as? String == "harness-run-v1", values["owner"] as? String == "codex-harness",
               values["host"] as? String == ProcessInfo.processInfo.hostName,
               values["runId"] as? String == folder.lastPathComponent,
-              let pid = values["pid"] as? Int32, pid > 1 else { return ("Run status unknown", false) }
-        if kill(pid, 0) == 0 { return ("Owner PID in use", false) }
-        guard errno == ESRCH else { return ("Run status unknown", false) }
-        guard let kind = values["kind"] as? String, ["unit", "qa", "clearance", "release-prep", "other"].contains(kind),
+              (values["repo"] as? String)?.hasPrefix("/") == true,
+              let resources = values["resources"] as? [String: Any],
+              ["worktrees", "images", "tmpDirs"].allSatisfy({ resources[$0] is [Any] }),
+              let kind = values["kind"] as? String, ["unit", "qa", "clearance", "release-prep", "other"].contains(kind),
+              let pid = values["pid"] as? Int32, pid > 1,
+              let pidStart = values["pidStart"] as? String, pidStart.utf8.count <= 32,
               let timestamp = values["startedAt"] as? String,
+              timestamp.wholeMatch(of: /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)/) != nil,
               let start = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp),
-              now().timeIntervalSince(start) >= 2 * 3600
-        else { return ("Owner process exited · Check the harness", false) }
+              start <= now else { return unknown }
+        let recorded = pidStart.split(separator: " ").joined(separator: " ")
+        guard let launched = processDate.date(from: recorded), processDate.string(from: launched) == recorded,
+              launched <= start else { return unknown }
+        if let process = AppUsage.read(pid: pid) {
+            let actual = Date(timeIntervalSince1970: TimeInterval(process.startSeconds))
+            guard processDate.string(from: actual) == recorded else {
+                return ("PID start differs · Owner unverified", false)
+            }
+            return ("Owner PID in use", false)
+        }
+        // A refused process query is not evidence that the owner has exited.
+        guard kill(pid, 0) == -1, errno == ESRCH else { return unknown }
+        guard now.timeIntervalSince(start) >= 2 * 3600 else { return ("Owner process exited · Check the harness", false) }
         return ("Owner exited · Started \(start.formatted(date: .abbreviated, time: .shortened))", true)
     }
 
@@ -106,7 +136,7 @@ extension AdvancedStorage {
                 for dir in try children(home.appending(path: path, directoryHint: .isDirectory)) {
                     try Task.checkCancellation()
                     guard !ignored.contains(dir), directoryInfo(dir)?.st_uid == getuid() else { continue }
-                    let state = path == ".codex/runs" ? runDetail(dir, ignoring: ignored) : ("May contain unpublished changes", false)
+                    let state = path == ".codex/runs" ? Self.runDetail(dir, ignoring: ignored, now: now()) : ("May contain unpublished changes", false)
                     try addFolder(dir, name: "\(label) · \(dir.lastPathComponent)", detail: state.0, needsReview: state.1)
                 }
             }

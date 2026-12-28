@@ -438,6 +438,20 @@ struct AppReview: View {
                     Label("Quit \(app.name) before continuing.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
+                if app.removed == nil {
+                    if let reason = app.recoveryIssue {
+                        Label("Manual recovery in Finder. \(reason)", systemImage: "folder")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        let picked = choices.filter { extras.contains($0.url) }.map(\.url) + (reset ? [] : [app.url])
+                        let eligible = picked.filter { app.recoveryPaths.contains($0) }.count
+                        if !picked.isEmpty {
+                            Label("Recovery Center · \(eligible) of \(picked.count) selected items eligible",
+                                  systemImage: "arrow.uturn.backward.circle")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if app.sharedData {
                     Label("Shared or unverified ownership. Related files are protected.", systemImage: "lock")
                         .foregroundStyle(.secondary)

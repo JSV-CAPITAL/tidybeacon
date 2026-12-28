@@ -4,6 +4,7 @@ import CoveCore
 struct DeveloperStorage: View {
     private enum Tab { case xcode, docker, environments }
     @Bindable var workspace: Workspace
+    let trends: StorageTrends
     @State private var revision = 0
     @State private var project: URL?
 
@@ -76,6 +77,9 @@ struct DeveloperStorage: View {
                  ? "Review Docker Desktop, Colima and Lima disks, Codex worktrees and test runs. TidyBeacon shows allocated space. A stopped owner doesn’t prove a run is safe to remove."
                  : "Review build outputs, worktrees and dependency folders at the top of this project. Manage them with the project’s own tools.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if project == nil {
+                EnvironmentTrackingControls(trends: trends, controls: true)
+            }
             Inspection(title: "Measuring protected storage…", load: { [advanced = workspace.advanced, ignored = workspace.ignored, project] in
                 try advanced.environments(project: project, ignoring: ignored)
             }) { report in

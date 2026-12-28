@@ -12,6 +12,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         let size: Int64
         var tree: Data?
         var app: AppRecovery?
+        var support: Stamp?
     }
 
     public var id: UUID { ticket.id }
@@ -28,6 +29,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         guard safe(ticket.name), ticket.size > 0 else { return nil }
         if let owner = ticket.app {
             guard let original = owner.destination(path, home: home),
+                  AppRecovery.inventory(home).inSupport(original) == (ticket.support != nil),
                   ticket.name.rangeOfCharacter(from: .controlCharacters) == nil,
                   original.hasDirectoryPath ? ticket.tree?.count == 32 : ticket.tree == nil,
                   path != owner.path || ticket.tree == owner.tree else { return nil }
@@ -35,7 +37,7 @@ public struct TrashRecovery: Identifiable, Sendable {
             return Self(original: original, trashed: bin.appending(component: ticket.name,
                         directoryHint: original.hasDirectoryPath ? .isDirectory : .notDirectory), ticket: ticket)
         }
-        guard path.hasPrefix(home.path + "/") else { return nil }
+        guard ticket.support == nil, path.hasPrefix(home.path + "/") else { return nil }
         let parts = path.dropFirst(home.path.count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2, parts.allSatisfy(safe) else { return nil }
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
@@ -188,6 +190,10 @@ public struct TrashRecovery: Identifiable, Sendable {
             if !isAppBundle, let tree = ticket.tree {
                 guard try ToolItem.capture(trashed, label: "")?.recoveryTree == tree else { throw RecoveryError.changed }
             }
+            if let support = ticket.support {
+                guard let folder = AppRecovery.inventory(home).cacheSupport(original, contentsAt: trashed, id: owner.bundleID),
+                      Self.sameObject(support, folder) else { throw RecoveryError.cache }
+            }
             if !move && !isAppBundle && accompanying == owner {
                 // Only a verified bundle in this same cleanup can satisfy a preview dependency.
                 guard metadata(owner.bundle) == nil, errno == ENOENT else { throw RecoveryError.occupied }
@@ -195,6 +201,14 @@ public struct TrashRecovery: Identifiable, Sendable {
                 guard try owner.matches(isAppBundle ? trashed : owner.bundle, home: home) else { throw RecoveryError.app }
             }
             guard !isRunning(owner.bundleID) else { throw RecoveryError.busy(owner.bundle.lastPathComponent) }
+            if move, !isAppBundle {
+                guard let installed = directoryInfo(owner.bundle), Self.sameObject(owner.directory, installed)
+                else { throw RecoveryError.app }
+                if let support = ticket.support {
+                    guard let folder = directoryInfo(AppRecovery.inventory(home).supportFolder(owner.bundleID)),
+                          Self.sameObject(support, folder) else { throw RecoveryError.cache }
+                }
+            }
         } else if let tree = ticket.tree {
             let browsers = BrowserStorage(home: home)
             let advanced = AdvancedStorage(home: home)
@@ -247,10 +261,11 @@ public struct TrashRecovery: Identifiable, Sendable {
     }
 
     private enum RecoveryError: LocalizedError {
-        case occupied, changed, ignored, unverified, busy(String), build, inUse, app
+        case occupied, changed, ignored, unverified, busy(String), build, inUse, app, cache
 
         var errorDescription: String? {
             switch self {
+            case .cache: "The original Application Support folder changed or the cache layout is no longer recognized."
             case .app: "Couldn’t verify the original app, signature or ownership. Restore the app first or review in Finder."
             case .unverified: "Put Back couldn’t be verified. Check the original location and Trash in Finder before retrying."
             case .ignored: "The item or its location is on the Ignore List."

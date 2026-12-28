@@ -114,7 +114,12 @@ extension TrashInventory {
             guard !prior.contains(where: { $0.isIgnored(by: rules) }) else { bin.skipped += 1; continue }
             let bytes: Int64
             let file: FileItem?
-            if receipt.isFolder {
+            if receipt.isAppBundle {
+                guard info.st_mode & S_IFMT == S_IFDIR, let snapshot = try? ToolItem.appSnapshot(receipt.trashed),
+                      snapshot.tree == receipt.ticket.tree else { bin.skipped += 1; continue }
+                bytes = snapshot.bytes
+                file = nil
+            } else if receipt.isFolder {
                 guard info.st_mode & S_IFMT == S_IFDIR, let item = try? ToolItem.capture(receipt.trashed, label: ""),
                       item.recoveryTree == receipt.ticket.tree, let size = item.bytes else { bin.skipped += 1; continue }
                 bytes = size

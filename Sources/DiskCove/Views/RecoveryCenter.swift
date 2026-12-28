@@ -72,13 +72,14 @@ private struct RecoveryRows: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ForEach(sessions) { session in
+                    let groups = session.appGroups
                     Section {
                         ForEach(session.items) { item in
                             Divider()
                             row(item)
-                            if let bundle = item.ready, bundle.isAppBundle {
-                                let group = session.items.compactMap(\.ready).filter { $0.application == bundle.original }
-                                Button("Review App and Files (\(group.count))…") { review(group) }
+                            if let receipt = item.ready, let group = groups[receipt.id] {
+                                let title = receipt.isAppBundle ? "Review App and Files" : "Review Remaining App Data"
+                                Button("\(title) (\(group.count))…") { review(group) }
                                     .disabled(workspace.locked || !selected.isEmpty)
                                     .padding(.leading, 48).padding(.bottom, 10)
                             }

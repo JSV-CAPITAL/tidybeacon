@@ -269,7 +269,9 @@ struct StorageTrendView: View {
                         }
                         Spacer()
                         Text("+\(bytes(item.bytes))").fontWeight(.medium).monospacedDigit()
-                        reviewButton(item.folder)
+                        if item.folder.managed && trends.includeResources {
+                            EnvironmentGrowthButton(trends: trends, folder: item.folder, from: item.from, to: item.to)
+                        } else { reviewButton(item.folder) }
                     }
                 }
                 if growth.reductions > 0 {
@@ -389,6 +391,7 @@ struct StorageTrendView: View {
                     }
                 }.fixedSize()
             }.disabled(!trends.recording)
+            EnvironmentTrackingControls(trends: trends)
             if let warning = trends.folderWarning {
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -431,7 +434,9 @@ struct StorageTrendView: View {
                         Text("First reading").font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                reviewButton(folder)
+                if folder.managed && trends.includeResources {
+                    EnvironmentGrowthButton(trends: trends, folder: folder)
+                } else { reviewButton(folder) }
                 RevealButton(url: url)
             } else {
                 Text(trends.measuring ? "Measuring…" : "No readings in this period").foregroundStyle(.secondary)

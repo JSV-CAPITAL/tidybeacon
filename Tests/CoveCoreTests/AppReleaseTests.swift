@@ -156,6 +156,8 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertEqual(latest.minimumSystem, "14.0")
         XCTAssertEqual(latest.notesURL?.host, "github.com")
         XCTAssertEqual(latest.destination.host, "rectangleapp.com")
+        XCTAssertNil(latest.package)
+        XCTAssertTrue(latest.publisherBlock?.contains("disk images") == true)
         XCTAssertEqual(parsed(old)?.version, "2.9")
         XCTAssertNil(parsed(beta))
         XCTAssertNil(parsed(first, prefix: "<!DOCTYPE rss [<!ENTITY fixture '2.0'>]>"))
@@ -271,7 +273,11 @@ final class AppReleaseTests: XCTestCase {
             (PublisherPackage.latest, "0.11", "1306", "10.15", "https://max.codes/latest/0.11.zip", true),
             (PublisherPackage.itsycal, "0.29.0", "7008", "27.0", "https://d1w6hgnrqxn8i.cloudfront.net/Itsycal-0.29.0.zip", false),
             (PublisherPackage.keyboardCleanTool, "9.0", "13", "13.0", "https://folivora.ai/releases/KeyboardCleanTool9.zip", true),
-            (PublisherPackage.keyboardCleanTool, "8.3", "12", "13.0", "https://folivora.ai/releases/KeyboardCleanTool-8.3.zip", true)
+            (PublisherPackage.keyboardCleanTool, "8.3", "12", "13.0", "https://folivora.ai/releases/KeyboardCleanTool-8.3.zip", true),
+            (PublisherPackage.codexBar, "0.88.3", "184", "14.0",
+             "https://github.com/steipete/CodexBar/releases/download/v0.88.3/CodexBar-macos-universal-0.88.3.zip", true),
+            (PublisherPackage.ice, "0.11.12", "1117", "14.0",
+             "https://github.com/jordanbaird/ice-releases/releases/download/0.11.12/Ice.zip", true)
         ]
         let signature = Data(repeating: 1, count: 64).base64EncodedString()
         for (signer, version, build, minimum, address, elements) in samples {
@@ -297,6 +303,19 @@ final class AppReleaseTests: XCTestCase {
             XCTAssertEqual(package.build, build)
             XCTAssertEqual(package.version, version)
             XCTAssertEqual(package.minimumSystem, minimum)
+            let host = "release-assets.githubusercontent.com"
+            let repository = signer == PublisherPackage.codexBar ? "1097695258" : "744101650"
+            let asset = "https://\(host)/github-production-release-asset/\(repository)/540735b0-05c6-4fd0-96cb-349f5e2ab98e?proof=value"
+            if signer == PublisherPackage.codexBar || signer == PublisherPackage.ice {
+                XCTAssertEqual(package.assetURL(asset)?.absoluteString, asset)
+                for (from, to) in [(host, "untrusted.example"), (host, "user@\(host)"), (host, "\(host):443"),
+                                   ("https:", "http:"), (repository, "999"), (repository, "\(repository)/.."),
+                                   (repository, "\(repository)%2F"), ("?proof", "#proof"), ("?proof=value", "")] {
+                    XCTAssertNil(package.assetURL(asset.replacingOccurrences(of: from, with: to)))
+                }
+            } else {
+                XCTAssertNil(package.assetURL(asset))
+            }
             XCTAssertFalse(package.authentic(Data(repeating: 1, count: 12)))
             XCTAssertNil(AppRelease.publisherRelease(Data(xml.utf8), id: PublisherPackage.iTerm.bundleID)?.package)
             for (from, to) in [("https://", "https://example.org/"), (".zip", ".zip?mirror"),

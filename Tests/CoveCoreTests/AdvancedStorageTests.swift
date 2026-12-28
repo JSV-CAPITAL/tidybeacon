@@ -131,6 +131,13 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertTrue(rows.compactMap(\.selection).isEmpty)
     }
 
+    private func runMarker(_ home: URL, id: String) -> [String: Any] {
+        ["owner": "codex-harness", "schema": "harness-run-v1", "runId": id, "kind": "qa",
+         "host": ProcessInfo.processInfo.hostName, "repo": home.path,
+         "resources": ["worktrees": [String](), "images": [], "tmpDirs": []],
+         "pid": Int32.max, "pidStart": "Tue Dec 31 00:00:01 2019", "startedAt": "2020-01-01T01:02:03Z"]
+    }
+
     func testReviewSignalsRequireOldMarkedLocalRunWithExitedOwner() throws {
         let home = try fixture()
         let store = AdvancedStorage(home: home)
@@ -139,15 +146,47 @@ final class AdvancedStorageTests: XCTestCase {
                                  ("bad", "unit", "not-a-date"), ("future", "other", "2100-03-12T01:02:03Z")] {
             let marker = try write(home, ".codex/runs/\(id)/.harness-run.json")
             try write(home, ".codex/runs/\(id)/output")
-            let data = try JSONSerialization.data(withJSONObject: [
-                "owner": "codex-harness", "schema": "harness-run-v1", "runId": id, "kind": kind,
-                "host": ProcessInfo.processInfo.hostName, "pid": Int32.max, "startedAt": time
-            ])
-            try data.write(to: marker)
+            var record = runMarker(home, id: id)
+            record["startedAt"] = time
+            record["kind"] = kind
+            try JSONSerialization.data(withJSONObject: record).write(to: marker)
         }
         let result = try store.environments()
         XCTAssertEqual(result.items.filter(\.needsReview).map(\.url.lastPathComponent), ["old"])
         XCTAssertTrue(try store.scan().entries.isEmpty)
+    }
+
+    func testRunReviewRequiresValidOwnerIdentityAndAge() throws {
+        let home = try fixture()
+        let marker = try write(home, ".codex/runs/test/.harness-run.json")
+        let start = try Date.ISO8601FormatStyle().parse("2020-01-01T01:02:03Z")
+        let valid = runMarker(home, id: "test")
+        func review(_ values: [String: Any], age: Double = 7_200) throws -> (detail: String, needsReview: Bool) {
+            try JSONSerialization.data(withJSONObject: values).write(to: marker)
+            return AdvancedStorage.runDetail(marker.deletingLastPathComponent(), ignoring: .init(),
+                                              now: start.addingTimeInterval(age))
+        }
+        XCTAssertTrue(try review(valid).needsReview)
+        XCTAssertFalse(try review(valid, age: 7_199).needsReview)
+        for key in valid.keys {
+            var missing = valid
+            missing[key] = nil
+            XCTAssertEqual(try review(missing).detail, "Run status unknown", key)
+        }
+        let invalid: [String: Any] = ["owner": "other", "host": "foreign-host", "runId": "other", "pid": 1,
+            "pidStart": "Mon Dec 31 00:00:01 2019", "resources": ["images": [String]()],
+            "startedAt": "2020-01-01T01:02:03Z trailing", "repo": "relative"]
+        for (key, value) in invalid {
+            var changed = valid
+            changed[key] = value
+            XCTAssertEqual(try review(changed).detail, "Run status unknown", key)
+        }
+        var reused = valid
+        reused["pid"] = getpid()
+        reused["pidStart"] = "Tue Jan  1 00:00:01 2019"
+        let status = try review(reused)
+        XCTAssertFalse(status.needsReview)
+        XCTAssertEqual(status.detail, "PID start differs · Owner unverified")
     }
 
     func testOnlyOldRecognizedCachesAndPartialInstallersAreSelectable() throws {
@@ -314,11 +353,15 @@ final class AdvancedStorageTests: XCTestCase {
         let colima = try write(home, ".colima/_lima/default/diffdisk")
         let worktree = try write(home, ".codex/worktrees/demo/project/.git")
         let marker = try write(home, ".codex/runs/test/.harness-run.json")
-        let data = try JSONSerialization.data(withJSONObject: [
-            "owner": "codex-harness", "schema": "harness-run-v1", "runId": "test",
-            "host": ProcessInfo.processInfo.hostName, "pid": ProcessInfo.processInfo.processIdentifier
-        ])
-        try data.write(to: marker)
+        let process = try XCTUnwrap(AppUsage.read(pid: getpid()))
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        var active = runMarker(home, id: "test")
+        active["pid"] = getpid()
+        active["pidStart"] = format.string(from: Date(timeIntervalSince1970: TimeInterval(process.startSeconds)))
+        active["startedAt"] = Date.now.ISO8601Format()
+        try JSONSerialization.data(withJSONObject: active).write(to: marker)
         try write(home, ".codex/runs/test/output/file")
         try write(home, ".codex/runs/other/unmarked")
         try write(home, ".codex/evidence/keep")

@@ -28,7 +28,8 @@ public struct StorageInvestigation: Sendable {
     }
 
     public init(home: URL, ignoring rules: IgnoreList, watching: Set<TrackedFolder>, history: StorageTrend,
-                since start: Date, automatic: Bool = false, isRunning: @Sendable (String) -> Bool = { _ in true },
+                since start: Date, automatic: Bool = false, includeResources: Bool = false,
+                isRunning: @Sendable (String) -> Bool = { _ in true },
                 progress: @Sendable (TrackedFolder) -> Void = { _ in }) throws {
         self.automatic = automatic
         var items = [Item]()
@@ -52,7 +53,7 @@ public struct StorageInvestigation: Sendable {
                 continue
             }
             progress(folder)
-            guard let reading = try? folder.measure(home: home, ignoring: rules) else {
+            guard let reading = try? folder.measure(home: home, ignoring: rules, includeResources: includeResources && watching.contains(folder)) else {
                 missing.append(folder)
                 continue
             }
