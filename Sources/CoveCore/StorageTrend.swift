@@ -108,6 +108,7 @@ public enum TrackedFolder: RawRepresentable, Hashable, Codable, Sendable {
             guard let prior = history.measurements.last(where: { $0.folder == self }),
                   TrashRecovery.sameObject(prior.root, root) else { return nil }
         }
+        let started = Date()
         let size: Int64
         var resources: EnvironmentSnapshot?
         if managed && includeResources {
@@ -125,7 +126,9 @@ public enum TrackedFolder: RawRepresentable, Hashable, Codable, Sendable {
             size = bytes
         }
         guard let end = directoryInfo(folder), Stamp(end) == Stamp(root) else { return nil }
-        let reading = StorageTrend.Measurement(folder: self, date: Date(), bytes: size, root: Stamp(root), resources: resources)
+        let reading = StorageTrend.Measurement(folder: self, date: Date(), bytes: size, root: Stamp(root),
+                                               resources: resources, started: started)
+        guard started <= reading.date else { return nil }
         return resources?.valid(for: reading) == false ? nil : reading
     }
 }
@@ -150,6 +153,8 @@ public struct StorageTrend: Codable, Sendable {
         public let bytes: Int64
         let root: Stamp
         var resources: EnvironmentSnapshot? = nil
+        // Older measurements recorded only the end of traversal.
+        var started: Date? = nil
 
         func sameFolder(as other: Measurement) -> Bool {
             root.device == other.root.device && root.inode == other.root.inode &&

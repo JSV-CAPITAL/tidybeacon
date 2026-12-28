@@ -363,15 +363,18 @@ final class HealthMonitor {
 
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
 
-    func notify(_ key: String, title: String, body: String, since: Date, incident: UUID? = nil) {
+    func notify(_ key: String, title: String, body: String, since: Date, incident: UUID? = nil,
+                newOffer: Bool = false, authorized: @escaping @MainActor () -> Bool = { true }) {
+        guard authorized() else { return }
         let category: AlertInbox.Kind? = switch key {
         case "malware": .malware
+        case "versions": .updates
         case "integrity": .integrity
         case "malwareUnavailable", "signatures": .coverage
         default: nil
         }
         if let category, var next = inbox {
-            next.observe(category, active: true, helper: false, at: since)
+            next.observe(category, active: true, helper: false, at: since, newOffer: newOffer)
             saveInbox(next)
             if !next.due(category) { return }
         }
@@ -380,7 +383,7 @@ final class HealthMonitor {
         lastSent[key] = .now
         Task {
             await verifyPermission()
-            guard notifications, !paused else { lastSent[key] = nil; return }
+            guard authorized(), notifications, !paused else { lastSent[key] = nil; return }
             if let category, inbox?.due(category) == false { lastSent[key] = nil; return }
             let content = UNMutableNotificationContent()
             if let incident {

@@ -20,13 +20,15 @@ If you have a trusted copy of SHA256SUMS, compare the digest for your chosen fil
 3. Open the copied app and check **About TidyBeacon** for the expected version and build. Local builds use manual updates.
 4. Try Quick Scan in Smart Care and review the explanations before selecting anything. Start with disposable samples. Files in Trash still take up space.
 
+After an upgrade, review paused scans in Malware Scan. A changed scanner, set of definitions or selection can require a fresh scan. Scheduled publisher and Mac App Store requests are separate choices in App Updates and start off.
+
 When opening a newer copy alongside an older one, let the old session close normally. If it is still busy after 30 seconds, choose **Keep Waiting** or **Cancel Launch**. Cancelling stops the new launch. It cannot undo a quit request the old copy already accepted.
 
 Versions through 0.40.0 cannot signal that they declined to quit. Finish any pending work there and quit normally while the new copy waits. If you cancelled the launch or the new copy returned you to the old session, reopen the new copy when ready. Check **App Updates → TidyBeacon → Recent launches** for the last startup stage.
 
 To stop testing, disable any optional helper you registered in Protection and check its status before quitting. Restore your saved app bundle if needed. Rolling back an app does not undo file operations or migrate settings. Use **Activity → Recovery Center** for eligible file recovery. Keep receipts and Trash items until you have checked the result.
 
-If you previously enabled Protection after quit, check **Refresh Status** in Malware Scan after the upgrade. This version changes the helper’s location inside the app. A saved preference alone cannot confirm that macOS will run it. Review Login Items if needed. No service is registered by opening the new build. Inbox storage and notices after quitting each require a separate choice in System Monitor.
+If you previously enabled Protection after quit, check **Refresh Status** in Malware Scan after the upgrade. The helper moved inside the app in version 0.42.0. A saved preference alone cannot confirm that macOS will run it. Review Login Items if needed. No service is registered by opening the new build. Inbox storage and notices after quitting each require a separate choice in System Monitor.
 
 ## Permissions and reporting
 

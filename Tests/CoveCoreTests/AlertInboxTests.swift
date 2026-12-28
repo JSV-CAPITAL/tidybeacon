@@ -20,6 +20,35 @@ final class AlertInboxTests: XCTestCase {
         }
     }
 
+    @MainActor func testUpdateSummariesStayLocalAndTheHelperDoesNotSendThem() async throws {
+        let (helper, home) = try fixtureHelper()
+        let start = Date()
+        try helper.setMode(.enabled)
+        try check(helper, home)
+        var box = AlertInbox()
+        box.afterQuit = true
+        let earlier = start - 7200
+        box.observe(.updates, active: true, helper: false, at: earlier)
+        box.snooze(try XCTUnwrap(box.entries.first), at: earlier)
+        XCTAssertFalse(box.due(.updates, at: earlier + 1))
+        box.acknowledge(try XCTUnwrap(box.entries.first))
+        box.observe(.updates, active: true, helper: false, at: earlier + 3601)
+        XCTAssertFalse(box.due(.updates))
+        box.observe(.updates, active: true, helper: false, at: earlier + 3602, newOffer: true)
+        XCTAssertEqual(box.entries.count, 1)
+        XCTAssertTrue(box.due(.updates))
+        struct Legacy: Codable { let entries: [AlertInbox.Entry]; let afterQuit, deliveryFailed: Bool }
+        let legacy = try JSONDecoder().decode(Legacy.self, from: JSONEncoder().encode(box))
+        XCTAssertTrue(legacy.entries.isEmpty)
+        XCTAssertTrue(try JSONDecoder().decode(AlertInbox.self, from: JSONEncoder().encode(legacy)).afterQuit)
+        try helper.saveInbox(box, replacing: nil)
+        try await helper.deliverAlerts(since: start, preferences: { ["healthNotifications": true] }, authorized: {
+            XCTFail("Update alerts belong to the running app")
+            return true
+        }) { XCTFail("The helper must not deliver app update alerts") }
+        XCTAssertEqual(try helper.inbox(), box)
+    }
+
     func testEpisodesSnoozeAcknowledgementAndFutureFindings() throws {
         let now = Date()
         var box = AlertInbox()

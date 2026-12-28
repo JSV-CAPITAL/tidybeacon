@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.42.0
+## What’s new in 0.43.0
 
-- **Storage Timeline** can take extra measurements as space runs low. Compare tracked folder sizes before and after a drop, ranked by change. See which readings line up with the drop and which only suggest where to look.
-- **Interrupted cleanup** can recover a missing receipt for a verified move to Trash. Activity shows what TidyBeacon could confirm and what needs manual review. You decide whether to put anything back.
-- **Alert Inbox** groups storage, thermal and protection warnings. Snooze or acknowledge a summary, then open the appropriate tool for a fresh check. With separate permission, the optional helper can send a private notice after you quit.
+- **Investigate Loss** takes a storage drop into a read-only comparison. See coverage gaps, compare a compatible baseline and find files created or modified during the drop.
+- **Scheduled update checks** can include supported publishers and the Mac App Store. You choose each source separately and can review coverage, retries and alerts. Installation still requires a fresh manual check and approval.
+- **Pause Scan** keeps completed batches for up to 24 hours. Resume a manual Quick, Full Home or custom malware scan after a restart. TidyBeacon verifies the earlier work and checks flagged files again.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.42.0
+## Getting around in 0.43.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -117,7 +117,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | System Monitor → Running Apps | Review performance incidents, rank disk writers, inspect helpers, check responsiveness or request a normal quit. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
-| System Monitor → Alert Inbox | Opt into local summaries of low space, thermal pressure, ClamAV findings, signature changes and gaps in monitoring. |
+| System Monitor → Alert Inbox | Opt into local summaries of low space, thermal pressure, ClamAV findings, signature changes, monitoring gaps and scheduled update checks. |
 | System Monitor → Storage | Investigate what uses space now, compare folder growth and track free space. Click the menu bar storage meter to open this view. |
 | Menu bar | Click the CPU percentage for the top apps by memory, CPU or disk writes, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review results by cleanup session, filter failures and use Recovery Center to put back eligible files and folders. |
@@ -283,7 +283,15 @@ The helper yields when TidyBeacon opens. A pass requests cancellation after ten 
 5. Optionally schedule daily, weekly or 30-day Quick Scans, watch completed files directly in Downloads or check new and updated apps in `/Applications` and `~/Applications`, including vendor folders. File events trigger a check after a short settling delay. A change inside an existing bundle can trigger a fresh scan of that app. Each item must still pass the scanner’s eligibility checks.
 6. Turn on **Open TidyBeacon at login** to resume checks after signing in. If macOS requests approval, choose **Open Login Items**. Enable notifications in **System Monitor → Health** for alerts. The menu bar shows the current status and opens Malware Scan.
 
-Setup distinguishes missing tools, inaccessible folders, invalid database headers and stale signatures. Choose **Retry Update** after correcting a refresh failure. **Retry Background Checks** reconnects enabled watches and checks for pending work. A recorded gap stays visible until a complete catch-up. If a manual scan was interrupted, choose **Retry** to start over or **Choose Again** for a custom selection. Only the kind of unfinished scan is saved.
+Setup distinguishes missing tools, inaccessible folders, invalid database headers and stale signatures. Choose **Retry Update** after correcting a refresh failure. **Retry Background Checks** reconnects enabled watches and checks for pending work. A recorded gap stays visible until a complete catch-up. For a manual scan, use **Pause Scan** to stop between results. Completed batches survive an interruption.
+
+### Resume a manual scan
+
+Open **Protection → Malware Scan** and choose **Resume Scan**, or reselect the same file or folder for a custom scan. Manual Quick, Full Home and custom scans continue in batches of up to 25,000 entries or 4,096 files, with a target of 1 GiB of input per batch. The last file can take a batch over that target. Progress counts checked, skipped and flagged items across completed batches. The current batch repeats after an interruption. If no batch finished, use **Retry** or **Choose Again** to start over.
+
+One local checkpoint holds counts, positions of flagged items and metadata fingerprints, without filenames, paths or threat names. It expires 24 hours after the scan started. A checkpoint can hold up to 4,096 flagged positions and 64 KiB. Resuming checks the location, previous entries, exclusions, scanner and definitions. Earlier findings need another scan before review. Confirm any eligible quarantine separately. If the selection or previously checked data changed, choose **Discard Progress…** and start a new scan. Discarding never removes files, clears findings or changes quarantine.
+
+### Folder monitoring
 
 **Include Downloads subfolders** is a separate opt-in. Existing direct Downloads watches keep their original scope. **Add Folder** accepts up to five non-overlapping local folders in your home. Choose folders outside Downloads, Applications, Library, cloud storage, repositories, hidden locations and ignored paths. New and changed files in selected folders and their subfolders are alert-only. **Stop Watching** forgets the location without changing its contents. Replacing a selected folder at the same path requires a new selection.
 
@@ -297,7 +305,7 @@ Open a threat notification to review Malware Scan. Only eligible direct download
 
 **Protection History** keeps the last 60 scan summaries, signature updates and quarantine or restore actions locally without file names or paths. Clearing the history preserves the separate quarantine receipts, files and schedule.
 
-A scan can miss threats. TidyBeacon does not continuously intercept opened files or scan the whole system. Home scans check eligible files you own on the local home volume. The separate app check can also read system-owned files inside eligible bundles on that volume. App findings are review-only. Exclusions include ignored and hidden paths, other Library data, recognized cloud folders, common credential files, links, placeholders, unfinished downloads and files over 100 MiB. Scans stop at 100,000 files, 250,000 entries, 16 MB of paths or one hour of engine time. Encrypted and over-limit archive alerts count as skipped. Review the coverage and date of each result.
+A scan can miss threats. TidyBeacon does not continuously intercept opened files or scan the whole system. Home scans check eligible files you own on the local home volume. The separate app check can also read system-owned files inside eligible bundles on that volume. App findings are review-only. Exclusions include ignored and hidden paths, other Library data, recognized cloud folders, common credential files, links, placeholders, unfinished downloads and files over 100 MiB. Single-pass checks outside manual scans and watched-folder batches stop at 100,000 files or 250,000 entries. Each engine run is limited to 16 MB of input paths and one hour. Encrypted and over-limit archive alerts count as skipped. Review the coverage and date of each result.
 
 **Quarantine** requires confirmation for each unchanged, eligible file directly inside Downloads. Other findings are review-only. TidyBeacon moves the file to a private folder in its Application Support directory, removes execute permissions and keeps a local receipt with the original name, signature and file identity. **Restore** checks the file and original folder identity and never overwrites a name. Restored files stay owner-only and may still be dangerous. Check any interrupted move before retrying. Ordinary findings stay in memory for this session.
 
@@ -353,7 +361,9 @@ For maintainers, the distribution app must embed the HTTPS URL `TBUpdateFeed`, b
 
 A catalog match requires the app filename and bundle identifier to agree with a single listing. TidyBeacon compares numeric release versions. Catalog versions are advisory and can differ by platform, release channel or rollout. **Not compared** means there wasn't a reliable match. Use the app's own updater, the publisher or **App Store Updates** to confirm and install those releases.
 
-**Online version checks** in Assistant or App Updates is a separate schedule, off by default. While TidyBeacon runs, it can check the catalog daily, weekly or every 30 days. A successful check resets the interval. A failed scheduled request retries after an hour. The automatic check never invokes brew or installs updates. If you have an earlier review open, **Review Latest Check** switches to the newer catalog report. Optional notifications use the setting in System Monitor.
+**Online version checks** in Assistant or App Updates starts off. Select daily, weekly or every 30 days to check the public catalog while TidyBeacon is open. Under **Sources & Coverage**, opt into **Publishers** and **Mac App Store** individually. The publisher requests can reveal which supported apps you have. Apple receives up to 96 eligible app identifiers per check. Manual choices never enable scheduled requests. Turning the schedule off forgets its additional source choices.
+
+Each source shows its own coverage and next check. Failed requests retry once after an hour. A missing listing or a request cap alone does not trigger a retry. Earlier comparisons can appear with their original times when a different source is retried. Open **Review Latest Check** to switch from a review in progress. A scheduled check never runs brew or installs anything. To install an eligible release, run a fresh manual check with its source enabled and review the update. With Alert Inbox enabled, available updates or failed checks appear as a local summary. The optional after-quit helper never performs online version checks or sends these alerts.
 
 Open **Coverage** for a breakdown of the visible report before filtering or searching. It separates eligible publisher ZIPs, signed disk images and Homebrew updates from manual updates, incompatible releases, inconclusive checks and comparisons that found no newer version. Hidden rows and inaccessible entries stay outside these totals. App discovery lists read-only, protected, excluded and skipped entries separately. An inspection-only copy can match the downloaded catalog. It never becomes an installation target or expands requests to the App Store or individual publishers.
 
@@ -361,7 +371,7 @@ Open an app’s details to see the source, installed version, release notes and 
 
 Use the **•••** menu to skip that release, get a reminder tomorrow or in a week, or ignore all updates for the bundle ID. A different release can appear immediately. Decisions are saved locally. Due reminders appear in App Updates while TidyBeacon runs. Notifications follow the Health setting. **Hidden** lets you reverse these choices. File cleanup exclusions are separate.
 
-Open **Sources** to opt into extra checks for manual App Updates and manual Smart Scans with online updates enabled. Turn on **Remember my choices on this Mac** to retain those settings across launches. Turning it off forgets saved choices. Scheduled checks use only the public catalog.
+Open **Sources** to opt into extra checks for manual App Updates and manual Smart Scans with online updates enabled. Turn on **Remember my choices on this Mac** to retain those settings across launches. Turning it off forgets saved choices. Scheduled lookups have their own opt-ins under **Sources & Coverage**.
 
 - **Mac App Store** sends up to 96 distinct bundle identifiers for receipt-bearing apps to Apple using your Mac’s region. Listings can differ from your account.
 - **Supported publishers and Sparkle feeds** requests release information for installed copies of Firefox, Google Chrome, Visual Studio Code, Rectangle, IINA, iTerm2, AppCleaner, Sloth, Latest, Itsycal, KeyboardCleanTool, CodexBar, Ice, Transmission, VLC, Cyberduck, Stats, MonitorControl, HandBrake and OBS. Requests to publishers or GitHub can reveal which apps you have. TidyBeacon uses built-in endpoints and ignores arbitrary feeds declared by installed apps.
@@ -414,6 +424,10 @@ In **System Monitor → Storage**, choose **Set Up Timeline** to record rapid wa
 Select **Measure tracked folders during fast drops** for adaptive checks. This starts off. With previously measured folders selected, free space is sampled about every 10 seconds while the app runs. A drop of at least 16 MB at a rate of at least 100 MB/min can trigger a measurement. A follow-up may capture a new low when the decline stops. Extra checks are at least a minute apart, with at most four in a rolling 15-minute window per session. They use the existing folder history and skip changed folder identities. Pausing history, clearing the timeline or removing all tracked folders turns this option off.
 
 **Confirmed folder changes** ranks comparable readings by signed change and shows both sizes and timestamps. Each reading must be within a quarter of the event duration or 20 seconds of its endpoint, whichever is shorter. **Possible contributors** includes other intervals and coincident activity. Those never count toward the estimate. Short drops, slow measurements or missing baselines can leave the amount unknown. Open a folder’s review to check current cleanup eligibility. Managed disks, VMs, worktrees and Codex runs stay inspection-only.
+
+**Coverage gaps** explains which tracked folders lacked a comparable pair and why. New readings include the start and end of the measurement. Older readings only recorded the end. Open **Investigate Loss** and choose a folder on the home volume or the startup disk. Review or clear an existing Space Explorer selection first.
+
+The read-only investigation opens **What Grew?** with the drop interval. It prefers the latest compatible size baseline saved before the drop. The comparison can span a longer period. Save a baseline for next time if none matches. Names and sizes are saved only when you confirm. **Recent changes** shows up to 32 eligible local files created or modified during the drop, ranked by current allocation. These dates and current sizes do not establish how many bytes a file added. Files moved, modified again or removed since then may be missing. Neither this list nor the baseline comparison changes the unexplained amount. Choose **Close Investigation** to discard the investigation results.
 
 The timeline estimates the unexplained difference only when comparable tracked folders have readings close to both ends of the drop. Folder sizes and changes in free space can differ. Nearby disk writes and APFS snapshots provide context only. Managed disks, worktrees and Codex runs remain inspection-only. You can clear the timeline independently. Clearing all storage history also clears the timeline.
 

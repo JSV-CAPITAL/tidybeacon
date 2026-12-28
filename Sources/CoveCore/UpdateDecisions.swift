@@ -31,7 +31,7 @@ extension UpdateCheck {
             let key = row.app.bundleID.lowercased()
             return !ignored.contains(key) && deferred[key]?.hides(row, now: now) != true
         }
-        return Self(rows: visible, warnings: warnings, date: date, catalogFailed: catalogFailed, inventory: inventory)
+        return Self(rows: visible, warnings: warnings, date: date, catalogFailed: catalogFailed, inventory: inventory, sources: sources)
     }
 
     /// A local version change invalidates every installer reviewed against the old bundle.
@@ -64,14 +64,15 @@ extension UpdateCheck {
                 } else { status = .unknown }
                 return CatalogMatch(app: current, status: status, latest: old.latest, token: old.token)
             }
-            let refreshed = UpdateRow(app: current, catalog: match, upgrade: nil, release: row.release)
+            let refreshed = UpdateRow(app: current, catalog: match, upgrade: nil, release: row.release, brewBlock: row.brewBlock,
+                                      scheduledAt: row.scheduledAt)
             changed.append(refreshed)
             return refreshed
         }
         var notes = warnings
         let message = "An installation changed or disappeared. Check again before reviewing updates."
         if !invalidated.isEmpty && !notes.contains(message) { notes.append(message) }
-        return (Self(rows: next, warnings: notes, date: date, catalogFailed: catalogFailed, inventory: coverage),
+        return (Self(rows: next, warnings: notes, date: date, catalogFailed: catalogFailed, inventory: coverage, sources: sources),
                 changed, verified, invalidated)
     }
 }

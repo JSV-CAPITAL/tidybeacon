@@ -125,6 +125,16 @@ public struct SpaceProgress: Sendable {
 
 /// Read-only inventory. This is deliberately separate from movable file reports.
 public struct SpaceInventory: Sendable {
+    /// A current allocation and one in-window timestamp, never an estimate of disk growth.
+    public struct Recent: Identifiable, Sendable {
+        public let id: URL
+        public let date: Date
+        public let allocated: Int64
+        public let created: Bool
+    }
+    public let incident: StorageTimeline.Event?
+    public let recent: [Recent]
+    public let recentCount: Int
     public let root: URL
     public let name: String
     public let wholeVolume: Bool
@@ -164,10 +174,11 @@ public struct SpaceInventory: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case inaccessible, changed, tooMany, selection
+        case inaccessible, differentVolume, changed, tooMany, selection
         var errorDescription: String? {
             switch self {
             case .inaccessible: "Select a readable local folder or volume outside the Ignore List. Links and online-only folders are excluded."
+            case .differentVolume: "Choose a folder on your home volume to investigate this drop."
             case .changed: "The selected location changed or could not be read. Check your access or reconnect the drive and try again."
             case .tooMany: "This location has too many direct children or hard links to map safely. Choose a smaller folder."
             case .selection: "A selection changed, became inaccessible or is protected. No files were moved. Rescan and review your selection."
@@ -176,7 +187,8 @@ public struct SpaceInventory: Sendable {
     }
 
     init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
-         tracking: TrackedFolder? = nil, preview: (@Sendable (ScanPreview) -> Void)? = nil,
+         tracking: TrackedFolder? = nil, incident: StorageTimeline.Event? = nil,
+         preview: (@Sendable (ScanPreview) -> Void)? = nil,
          progress: @Sendable (String, Int) -> Void) throws {
         try Task.checkCancellation()
         guard url.isFileURL, (url.host() ?? "").isEmpty, !url.pathComponents.contains(".."),
@@ -185,6 +197,11 @@ public struct SpaceInventory: Sendable {
               let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeURLKey, .volumeUUIDStringKey,
                                                              .volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
               values.volumeIsLocal == true else { throw Failure.inaccessible }
+        if incident != nil {
+            guard let local = directoryInfo(home), local.st_dev == info.st_dev,
+                  !url.path.hasPrefix("/Volumes/") else { throw Failure.differentVolume }
+        }
+        self.incident = incident
         self.home = home
         self.rules = rules
         root = url
@@ -195,7 +212,7 @@ public struct SpaceInventory: Sendable {
         if wholeVolume, let total = values.volumeTotalCapacity, let free = values.volumeAvailableCapacity,
            total >= free, free >= 0 { used = Int64(total - free) }
         else { used = nil }
-        var walk = Walk(device: info.st_dev, rules: rules, hasRules: !rules.paths.isEmpty,
+        var walk = Walk(device: info.st_dev, home: home, incident: incident, rules: rules, hasRules: !rules.paths.isEmpty,
                         volume: wholeVolume, budget: detailBudget, tracking: tracking, preview: preview)
         let parts = url.pathComponents
         let rootCategory = parts.indices.dropFirst(wholeVolume ? parts.count : 1).reduce(nil as SpaceCategory?) {
@@ -216,6 +233,8 @@ public struct SpaceInventory: Sendable {
         protected = walk.protected
         summarized = walk.budget < 0
         largestFiles = walk.largest.sorted
+        recent = walk.recent
+        recentCount = walk.recentCount
         walk.folders.trim()
         var nested = [String: SpaceEntry]()
         for entry in walk.folders.rows {
@@ -265,13 +284,16 @@ public struct SpaceInventory: Sendable {
 }
 
 public extension Scanner {
-    func explore(_ url: URL, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SpaceInventory {
-        try SpaceInventory(url, home: home, rules: ignored, preview: onPreview, progress: progress)
+    func explore(_ url: URL, investigating event: StorageTimeline.Event? = nil,
+                 progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> SpaceInventory {
+        try SpaceInventory(url, home: home, rules: ignored, incident: event, preview: onPreview, progress: progress)
     }
 }
 
 private struct Walk {
     let device: dev_t
+    let home: URL
+    let incident: StorageTimeline.Event?
     let rules: IgnoreList
     let hasRules: Bool
     let volume: Bool
@@ -284,6 +306,8 @@ private struct Walk {
     var snapshot = EnvironmentSnapshot()
     var ambiguous = 0
     var largest = LargestFiles()
+    var recent = [SpaceInventory.Recent]()
+    var recentCount = 0
     var folders = NestedFolders()
     var examined = 0
     var skipped = 0
@@ -313,6 +337,30 @@ private struct Walk {
         if missing.count < 4096 { missing.append(url.path) }
     }
 
+    // Rank during traversal so a recent change can surface even outside the largest-files index.
+    mutating func considerRecent(_ file: Node, info: stat, directory: URL, eligible: inout Bool?) {
+        guard let incident, eligible != false, file.allocated > 0, FileItem.eligible(info),
+              !file.name.hasPrefix("."), file.name.rangeOfCharacter(from: .controlCharacters) == nil else { return }
+        let window = incident.start.date...incident.low.date
+        let birth = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
+        let modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
+        let created = window.contains(birth)
+        guard birth <= window.upperBound, created || window.contains(modified) else { return }
+        if eligible == nil {
+            eligible = directory.path == home.path || WatchedFolder.allowed(directory, home: home)
+        }
+        let url = directory.appending(component: file.name, directoryHint: .notDirectory)
+        guard eligible == true, !MalwareScanner.sensitive(url),
+              !["basedisk", "datadisk", "diffdisk", "docker.raw"].contains(file.name.lowercased()),
+              !["vmdk", "vhd", "vhdx", "vdi", "qcow2", "sparseimage", "asif"].contains(url.pathExtension.lowercased()),
+              !FileManager.default.isUbiquitousItem(at: url) else { return }
+        recentCount += 1
+        if recent.count == 32, let last = recent.last, file.allocated <= last.allocated { return }
+        let index = recent.firstIndex { $0.allocated < file.allocated } ?? recent.endIndex
+        recent.insert(.init(id: url, date: created ? birth : modified, allocated: file.allocated, created: created), at: index)
+        if recent.count > 32 { recent.removeLast() }
+    }
+
     // Hold each directory open and reject replaced parents. Never open file contents.
     mutating func folder(_ url: URL, expected: stat, category: SpaceCategory?, depth: Int,
                          progress: @Sendable (String, Int) -> Void) throws -> Node? {
@@ -325,6 +373,7 @@ private struct Walk {
         var current = stat()
         guard fstat(fd, &current) == 0, current.st_dev == device, current.st_ino == expected.st_ino else { return nil }
         var result = Node(name: url.lastPathComponent, children: [])
+        var eligible: Bool?
         while true {
             try Task.checkCancellation()
             errno = 0
@@ -416,11 +465,12 @@ private struct Walk {
                     }
                 }
                 let previewable = kind == .documents || kind == .media
-                let reviewable = category == nil && (previewable || ExplorerSelection.archives.contains(ext)) &&
+                let reviewable = incident == nil && category == nil && (previewable || ExplorerSelection.archives.contains(ext)) &&
                     !name.hasPrefix(".") && FileItem.eligible(info)
                 child = Node(name: name, allocated: allocated, count: 1,
                              preview: reviewable ? SpacePreview(info, canPreview: previewable) : nil)
                 largest.consider(child, in: url)
+                if incident != nil { considerRecent(child, info: info, directory: url, eligible: &eligible) }
             default: continue
             }
             guard child.allocated <= Int64.max - result.allocated else { throw SpaceInventory.Failure.changed }

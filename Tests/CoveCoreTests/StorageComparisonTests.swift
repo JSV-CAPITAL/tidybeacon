@@ -37,6 +37,80 @@ final class StorageComparisonTests: XCTestCase {
         return StorageComparison(inventory: inventory)
     }
 
+    private func drop(from start: Date, to end: Date) throws -> StorageTimeline.Event {
+        var timeline = StorageTimeline()
+        timeline.reset(enabled: true)
+        let volume = UUID()
+        for (date, free) in [(start, Int64(500)), (end, 200)] {
+            let reading = StorageTrend.Point(available: free, total: 1_000, date: date)
+            timeline.observe(reading, volume: volume, threshold: 50, rapid: nil, now: date)
+        }
+        return try XCTUnwrap(timeline.events.first)
+    }
+
+    func testInvestigationChoosesLatestCompatibleEarlierBaselineAndNeverBackfills() async throws {
+        let root = try folder()
+        let home = root.deletingLastPathComponent()
+        try write(root, "Before/a.pdf")
+        let scanner = CoveCore.Scanner(home: home)
+        let first = try scanner.explore(root)
+        let baseline = StorageComparison(inventory: first)
+        try await baseline.save(baseline.review())
+        var excluded = scanner
+        excluded.ignored.insert(root.appending(path: "Before"))
+        let other = StorageComparison(inventory: try excluded.explore(root))
+        try await other.save(other.review())
+        let start = Date()
+        let addition = try write(root, "New/b.pdf")
+        let event = try drop(from: start, to: .now)
+        let later = try scanner.explore(root)
+        let latest = StorageComparison(inventory: later)
+        try await latest.save(latest.review())
+        let current = StorageComparison(inventory: try scanner.explore(root, investigating: event))
+        let review = try await current.review()
+        XCTAssertEqual(review.savedDate, first.date)
+        XCTAssertEqual(review.netChange, addition.allocated)
+        XCTAssertNotNil(review.incidentNote)
+        let wrongDate = try await current.review(comparingTo: later.date)
+        XCTAssertNotNil(wrongDate.message)
+        XCTAssertTrue(wrongDate.changes.isEmpty)
+        let past = try drop(from: start - 35, to: start - 20)
+        let uncovered = try await StorageComparison(inventory: scanner.explore(root, investigating: past)).review()
+        XCTAssertNotNil(uncovered.message)
+        XCTAssertTrue(uncovered.changes.isEmpty)
+        XCTAssertTrue(uncovered.canSave)
+    }
+
+    func testRecentInvestigationLeadsAreBoundedPrivateAndReadOnly() async throws {
+        let root = try folder()
+        let home = root.deletingLastPathComponent()
+        let start = Date() - 5
+        for index in 1...36 { try write(root, "Photos/\(index).jpg") }
+        let largest = try write(root, "Photos/largest.jpg", count: 131_072)
+        let protected = ["Ignored/test.txt", ".codex/runs/name/file.jpg", ".lima/vm/data.txt",
+                         "CloudStorage/OneDrive/demo.pdf", "Repo/.git", "Repo/demo.pdf",
+                         "Library/Keychains/info.txt", "private.pem", "Docker.raw", "disk.qcow2"]
+        for path in protected { try write(root, path, count: 262_144) }
+        try fm.createSymbolicLink(at: root.appending(path: "linked.jpg"), withDestinationURL: largest.url)
+        let event = try drop(from: start, to: .now)
+        var scanner = CoveCore.Scanner(home: home)
+        scanner.ignored.insert(root.appending(path: "Ignored"))
+        let inventory = try scanner.explore(root, investigating: event)
+        XCTAssertEqual(inventory.recentCount, 37)
+        XCTAssertEqual(inventory.recent.count, 32)
+        XCTAssertEqual(inventory.recent.first?.id, largest.url)
+        XCTAssertTrue(inventory.recent.allSatisfy { $0.created && $0.id.pathExtension == "jpg" })
+        let entries = await inventory.entries(in: root, largest: true)
+        var selection = ExplorerSelection()
+        XCTAssertFalse(entries.contains { $0.canPreview || selection.select($0, in: inventory) })
+        let focused = try scanner.explore(root.appending(path: ".codex/runs"), investigating: event)
+        XCTAssertEqual(focused.recentCount, 0)
+        let earlier = try drop(from: start - 15, to: start)
+        XCTAssertTrue(try scanner.explore(root, investigating: earlier).recent.isEmpty)
+        XCTAssertTrue(try scanner.explore(root).recent.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: file(root).path))
+    }
+
     func testNestedFolderHistoryIsOptInAndNetChangeCountsEachFileOnce() async throws {
         let root = try folder()
         try write(root, "Media/Albums/Pictures/private.png")

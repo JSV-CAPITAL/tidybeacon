@@ -124,6 +124,7 @@ struct UpdateDetails: View {
                     Text(shortPath(row.id)).foregroundStyle(.secondary).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
                         field("Result", row.coverage.rawValue)
+                        if let date = row.scheduledAt { field("Scheduled comparison", date.formatted()) }
                         field("Installed", row.app.version.isEmpty ? "Unknown" : row.app.version)
                         if let upgrade = row.upgrade {
                             field("Homebrew", upgrade.latest)

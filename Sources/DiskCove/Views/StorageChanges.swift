@@ -16,11 +16,27 @@ struct StorageChanges: View {
     @State private var includeFolders = false
     @State private var forgetting = false
     @State private var revision = 0
+    @State private var showingLeads = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let event = inventory.incident {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(bytes(event.loss)) drop · \(event.start.date.formatted(date: .abbreviated, time: .standard)) – \(event.low.date.formatted(date: .abbreviated, time: .standard))")
+                            .fontWeight(.semibold)
+                        Text("File dates are clues. Current sizes do not measure growth.").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Recent changes (\(inventory.recentCount.formatted()))") { showingLeads = true }
+                        .sheet(isPresented: $showingLeads) { recentFiles(event) }
+                }.font(.callout)
+            }
             if let review {
                 history(review)
+                if let note = review.incidentNote {
+                    Text(note).font(.callout).foregroundStyle(.secondary)
+                }
                 if let message = review.message {
                     ContentUnavailableView("Compare folder sizes", systemImage: "chart.bar.xaxis",
                                            description: Text(message))
@@ -70,7 +86,7 @@ struct StorageChanges: View {
         .alert("Forget size history?", isPresented: $forgetting) {
             Button("Cancel", role: .cancel) {}
             if let review {
-                if review.dates.count > 1 {
+                if review.dates.count > 1 && review.savedDate != nil {
                     Button("Forget Selected Date", role: .destructive) { update(review, forget: true, onlySelected: true) }
                 }
                 Button(review.damaged ? "Forget Unreadable History" : "Forget This Location", role: .destructive) {
@@ -82,6 +98,36 @@ struct StorageChanges: View {
                 ? "The history file cannot be read. This clears size baselines for all folders. Drive baselines and your scanned files stay in place."
                 : "This removes saved size records. Your scanned files stay in place.")
         }
+    }
+
+    private func recentFiles(_ event: StorageTimeline.Event) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Files changed during the drop").font(.title2.bold())
+                Spacer()
+                Button("Done") { showingLeads = false }.keyboardShortcut(.defaultAction)
+            }
+            Text("\(event.start.date.formatted(date: .abbreviated, time: .standard)) – \(event.low.date.formatted(date: .abbreviated, time: .standard))")
+            Text("Showing \(inventory.recent.count) of \(inventory.recentCount.formatted()) matches by current disk usage. A date can reflect a copy or edit. Files removed or changed again may be missing. No sizes here count toward explaining the drop.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if inventory.recent.isEmpty {
+                ContentUnavailableView("No matching files", systemImage: "calendar",
+                                       description: Text("Check scan coverage or investigate a different folder."))
+            } else {
+                List(inventory.recent) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(shortPath(item.id)).lineLimit(1).truncationMode(.middle).help(item.id.path)
+                            Text("\(item.created ? "Created" : "Modified") \(item.date.formatted(date: .abbreviated, time: .standard))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(bytes(item.allocated)).monospacedDigit()
+                        RevealButton(url: item.id)
+                    }.padding(.vertical, 4)
+                }
+            }
+        }.padding(22).frame(width: 640, height: 460)
     }
 
     private func history(_ review: StorageComparison.Review) -> some View {
@@ -97,11 +143,12 @@ struct StorageChanges: View {
                     }
                 }.fixedSize().disabled(review.dates.count == 1)
             } else {
-                Text(review.damaged ? "Unreadable history" : "No saved baseline").font(.headline)
+                Text(review.damaged ? "Unreadable history" : review.hasBaseline ? "No matching baseline" : "No saved baseline")
+                    .font(.headline)
             }
             Spacer()
             if review.hasBaseline { Button("Forget…") { forgetting = true }.tint(.ocean) }
-            Button("Save Baseline…") {
+            Button(inventory.incident == nil ? "Save Baseline…" : "Save Baseline for Next Time…") {
                 includeFolders = false
                 saving = true
             }.buttonStyle(.borderedProminent)

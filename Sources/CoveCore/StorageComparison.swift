@@ -48,6 +48,7 @@ public struct StorageComparison: Sendable {
 
     public struct Review: Sendable {
         public let message: String?
+        public fileprivate(set) var incidentNote: String?
         public var savedName: String? { saved?.name }
         public var savedDate: Date? { saved?.date }
         public var hasBaseline: Bool { saved != nil || damaged }
@@ -179,7 +180,7 @@ public struct StorageComparison: Sendable {
         let here = (prior ?? []).filter(matches)
         let other = (prior ?? []).filter { !matches($0) }
         guard Set(here.map(\.date)).count == here.count else { throw Failure.stale }
-        let saved = here.first { $0.date == date } ?? here.first
+        var saved = here.first { $0.date == date } ?? here.first
         func unavailable(_ message: String) -> Review {
             Review(message: message, history: here, other: other, saved: saved, stamp: stamp)
         }
@@ -210,17 +211,33 @@ public struct StorageComparison: Sendable {
                                rules: rules, entries: entries, location: location,
                                nested: inventory?.nestedFolders.mapValues(\.allocated), limited: inventory?.nestedLimited)
         guard current.valid, entries.count == rows.count else { throw Failure.stale }
+        let incident = inventory?.incident
+        if let incident, date == nil {
+            // A newer snapshot may cover a different folder or different exclusions.
+            saved = here.first {
+                $0.date <= incident.start.date && $0.version == current.version &&
+                    $0.root == current.root && $0.rules == current.rules
+            } ?? here.first
+        }
         let reason: String?
         if let saved {
             if saved.version != current.version { reason = "Scan coverage changed in this version. Save a new baseline." }
             else if saved.root != identity { reason = "The saved baseline belongs to a different location." }
             else if saved.rules != rules { reason = "Access or the Ignore List changed. Save a new baseline with matching coverage." }
+            else if let incident, saved.date > incident.start.date {
+                reason = "This baseline was saved after the drop began. Choose an earlier date or keep this scan for a future comparison."
+            }
             else { reason = nil }
+        } else if incident != nil {
+            reason = "No baseline for this location predates the drop. Save this scan to compare with a future one."
         } else {
             reason = "Save this scan, then rescan the same location later to see where space went."
         }
         var result = Review(message: reason, history: here, other: other, saved: saved, stamp: stamp, current: current)
         guard reason == nil, let saved else { return result }
+        if incident != nil {
+            result.incidentNote = "Changes from the selected baseline through \(report.date.formatted(date: .abbreviated, time: .standard)) can extend beyond this drop. They cannot prove its cause and are excluded from the loss estimate."
+        }
         var previous = saved.entries
         for entry in rows {
             let name = entry.id.lastPathComponent

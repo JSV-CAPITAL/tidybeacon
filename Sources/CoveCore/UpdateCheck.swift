@@ -7,6 +7,8 @@ public struct UpdateRow: Identifiable, Sendable {
     public let upgrade: BrewUpdate?
     public let release: AppRelease?
     var brewBlock: String?
+    public internal(set) var scheduledAt: Date?
+    var catalogAt: Date?
 
     public var incompatible: Bool { release?.requiresNewerSystem == true }
     public var available: Bool {
@@ -52,6 +54,7 @@ public struct UpdateCheck: Sendable {
     public let date: Date
     public let catalogFailed: Bool
     public internal(set) var inventory = AppInventoryCoverage()
+    public internal(set) var sources = [VersionSource: UpdateSchedule.Coverage]()
 
     public func excluding(_ bundleIDs: Set<String>) -> Self {
         visible(ignoring: bundleIDs, deferred: [:])
@@ -66,15 +69,26 @@ public struct UpdateCheck: Sendable {
                              progress: progress)
     }
 
+    public static func scheduled(apps: Applications, catalog: AppCatalog, due: Set<VersionSource>,
+                                 previous: UpdateCheck?, excluding: Set<String>, ignoring: IgnoreList) async throws -> Self {
+        try Task.checkCancellation()
+        return try await run(apps: apps, inventory: apps.inventory(ignoring: ignoring), catalog: catalog, brew: nil,
+                             includeStore: due.contains(.store), includePublishers: due.contains(.publishers),
+                             excluding: excluding, due: due, previous: previous, progress: { _, _ in })
+    }
+
     static func run(apps: Applications, inventory: AppInventory, catalog: AppCatalog, brew: BrewUpdates?,
                     includeStore: Bool, includePublishers: Bool, excluding: Set<String>,
+                    due: Set<VersionSource>? = nil, previous: UpdateCheck? = nil,
                     progress: @Sendable (String, Int) -> Void) async throws -> Self {
         var warnings = [String]()
         if inventory.skipped > 0 { warnings.append("Skipped \(inventory.skipped) unsupported or inaccessible entries.") }
 
         var matches = [URL: CatalogMatch]()
         var catalogFailed = false
-        if !inventory.apps.isEmpty {
+        var sources = [VersionSource: UpdateSchedule.Coverage]()
+        let checkCatalog = due?.contains(.catalog) ?? true
+        if checkCatalog && !inventory.apps.isEmpty {
             progress("Checking the public version catalog", -1)
             do {
                 for match in try await catalog.check(inventory.apps) { matches[match.id] = match }
@@ -94,10 +108,13 @@ public struct UpdateCheck: Sendable {
                 app.blocked == nil && !excluding.contains(app.bundleID.lowercased()) && apps.matchesForUpdate(app)
             }
             let result = try await AppRelease.check(targets, store: includeStore, publishers: includePublishers,
-                                                    duplicateIDs: duplicates, fetch: catalog.fetchRelease)
+                                                    duplicateIDs: duplicates, reviewInstallers: due == nil,
+                                                    fetch: catalog.fetchRelease)
             releases = result.releases
-            if result.missed > 0 {
-                let count = result.missed == 1 ? "1 optional listing" : "\(result.missed) optional listings"
+            sources = result.coverage
+            let missed = sources.values.reduce(0) { $0 + $1.total - $1.matched }
+            if missed > 0 {
+                let count = missed == 1 ? "1 optional listing" : "\(missed) optional listings"
                 warnings.append("Couldn’t verify \(count). Other comparisons may still be available.")
             }
         }
@@ -120,6 +137,8 @@ public struct UpdateCheck: Sendable {
         }
         try Task.checkCancellation()
         var coverage = inventory.coverage
+        let checkedAt = Date()
+        let prior = Dictionary((previous?.rows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let rows = try inventory.apps.compactMap { app -> UpdateRow? in
             try Task.checkCancellation()
             guard apps.unchangedForReview(app) else {
@@ -127,11 +146,33 @@ public struct UpdateCheck: Sendable {
                 return nil
             }
             let receipt = app.url.appending(path: "Contents/_MASReceipt/receipt")
-            let match = metadata(receipt) != nil
+            let stamp = metadata(receipt).map(Stamp.init)
+            let store = stamp != nil
+            var match = store
                 ? CatalogMatch(app: app, status: .appStore, latest: nil, token: nil)
                 : matches[app.url]
             let candidates = upgrades[app.url.path] ?? []
-            let release = releases[app.url]
+            var release = releases[app.url]
+            var catalogAt = due != nil && checkCatalog && match != nil && !store ? checkedAt : nil
+            var scheduledAt = due != nil && release != nil ? checkedAt : catalogAt
+            // A partial retry can retain other sources only for the same reviewed installation.
+            if let due, let old = prior[app.url], old.scheduledAt != nil, old.app.sameInstallation(as: app),
+               old.app.blocked == app.blocked, (old.catalog?.status == .appStore) == store {
+                if !checkCatalog && !store {
+                    match = old.catalog
+                    catalogAt = old.catalogAt
+                    if release == nil { scheduledAt = catalogAt }
+                }
+                if !due.contains(store ? .store : .publishers), let saved = old.release,
+                   !excluding.contains(app.bundleID.lowercased()), app.blocked == nil {
+                    release = saved
+                    scheduledAt = old.scheduledAt
+                }
+            }
+            if let release, release.receipt != stamp || (store && directoryInfo(receipt.deletingLastPathComponent()) == nil) {
+                coverage.invalidate(app.url)
+                return nil
+            }
             var upgrade: BrewUpdate?
             let restricted = app.blocked ?? (duplicates.contains(app.bundleID.lowercased()) ?
                 "Multiple copies have this identifier. Use the publisher’s updater for the intended copy." : nil)
@@ -144,12 +185,29 @@ public struct UpdateCheck: Sendable {
             let reason = candidates.isEmpty ? blocks[app.url] :
                 "The Homebrew package doesn’t uniquely agree with this app and the other version sources."
             return UpdateRow(app: app, catalog: match, upgrade: upgrade, release: release,
-                             brewBlock: restricted ?? (upgrade == nil ? reason : nil))
+                             brewBlock: restricted ?? (upgrade == nil ? reason : nil), scheduledAt: scheduledAt,
+                             catalogAt: catalogAt)
         }
         if coverage.issues.count > inventory.skipped {
             warnings.append("Some installations changed during the check. Check again after updates finish.")
         }
-        return Self(rows: rows, warnings: warnings, date: .now, catalogFailed: catalogFailed, inventory: coverage)
+        for (source, result) in sources {
+            let valid = Set(rows.compactMap { row -> String? in
+                guard let release = row.release, (release.source == "App Store") == (source == .store) else { return nil }
+                return row.app.bundleID
+            })
+            sources[source] = .init(matched: valid.count, total: result.total, limited: result.limited, failed: result.failed)
+        }
+        if checkCatalog {
+            let eligible = rows.filter { $0.catalog?.status != .appStore }
+            let matched = eligible.filter { $0.catalog?.status == .newer || $0.catalog?.status == .noNewer }
+            sources[.catalog] = .init(matched: matched.count, total: eligible.count, limited: 0, failed: catalogFailed)
+        }
+        if rows.contains(where: { ($0.scheduledAt ?? checkedAt) < checkedAt }) {
+            warnings.append("Includes earlier comparisons from other sources. Check each app’s details for the time.")
+        }
+        return Self(rows: rows, warnings: warnings, date: checkedAt, catalogFailed: catalogFailed, inventory: coverage,
+                    sources: sources)
     }
 }
 

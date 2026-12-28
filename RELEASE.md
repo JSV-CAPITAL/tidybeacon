@@ -8,7 +8,7 @@ Use a clean, trusted Git checkout on macOS 14 or later. Select Xcode with Swift 
 
 Use a logged-in graphical session. Both fresh and reused runs open disposable AppKit and SwiftUI fixtures with isolated bundle IDs. Leave the wait prompt alone during the delayed handoff. The check requires dashboard startup on the first open, checks contention and a busy owner, and fails if a fixture is left running.
 
-Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.42.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
+Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.43.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
 
 ```sh
 ./script/prepare_release.sh
@@ -16,21 +16,21 @@ Update the app version and build number in `Resources/Info.plist` and the matchi
 
 The command creates a private, marked run under `~/.codex/runs`, tests disposable fixtures and builds a universal release. It stops on test failures, skipped tests, changed inputs, an existing output path or an invalid package. It never installs the app, registers services, creates Git tags, uploads assets or publishes anything.
 
-The candidate folder and its matching source archive sit next to the checkout. For version 0.42.0, check all archive hashes together with
+The candidate folder and its matching source archive sit next to the checkout. For version 0.43.0, check all archive hashes together with
 
 ```sh
-cd ../TidyBeacon-0.42.0
+cd ../TidyBeacon-0.43.0
 shasum -a 256 -c SHA256SUMS
 ```
 
-Keep `../TidyBeacon-0.42.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
+Keep `../TidyBeacon-0.43.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
 
 | Output | Checks performed |
 | --- | --- |
 | `TidyBeacon.app`, `TidyBeacon.zip` | Compare the extracted bundle to the build, inspect app metadata and resources, verify the app and helper signatures, hardened runtime, arm64 and x86_64 slices and macOS 14 minimum. |
-| `TidyBeacon-0.42.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
+| `TidyBeacon-0.43.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
 | `BrowserExtension.zip` | Compare the eight files to both the source and bundled extension. |
-| `../TidyBeacon-0.42.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
+| `../TidyBeacon-0.43.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
 | `SHA256SUMS`, `GitHub-release.md` | Provide local checksums and a draft with commit, version, requirements and installation notes for review. |
 
 The run keeps small test and build logs in `~/.codex/evidence/tidybeacon/<run-id>`. The generated DMG stays inside its ZIP for transport. The cleanup handler ejects only the matching test mount, then removes temporary images and the run directory. If mount ownership is unclear, inspect the reported directory before cleanup. Keep existing candidates and unrelated run directories intact.

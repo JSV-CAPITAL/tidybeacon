@@ -461,6 +461,39 @@ private struct InterruptedPublisherUpdates: View {
 
 struct VersionSchedule: View {
     let workspace: Workspace
+    @State private var showingSources = false
+
+    private var scheduleDetails: some View {
+        let settings = workspace.maintenance
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Scheduled sources").font(.headline)
+            Text("These choices persist separately from manual checks. Turning the schedule off forgets them. Failed requests retry once after an hour. Other sources keep their own dates.")
+            ForEach(VersionSource.allCases, id: \.self) { source in
+                Divider()
+                if source == .catalog {
+                    Text("Public catalog · Compared locally").fontWeight(.semibold)
+                } else {
+                    Toggle(source.rawValue, isOn: Binding(get: {
+                        settings.versionSources.records[source] != nil
+                    }, set: { settings.scheduleVersionSource(source, enabled: $0) }))
+                    .toggleStyle(.checkbox).disabled(workspace.locked || settings.updateSchedule == .off)
+                    Text(source == .store ?
+                        "Sends up to 96 eligible purchased app identifiers to Apple per check. Regional listings can differ from your account." :
+                        "Requests to supported publishers or GitHub can reveal which apps you have.")
+                        .foregroundStyle(.secondary)
+                }
+                if let record = settings.versionSources.records[source] {
+                    if let result = record.coverage, let checked = record.checked {
+                        Text("\(checked.formatted()) · \(result.matched) of \(result.total) \(source == .catalog ? "apps compared" : "listings verified")")
+                        if result.limited > 0 { Text("\(result.limited) beyond the request limit").foregroundStyle(.orange) }
+                        if result.failed { Text("Some requests failed").foregroundStyle(.orange) }
+                    } else { Text("No check recorded yet") }
+                    Text("\(record.retrying ? "Retry" : "Next") · \(record.next.formatted())").foregroundStyle(.secondary)
+                }
+            }
+            Button("Done") { showingSources = false }.frame(maxWidth: .infinity, alignment: .trailing)
+        }.font(.callout).fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 400)
+    }
 
     var body: some View {
         @Bindable var settings = workspace.maintenance
@@ -470,6 +503,10 @@ struct VersionSchedule: View {
                 Picker("Online version checks", selection: $settings.updateSchedule) {
                     ForEach(Cadence.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.fixedSize().disabled(workspace.locked)
+                if settings.updateSchedule != .off {
+                    Button("Sources & Coverage (\(settings.versionSources.records.count))") { showingSources = true }
+                        .popover(isPresented: $showingSources) { scheduleDetails }
+                }
                 Spacer()
                 if settings.checkingVersions {
                     ProgressView().controlSize(.small)
@@ -479,7 +516,7 @@ struct VersionSchedule: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text("Scheduled checks use only the public catalog while TidyBeacon is open. They never install updates.")
+            Text("Checks run while TidyBeacon is open. Only the public catalog is enabled by default. Scheduled results are advisory. Use a manual check before installation.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !settings.dueUpdates.isEmpty {
                 HStack {

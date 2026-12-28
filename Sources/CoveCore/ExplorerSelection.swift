@@ -40,7 +40,7 @@ extension SpaceInventory {
     }
 
     private func includes(_ url: URL) -> Bool {
-        (!wholeVolume || root.path == "/") && !root.path.hasPrefix("/Volumes/") &&
+        incident == nil && (!wholeVolume || root.path == "/") && !root.path.hasPrefix("/Volumes/") &&
             url.pathComponents.starts(with: root.pathComponents)
     }
 

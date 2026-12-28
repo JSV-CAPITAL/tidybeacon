@@ -34,7 +34,7 @@ struct AlertInboxView: View {
                     }
                     ForEach(inbox.entries) { entry in row(entry, now: health.checked ?? .now) }
                 } else {
-                    Text("Turn this on to collect new storage, thermal, integrity, ClamAV and coverage alerts from the app and any enabled helper. This doesn’t enable scans or register a helper.")
+                    Text("Turn this on to collect scheduled update alerts while TidyBeacon runs, plus storage, thermal, integrity, ClamAV and coverage alerts from the app and any enabled helper. This doesn’t enable scans or register a helper.")
                 }
             }.font(.callout).padding(1)
         }
@@ -101,6 +101,7 @@ struct AlertInboxView: View {
         case .malware: "ClamAV flagged files · Review before opening"
         case .integrity: "App or helper changed · Signature check only"
         case .coverage: "Protection check incomplete"
+        case .updates: "Scheduled update check · Review offers or gaps"
         }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -121,6 +122,8 @@ struct AlertInboxView: View {
                     Button("Live Readings") { workspace.monitorTab = .system }
                 case .coverage, .malware:
                     Button("Review and Rescan…") { workspace.page = .malware }
+                case .updates:
+                    Button("Review App Updates…") { workspace.page = .updates }
                 case .integrity:
                     Button("Review Signatures…") { workspace.page = .integrity }
                 }

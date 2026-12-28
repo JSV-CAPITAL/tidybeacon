@@ -102,7 +102,7 @@ private struct StorageEventCard: View {
     @ViewBuilder private var folders: some View {
         let blocked = trends.watching.filter { workspace.ignored.overlaps($0.location(in: trends.home)) }
         let report = StorageTimeline.Breakdown(event, history: trends.history, watching: trends.watching,
-                                               excluding: trends.unavailable.union(blocked), home: trends.home)
+                                               excluding: trends.unavailable.union(blocked), home: trends.home, ignored: blocked)
         Text("Tracked folders · start to low point").fontWeight(.semibold)
         if let net = report.net, let unexplained = report.unexplained {
             HStack {
@@ -113,6 +113,15 @@ private struct StorageEventCard: View {
             Text("Readings align within 20 seconds or less. Shared blocks and other changes can offset growth. A size change alone cannot establish cause or removable space.").foregroundStyle(.secondary)
         } else {
             Text("Unexplained amount unknown. \(report.rows.filter(\.aligned).count) of \(report.expected) tracked folders have aligned readings.").foregroundStyle(.secondary)
+        }
+        if report.expected == 0 {
+            Text("No folders tracked. Choose folders in Storage to measure future changes. You can still investigate this drop.").foregroundStyle(.secondary)
+        } else if !report.gaps.isEmpty {
+            DisclosureGroup("Coverage gaps (\(report.gaps.count))") {
+                ForEach(report.gaps) { gap in
+                    LabeledContent(gap.id.name, value: gap.reason)
+                }
+            }
         }
         if report.rows.contains(where: \.aligned) {
             Text("Confirmed folder changes").font(.headline)
@@ -178,7 +187,16 @@ private struct StorageEventCard: View {
     @ViewBuilder private var actions: some View {
         Button("Review Current Snapshots") { dismiss(); workspace.monitorTab = .diagnostics }
         Button("Running Apps") { dismiss(); workspace.monitorTab = .apps }
-        Button("Space Explorer") { dismiss(); workspace.page = .space }
+        Menu("Investigate Loss") {
+            Button("Choose Folder…") {
+                dismiss()
+                workspace.chooseFolder(.space, investigating: event)
+            }
+            Button("Scan Startup Disk") {
+                dismiss()
+                workspace.explore(SpaceInventory.startup, investigating: event)
+            }
+        }.fixedSize().help("Read-only comparison with saved sizes and file dates during this drop.")
         Button("Plan Cleanup…") { dismiss(); workspace.settingGoal = true }
     }
 

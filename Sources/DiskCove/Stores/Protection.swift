@@ -28,6 +28,14 @@ final class Protection {
     var unfinished: ProtectionHistory.Action? {
         didSet { defaults.set(unfinished?.rawValue, forKey: "unfinishedMalwareScan") }
     }
+    var checkpoint: ManualScanCheckpoint? {
+        didSet { defaults.set(checkpoint?.saved, forKey: "manualMalwareCheckpoint") }
+    }
+
+    func forgetScan() {
+        checkpoint = nil
+        unfinished = nil
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -43,9 +51,16 @@ final class Protection {
         automatic = defaults.bool(forKey: "automaticDefinitions")
         if let saved = defaults.string(forKey: "unfinishedMalwareScan").flatMap(ProtectionHistory.Action.init(rawValue:)),
            [.quick, .full, .custom, .selfTest].contains(saved) { unfinished = saved }
+        if let data = defaults.data(forKey: "manualMalwareCheckpoint") {
+            if let saved = ManualScanCheckpoint.restore(data), saved.action == unfinished { checkpoint = saved }
+            else { defaults.removeObject(forKey: "manualMalwareCheckpoint") }
+        }
     }
 
     func inspect(_ engine: MalwareScanner, redetected: Bool = false) {
+        if let checkpoint, !(0...86_400).contains(Date.now.timeIntervalSince(checkpoint.started)) {
+            self.checkpoint = nil
+        }
         guard !refreshing else { return }
         let current = engine.signatures
         installed = engine.installed

@@ -155,13 +155,18 @@ public struct StorageTimeline: Sendable {
             public var change: Int64 { after - before }
             public let aligned: Bool
         }
+        public struct Gap: Identifiable, Sendable {
+            public let id: TrackedFolder
+            public let reason: String
+        }
+        public let gaps: [Gap]
         public let rows: [Row]
         public let expected: Int
         public let net: Int64?
         public let unexplained: Int64?
 
         public init(_ event: Event, history: StorageTrend, watching: Set<TrackedFolder>,
-                    excluding: Set<TrackedFolder>, home: URL) {
+                    excluding: Set<TrackedFolder>, home: URL, ignored: Set<TrackedFolder> = []) {
             expected = watching.count
             let start = event.start.date, end = event.low.date
             // At most one disk sampling interval of skew, less for short incidents.
@@ -169,20 +174,42 @@ public struct StorageTimeline: Sendable {
             let samples = Dictionary(grouping: history.measurements.filter {
                 $0.date >= start - 21_600 && $0.date <= end + tolerance
             }, by: \.folder)
-            let matched = watching.subtracting(excluding).compactMap { folder -> Row? in
-                guard !folder.overlaps(watching.subtracting([folder]), home: home),
-                      let readings = samples[folder],
-                      let after = readings.filter({ $0.date > start }).min(by: {
-                          abs($0.date.timeIntervalSince(end)) < abs($1.date.timeIntervalSince(end))
-                      }),
-                      let before = readings.filter({ $0.date < min(after.date, end) }).min(by: {
-                          abs($0.date.timeIntervalSince(start)) < abs($1.date.timeIntervalSince(start))
-                      }),
-                      before.sameFolder(as: after) else { return nil }
-                return Row(id: folder, from: before.date, to: after.date, before: before.bytes, after: after.bytes,
-                           aligned: abs(before.date.timeIntervalSince(start)) <= tolerance &&
-                               abs(after.date.timeIntervalSince(end)) <= tolerance)
+            func aligned(_ reading: StorageTrend.Measurement, with endpoint: Date) -> Bool {
+                let began = reading.started ?? reading.date
+                return began <= reading.date && began >= endpoint - tolerance && reading.date <= endpoint + tolerance
             }
+            var gaps = [Gap]()
+            let matched = watching.sorted { $0.rawValue < $1.rawValue }.compactMap { folder -> Row? in
+                func gap(_ reason: String) -> Row? {
+                    gaps.append(Gap(id: folder, reason: reason))
+                    return nil
+                }
+                if ignored.contains(folder) { return gap("Excluded by the Ignore List.") }
+                if excluding.contains(folder) { return gap("Unavailable or replaced. Check access and measure again.") }
+                if folder.overlaps(watching.subtracting([folder]), home: home) {
+                    return gap("Overlaps another tracked folder.")
+                }
+                guard let readings = samples[folder] else { return gap("No recent readings for this drop.") }
+                func nearest(_ target: Date, where eligible: (StorageTrend.Measurement) -> Bool) -> StorageTrend.Measurement? {
+                    readings.filter(eligible).min {
+                        let left = aligned($0, with: target), right = aligned($1, with: target)
+                        if left != right { return left }
+                        return abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target))
+                    }
+                }
+                guard let after = nearest(end, where: { $0.date > start }) else {
+                    return gap("Missing a reading near the low point.")
+                }
+                guard let before = nearest(start, where: { $0.date < min(after.date, end) }) else {
+                    return gap("No earlier reading to compare.")
+                }
+                guard before.sameFolder(as: after) else { return gap("Folder identity changed between readings.") }
+                let matches = aligned(before, with: start) && aligned(after, with: end)
+                if !matches { gaps.append(Gap(id: folder, reason: "Measurement spans a different interval.")) }
+                return Row(id: folder, from: before.date, to: after.date, before: before.bytes, after: after.bytes,
+                           aligned: matches)
+            }
+            self.gaps = gaps
             rows = matched.sorted {
                 if $0.aligned != $1.aligned { return $0.aligned }
                 return $0.change == $1.change ? $0.id.rawValue < $1.id.rawValue : $0.change > $1.change

@@ -117,6 +117,15 @@ public struct MalwareScanner: Sendable {
     public var definitionDate: Date? { signatures.date }
     public var ready: Bool { installed && signatures.ready }
 
+    func scanIdentity() throws -> [Stamp] {
+        guard let exe = Self.executable(bin, "clamscan"), ready else { throw Failure.definitions }
+        let files = try FileManager.default.contentsOfDirectory(at: definitions, includingPropertiesForKeys: nil)
+        return try ([exe] + files.sorted { $0.path < $1.path }).map {
+            guard let info = metadata($0) else { throw Failure.definitions }
+            return Stamp(info)
+        }
+    }
+
     enum Failure: LocalizedError {
         case unavailable, definitions, storage, update, failed, busy, scope, selfTest
         var errorDescription: String? {

@@ -4,7 +4,7 @@ import Foundation
 /// remain in their own stores, independent of snoozing or clearing the inbox.
 public struct AlertInbox: Codable, Sendable, Equatable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
-        case malware, storage, thermal, integrity, coverage
+        case malware, storage, thermal, integrity, coverage, updates
 
         public init?(_ signal: HealthSignal) {
             switch signal {
@@ -40,15 +40,34 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         didSet { if !afterQuit { deliveryFailed = false } }
     }
     public internal(set) var deliveryFailed = false
-    public private(set) var entries = [Entry]()
+    // Earlier helpers decode the shared record using a closed enum. Keep the app-only kind separate.
+    private enum CodingKeys: String, CodingKey {
+        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry
+    }
+    private var helperEntries = [Entry]()
+    private var updateEntry: Entry?
+    public private(set) var entries: [Entry] {
+        get {
+            guard let updateEntry else { return helperEntries }
+            var all = helperEntries
+            all.insert(updateEntry, at: all.firstIndex { $0.date <= updateEntry.date } ?? all.endIndex)
+            return all
+        }
+        set {
+            updateEntry = newValue.first { $0.kind == .updates }
+            helperEntries = newValue.filter { $0.kind != .updates }
+        }
+    }
 
     public init() {}
 
     var valid: Bool {
-        entries.count <= Kind.allCases.count && entries.count == Set(entries.map(\.kind)).count
+        !helperEntries.contains { $0.kind == .updates } &&
+            (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&
+            entries.count <= Kind.allCases.count && entries.count == Set(entries.map(\.kind)).count
     }
 
-    public mutating func observe(_ kind: Kind, active: Bool, helper: Bool, at now: Date) {
+    public mutating func observe(_ kind: Kind, active: Bool, helper: Bool, at now: Date, newOffer: Bool = false) {
         let old = entries.first { $0.kind == kind }
         if let old, old.date >= now { return }
         if !active {
@@ -56,7 +75,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
             return
         }
         // A new detection can require review even if an earlier one was acknowledged.
-        if old?.active == true && kind != .malware && kind != .integrity { return }
+        if old?.active == true && kind != .malware && kind != .integrity && !(kind == .updates && newOffer) { return }
         entries.removeAll { $0.kind == kind }
         entries.insert(Entry(kind: kind, date: now, fromHelper: helper,
                              snoozedUntil: old?.snoozedUntil, sent: old?.sent), at: 0)

@@ -8,6 +8,7 @@ public struct AppRelease: Sendable {
     public let destination: URL
     public let notes: String?
     let notesURL: URL?
+    private(set) var receipt: Stamp?
     private(set) var package: PublisherPackage?
     private(set) var publisherUpgrade: PublisherUpdate?
     private(set) var publisherBlock: String?
@@ -115,9 +116,10 @@ public struct AppRelease: Sendable {
     }
 
     static func check(_ apps: [InstalledApp], store: Bool, publishers: Bool, duplicateIDs: Set<String>,
-                      fetch: @escaping @Sendable (URL) async throws -> Data) async throws
-        -> (releases: [URL: Self], missed: Int) {
+                      reviewInstallers: Bool, fetch: @escaping @Sendable (URL) async throws -> Data) async throws
+        -> (releases: [URL: Self], coverage: [VersionSource: UpdateSchedule.Coverage]) {
         var storeIDs = [String: [URL]](), direct = [String: [URL]]()
+        var receipts = [URL: Stamp]()
         for app in apps {
             try Task.checkCancellation()
             let id = app.bundleID
@@ -126,39 +128,46 @@ public struct AppRelease: Sendable {
                 guard store, id.utf8.count <= 255, directoryInfo(folder) != nil,
                       receipt.st_mode & S_IFMT == S_IFREG, receipt.st_size > 0 else { continue }
                 storeIDs[id, default: []].append(app.url)
+                receipts[app.url] = Stamp(receipt)
             } else if publishers, let publisher = sources[id], publisher.name == app.name {
                 direct[id, default: []].append(app.url)
             }
         }
         let ids = storeIDs.keys.sorted()
-        let expected = storeIDs.count + direct.count
+        let limit = min(96, ids.count)
         let region = country
         // Bound request count and query length even with an unusually large app inventory.
-        return try await withThrowingTaskGroup(of: [String: Self].self) { group in
-            for start in stride(from: 0, to: min(96, ids.count), by: 6) {
-                let batch = Array(ids[start..<min(start + 6, ids.count)])
+        return try await withThrowingTaskGroup(of: (VersionSource, [String: Self]?).self) { group in
+            for start in stride(from: 0, to: limit, by: 6) {
+                let batch = Array(ids[start..<min(start + 6, limit)])
                 guard let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(batch.joined(separator: ","))&entity=macSoftware&country=\(region)") else { continue }
                 group.addTask {
-                    guard let data = try? await fetch(url) else { return [:] }
-                    return storeListings(data, ids: batch, region: region)
+                    try Task.checkCancellation()
+                    guard let data = try? await fetch(url) else { return (.store, nil) }
+                    return (.store, parseListings(data, ids: batch, region: region))
                 }
             }
             for id in direct.keys {
                 guard let publisher = sources[id], let url = URL(string: "https://" + publisher.endpoint) else { continue }
                 group.addTask {
-                    guard let data = try? await fetch(url), let release = publisherRelease(data, id: id) else { return [:] }
-                    return [id: release]
+                    try Task.checkCancellation()
+                    guard let data = try? await fetch(url), let release = publisherRelease(data, id: id) else { return (.publishers, nil) }
+                    return (.publishers, [id: release])
                 }
             }
             var result = [URL: Self]()
-            var matched = 0
-            for try await entries in group {
+            var matched = [VersionSource: Int]()
+            var failed = Set<VersionSource>()
+            for try await (source, entries) in group {
                 try Task.checkCancellation()
+                guard let entries else { failed.insert(source); continue }
                 for (id, release) in entries {
                     let paths = release.source == "App Store" ? storeIDs[id] : direct[id]
                     var checked = release
                     if let package = release.package, !release.requiresNewerSystem {
-                        if paths?.count == 1, !duplicateIDs.contains(id.lowercased()),
+                        if !reviewInstallers {
+                            checked.publisherBlock = "For in-app installation, enable publishers in Sources and run a fresh manual check."
+                        } else if paths?.count == 1, !duplicateIDs.contains(id.lowercased()),
                            let app = apps.first(where: { $0.url == paths?.first }) {
                             let offer = PublisherUpdate.review(app: app, package: package)
                             checked.publisherUpgrade = offer.update
@@ -167,16 +176,32 @@ public struct AppRelease: Sendable {
                             checked.publisherBlock = "Multiple installations share this identifier. Check which copy you use."
                         }
                     }
-                    for path in paths ?? [] { result[path] = checked }
-                    matched += 1
+                    for path in paths ?? [] {
+                        checked.receipt = receipts[path]
+                        result[path] = checked
+                    }
+                    matched[source, default: 0] += 1
                 }
             }
             try Task.checkCancellation()
-            return (result, expected - matched)
+            var coverage = [VersionSource: UpdateSchedule.Coverage]()
+            if store {
+                coverage[.store] = .init(matched: matched[.store, default: 0], total: ids.count,
+                                         limited: ids.count - limit, failed: failed.contains(.store))
+            }
+            if publishers {
+                coverage[.publishers] = .init(matched: matched[.publishers, default: 0], total: direct.count,
+                                              limited: 0, failed: failed.contains(.publishers))
+            }
+            return (result, coverage)
         }
     }
 
     static func storeListings(_ data: Data, ids: [String], region: String) -> [String: Self] {
+        parseListings(data, ids: ids, region: region) ?? [:]
+    }
+
+    private static func parseListings(_ data: Data, ids: [String], region: String) -> [String: Self]? {
         struct Response: Decodable {
             struct Item: Decodable {
                 let bundleId, kind, version: String
@@ -186,7 +211,7 @@ public struct AppRelease: Sendable {
             let results: [Item]
         }
         guard data.count <= sizeLimit, region.wholeMatch(of: /[a-z]{2}/) != nil,
-              let response = try? JSONDecoder().decode(Response.self, from: data) else { return [:] }
+              let response = try? JSONDecoder().decode(Response.self, from: data) else { return nil }
         let listings = Dictionary(grouping: response.results.filter { $0.kind == "mac-software" }, by: \.bundleId)
         var releases = [String: Self]()
         for id in ids {

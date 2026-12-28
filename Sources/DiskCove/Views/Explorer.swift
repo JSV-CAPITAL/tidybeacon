@@ -5,9 +5,14 @@ import CoveCore
 private enum ExplorerMode: String { case map, folders, files, categories, changes }
 
 extension Workspace {
-    func explore(_ root: URL) {
+    func explore(_ root: URL, investigating event: StorageTimeline.Event? = nil) {
+        if event != nil && explorerSelection.count > 0 {
+            page = .space
+            error = "Review or clear your Space Explorer selection before investigating a storage drop."
+            return
+        }
         runScan(.space) { scanner, progress in
-            try scanner.explore(root, progress: progress)
+            try scanner.explore(root, investigating: event, progress: progress)
         } receive: {
             self.explorerSelection = ExplorerSelection()
             self.exploration = $0
@@ -31,7 +36,7 @@ struct Explorer: View {
                         if report.root == SpaceInventory.startup { diagnostics }
                         Menu("Scan Drive") { driveChoices }.fixedSize().disabled(workspace.locked)
                         choose
-                        Button { workspace.explore(report.root) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
+                        Button { workspace.explore(report.root, investigating: report.incident) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
                             .disabled(workspace.locked)
                     }
                     SpaceResults(workspace: workspace, report: report).id(report.date)
@@ -93,7 +98,10 @@ private struct SpaceResults: View {
     let report: SpaceInventory
     @State private var trail: [URL] = []
     @State private var details = false
-    @SceneStorage("explorerMode") private var mode = ExplorerMode.map
+    @SceneStorage("explorerMode") private var savedMode = ExplorerMode.map
+    @State private var incidentMode = ExplorerMode.changes
+    private var currentMode: Binding<ExplorerMode> { report.incident == nil ? $savedMode : $incidentMode }
+    private var mode: ExplorerMode { currentMode.wrappedValue }
     private var root: URL { report.root }
     private var folder: URL { trail.last ?? root }
     private var atRoot: Bool { mode == .categories || mode == .changes }
@@ -136,7 +144,7 @@ private struct SpaceResults: View {
                 Text(atRoot || trail.isEmpty ? "All items" : folder.lastPathComponent)
                     .font(.headline).lineLimit(1).truncationMode(.middle).help(atRoot ? root.path : folder.path)
                 Spacer()
-                Picker("Show", selection: $mode) {
+                Picker("Show", selection: currentMode) {
                     Text("Map").tag(ExplorerMode.map)
                     Text("List").tag(ExplorerMode.folders)
                     Text("Largest files").tag(ExplorerMode.files)
@@ -147,13 +155,13 @@ private struct SpaceResults: View {
             if mode == .changes {
                 StorageChanges(workspace: workspace, inventory: report) { url, review in
                     trail = [url]
-                    mode = review ? .files : .folders
+                    currentMode.wrappedValue = review ? .files : .folders
                 }
             } else if mode == .categories {
                 categories
             } else if folder != root && (report.summarized || mode == .files) {
-                Inspection(title: "Reading \(folder.lastPathComponent)…", load: { [scanner = workspace.scanner, folder] in
-                    try scanner.explore(folder)
+                Inspection(title: "Reading \(folder.lastPathComponent)…", load: { [scanner = workspace.scanner, folder, incident = report.incident] in
+                    try scanner.explore(folder, investigating: incident)
                 }) { focused in
                     if focused.skipped > 0 {
                         Text("\(focused.skipped.formatted()) skipped in this folder.").foregroundStyle(.secondary)
@@ -163,12 +171,20 @@ private struct SpaceResults: View {
             } else {
                 breakdown(report)
             }
-            ExplorerFooter(workspace: workspace)
+            if report.incident != nil {
+                HStack {
+                    Label("Read-only investigation · What Grew? shows the drop interval.", systemImage: "lock")
+                    Spacer()
+                    Button("Close Investigation") { workspace.exploration = nil }.disabled(workspace.locked)
+                }.font(.callout)
+            } else {
+                ExplorerFooter(workspace: workspace)
+            }
         }
     }
 
     private func breakdown(_ inventory: SpaceInventory) -> some View {
-        Breakdown(workspace: workspace, report: inventory, folder: folder, mode: $mode) { trail.append($0) }
+        Breakdown(workspace: workspace, report: inventory, folder: folder, mode: currentMode) { trail.append($0) }
             .id(folder).id(mode == .files)
     }
 

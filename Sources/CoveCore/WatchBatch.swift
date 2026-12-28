@@ -33,7 +33,7 @@ public struct WatchBatch: Codable, Sendable {
     }
 }
 
-private final class WatchDirectory {
+final class WatchDirectory {
     let directory: URL
     let moved: Bool
     private let stamp: Stamp
@@ -77,7 +77,7 @@ private final class WatchDirectory {
         }
     }
 
-    var position: WatchBatch.Position {
+    fileprivate var position: WatchBatch.Position {
         .init(directory: stamp, moved: moved, count: count, prefix: Data(prefix.finalize()))
     }
 }

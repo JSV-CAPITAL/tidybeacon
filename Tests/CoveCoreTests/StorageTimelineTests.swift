@@ -200,6 +200,28 @@ final class StorageTimelineTests: XCTestCase {
         XCTAssertNil(timeline.events.first?.observedWrites)
     }
 
+    func testCoverageGapsIncludeSlowTraversalEvenWhenItFinishesExactlyAtTheLowPoint() throws {
+        let home = try fixture()
+        var timeline = StorageTimeline()
+        timeline.reset(enabled: true)
+        sample(&timeline, 0, 500)
+        sample(&timeline, 40, 400)
+        let event = try XCTUnwrap(timeline.events.first)
+        let stamp = Stamp(try XCTUnwrap(directoryInfo(home)))
+        let folders: Set<TrackedFolder> = [.downloads, .xcode, .runs, .movies]
+        var history = StorageTrend()
+        _ = history.record(nil, watching: folders, measured: [
+            .init(folder: .downloads, date: start, bytes: 0, root: stamp),
+            .init(folder: .downloads, date: start + 40, bytes: 100, root: stamp, started: start + 5)
+        ], now: start + 42)
+        let result = StorageTimeline.Breakdown(event, history: history, watching: folders,
+                                               excluding: [.runs], home: home, ignored: [.movies])
+        XCTAssertNil(result.unexplained)
+        XCTAssertEqual(result.rows.map(\.aligned), [false])
+        XCTAssertEqual(Set(result.gaps.map(\.id)), folders)
+        XCTAssertEqual(Set(result.gaps.map(\.reason)).count, 4)
+    }
+
     func testIndependentClearingRetentionAndCorruptState() throws {
         var timeline = StorageTimeline()
         timeline.reset(enabled: true)

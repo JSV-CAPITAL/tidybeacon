@@ -289,7 +289,7 @@ final class Workspace {
         return false
     }
 
-    func chooseFolder(_ page: Page, captures: Bool = false) {
+    func chooseFolder(_ page: Page, captures: Bool = false, investigating event: StorageTimeline.Event? = nil) {
         guard !locked else { return }
         if captures && picks[.files]?.isEmpty == false {
             self.page = .files
@@ -304,6 +304,10 @@ final class Workspace {
         panel.message = page == .cloud ? "Choose a folder in iCloud Drive, Google Drive, Dropbox or OneDrive." :
             page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
+        if event != nil {
+            panel.message = "Choose a local folder in your home to compare with a saved baseline and look for changes during the drop. This scan is read-only."
+            panel.prompt = "Investigate"
+        }
         if captures {
             panel.message = "Choose a local folder such as Desktop to review screenshots and screen recordings."
             panel.prompt = "Find Screen Captures"
@@ -314,7 +318,7 @@ final class Workspace {
             case .similar: start(.similar(folder))
             case .files: start(.files(folder), captures: captures || reviewingCaptures)
             case .cloud: scanCloud(folder)
-            default: explore(folder)
+            default: explore(folder, investigating: event)
             }
         }
     }
@@ -547,27 +551,49 @@ final class Workspace {
         }
     }
 
-    func scanMalware(_ scope: MalwareScope, resuming: WatchBatch? = nil, reviewing alert: BackgroundProtection.Alert? = nil) {
+    private(set) var manualScanID: UUID?
+
+    func scanMalware(_ scope: MalwareScope, resuming: WatchBatch? = nil, reviewing alert: BackgroundProtection.Alert? = nil,
+                     monitoring: Bool = false, continueManual: Bool = false) {
         guard !locked, !maintenance.protection.refreshing, rulesAreCurrent() else { return }
         protectionNotice = nil
         let rules = ignored
         let target = ProtectionCoverage.Target(scope)
-        let resumable = target == nil || target == .quick
-        if resumable { maintenance.protection.unfinished = .init(scope) }
+        let manual = !monitoring && (target == nil || target == .quick) && alert == nil && resuming == nil
+        let saved = maintenance.protection.checkpoint
+        if manual, (saved != nil && !continueManual || continueManual && saved?.action != .init(scope)) {
+            error = "Resume or discard the paused scan in Malware Scan before starting another."
+            return
+        }
+        let session = UUID()
+        if manual {
+            manualScanID = session
+            maintenance.protection.unfinished = .init(scope)
+        }
         if let target { maintenance.protection.coverage.record(target, .interrupted) }
         runScan(.malware, failed: {
             if let target { self.maintenance.protection.coverage.record(target, .failed) }
             self.maintenance.protection.history.record(.init(scope), failed: true)
             self.maintenance.protection.inspect(self.malware)
         }) { [malware] scanner, progress in
-            try malware.scan(scope, ignoring: scanner.ignored, resuming: resuming, progress: progress)
+            if manual {
+                return try malware.manualScan(scope, ignoring: scanner.ignored, resuming: saved, checkpoint: { checkpoint in
+                    try Task.checkCancellation()
+                    guard IgnoreList(defaults: .standard) == rules else { throw CancellationError() }
+                    Task { @MainActor in
+                        guard self.manualScanID == session else { return }
+                        self.maintenance.protection.checkpoint = checkpoint
+                    }
+                }, progress: progress)
+            }
+            return try malware.scan(scope, ignoring: scanner.ignored, resuming: resuming, progress: progress)
         } receive: { report in
             guard self.rulesAreCurrent(), self.ignored == rules else { return }
             if let alert {
                 guard self.maintenance.coverageTargets.contains(alert.target) else { return }
                 self.maintenance.recordReview(alert, report: report, workspace: self)
             }
-            if resumable, !report.needsRetry { self.maintenance.protection.unfinished = nil }
+            if manual && !report.needsRetry { self.maintenance.protection.forgetScan() }
             if let target { self.maintenance.completedRescan(target, report: report) }
             self.acceptMalware(report)
         }
@@ -712,6 +738,7 @@ final class Workspace {
     }
 
     private func finishScan() {
+        manualScanID = nil
         continuingDeepScan = false
         stoppingSmartScan = false
         token = nil
@@ -733,6 +760,13 @@ final class Workspace {
     func cancel() {
         guard let busy = self.busy else { return }
         scanTask?.cancel()
+        if manualScanID != nil {
+            finishScan()
+            protectionNotice = maintenance.protection.checkpoint == nil
+                ? "Paused before the first batch finished. Resume will start at the beginning."
+                : "Paused. Resume rechecks the saved position and repeats any unfinished batch."
+            return
+        }
         if let retrying {
             coverageNotice = "\(retrying.rawValue) retry cancelled. Previous results and selections kept."
             self.retrying = nil

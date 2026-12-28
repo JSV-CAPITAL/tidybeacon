@@ -22,6 +22,144 @@ final class AppReleaseTests: XCTestCase {
         }
     }
 
+    func testScheduledConsentAndRetryAreIndependentOfTheCatalog() throws {
+        let now = Date(timeIntervalSince1970: 3_000_000)
+        let day = now + 86_400
+        var plan = UpdateSchedule(cadence: .daily, since: now)
+        XCTAssertEqual(plan.due(at: day), [.catalog])
+        plan.set(.store, enabled: true, cadence: .daily, at: now)
+        plan.set(.publishers, enabled: true, cadence: .daily, at: now)
+        let done = UpdateSchedule.Coverage(matched: 2, total: 4, limited: 0, failed: false)
+        let partial = UpdateSchedule.Coverage(matched: 4, total: 6, limited: 0, failed: true)
+        plan.record([.store: partial, .catalog: done, .publishers: done], at: day, cadence: .daily)
+        plan = try JSONDecoder().decode(UpdateSchedule.self, from: JSONEncoder().encode(plan))
+        XCTAssertTrue(plan.due(at: day + 3599).isEmpty)
+        XCTAssertEqual(plan.due(at: day + 3600), [.store])
+        XCTAssertEqual(plan.records[.store]?.coverage?.matched, 4)
+        plan.record([.store: partial], at: day + 3600, cadence: .daily)
+        XCTAssertTrue(plan.due(at: day + 7200).isEmpty)
+        XCTAssertEqual(plan.due(at: day + 86_400), [.catalog, .publishers])
+        plan.set(.publishers, enabled: false, cadence: .daily, at: day)
+        XCTAssertEqual(plan.due(at: day + 86_400), [.catalog])
+        plan.reschedule(.off, at: day)
+        XCTAssertTrue(plan.records.isEmpty)
+        plan.reschedule(.weekly, at: day)
+        XCTAssertEqual(Set(plan.records.keys), [.catalog])
+    }
+
+    @MainActor func testPartialScheduledRetryKeepsOtherResultsOnlyForUnchangedApps() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Sample", id: "org.example.Sample", store: true)
+        try install(home, "Hidden", id: "org.example.Hidden", store: true)
+        try install(home, "Visual Studio Code", id: "com.microsoft.VSCode", store: false)
+        let hidden: Set<String> = ["org.example.hidden"]
+        var mock = AppCatalog { Data("[{}]".utf8) }
+        mock.fetchRelease = { url in
+            if url.host == "itunes.apple.com" {
+                XCTAssertFalse(url.absoluteString.contains("Hidden"))
+                throw URLError(.notConnectedToInternet)
+            }
+            XCTAssertEqual(url.host, "update.code.visualstudio.com")
+            return Data(#"["2.0"]"#.utf8)
+        }
+        let initial = try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: Set(VersionSource.allCases),
+                                                     previous: nil, excluding: hidden, ignoring: .init())
+        XCTAssertTrue(initial.sources[.store]?.failed == true)
+        XCTAssertEqual(initial.sources[.store]?.total, 1)
+        XCTAssertEqual(initial.sources[.publishers]?.matched, 1)
+        XCTAssertEqual(initial.rows.filter(\.available).map(\.app.name), ["Visual Studio Code"])
+        var retry = AppCatalog { XCTFail("Unnecessary catalog request"); return Data() }
+        retry.fetchRelease = { url in
+            XCTAssertEqual(url.host, "itunes.apple.com")
+            XCTAssertFalse(url.absoluteString.contains("Hidden"))
+            return Data(#"{"results":[{"kind":"mac-software","bundleId":"org.example.Sample","trackId":1234,"version":"3.0"}]}"#.utf8)
+        }
+        let second = try await UpdateCheck.scheduled(apps: apps, catalog: retry, due: [.store],
+                                                    previous: initial, excluding: hidden, ignoring: .init())
+        XCTAssertEqual(Set(second.sources.keys), [.store])
+        XCTAssertEqual(second.sources[.store]?.matched, 1)
+        XCTAssertEqual(second.rows.filter(\.available).count, 2)
+        XCTAssertEqual(second.rows.first { $0.app.name == "Visual Studio Code" }?.scheduledAt, initial.date)
+        XCTAssertTrue(second.rows.allSatisfy { $0.installable == nil })
+        try Data("changed".utf8).write(to: home.appending(path: "Visual Studio Code.app/Contents/MacOS/Example"))
+        retry.fetchRelease = { _ in throw URLError(.timedOut) }
+        let failed = try await UpdateCheck.scheduled(apps: apps, catalog: retry, due: [.store],
+                                                    previous: second, excluding: hidden, ignoring: .init())
+        XCTAssertTrue(failed.rows.allSatisfy { $0.release == nil })
+        XCTAssertEqual(failed.sources[.store]?.failed, true)
+    }
+
+    @MainActor func testScheduledStoreRespectsLookupCapAndDoesNotRetryMissingListings() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        for i in 0..<97 {
+            try install(home, "Purchase \(i)", id: "org.example.Z\(String(format: "%03d", i))", store: true)
+        }
+        var mock = AppCatalog { XCTFail("Catalog not due"); return Data() }
+        mock.fetchRelease = { url in
+            XCTAssertEqual(url.host, "itunes.apple.com")
+            XCTAssertFalse(url.absoluteString.contains("Z096"))
+            return Data(#"{"results":[]}"#.utf8)
+        }
+        let report = try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: [.store],
+                                                    previous: nil, excluding: [], ignoring: .init())
+        XCTAssertEqual(report.sources[.store]?.total, 97)
+        XCTAssertEqual(report.sources[.store]?.limited, 1)
+        XCTAssertEqual(report.sources[.store]?.matched, 0)
+        XCTAssertEqual(report.sources[.store]?.failed, false)
+    }
+
+    @MainActor func testScheduledCatalogOnlyAndReceiptChangeDuringStoreRequest() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Sample", id: "org.example.Sample", store: true)
+        try install(home, "Visual Studio Code", id: "com.microsoft.VSCode", store: false)
+        var mock = AppCatalog { Data("[{}]".utf8) }
+        mock.fetchRelease = { _ in XCTFail("No opt-in for identifying requests"); return Data() }
+        let initial = try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: [.catalog],
+                                                     previous: nil, excluding: [], ignoring: .init())
+        XCTAssertEqual(Set(initial.sources.keys), [.catalog])
+        XCTAssertEqual(initial.sources[.catalog]?.total, 1)
+        let receipt = home.appending(path: "Sample.app/Contents/_MASReceipt/receipt")
+        mock.fetchRelease = { url in
+            XCTAssertEqual(url.host, "itunes.apple.com")
+            try Data("changed".utf8).write(to: receipt, options: .atomic)
+            return Data(#"{"results":[{"kind":"mac-software","bundleId":"org.example.Sample","trackId":1234,"version":"3.0"}]}"#.utf8)
+        }
+        let changed = try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: [.store],
+                                                     previous: initial, excluding: [], ignoring: .init())
+        XCTAssertTrue(changed.rows.allSatisfy { !$0.available })
+        XCTAssertEqual(changed.inventory.issues.count, 1)
+        XCTAssertEqual(changed.sources[.store]?.matched, 0)
+    }
+
+    @MainActor func testCancelledScheduledLookupDiscardsLateReply() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        try install(home, "Visual Studio Code", id: "com.microsoft.VSCode", store: false)
+        let opened = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<Void>.makeStream()
+        var mock = AppCatalog { XCTFail("Catalog not due"); return Data() }
+        mock.fetchRelease = { _ in
+            opened.continuation.yield()
+            for await _ in reply.stream { break }
+            return Data(#"["2.0"]"#.utf8)
+        }
+        let lookup = Task { [mock] in
+            defer { opened.continuation.finish() }
+            return try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: [.publishers],
+                                                   previous: nil, excluding: [], ignoring: .init())
+        }
+        for await _ in opened.stream { break }
+        lookup.cancel()
+        reply.continuation.finish()
+        do {
+            _ = try await lookup.value
+            XCTFail("Revoked request delivered a result")
+        } catch is CancellationError {}
+    }
+
     @MainActor func testOptionalChecksRequireConsentAndNeverContactInstalledFeedURLs() async throws {
         let home = try fixture()
         let apps = Applications(home: home, applications: home)

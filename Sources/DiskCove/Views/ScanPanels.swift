@@ -281,12 +281,20 @@ struct ProgressPanel: View {
             } else {
                 Text("You can switch views while this scan runs. Scanning leaves files in place.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if workspace.manualScanID != nil {
+                    if let saved = workspace.maintenance.protection.checkpoint {
+                        Text("Last saved batch · \(saved.checked.formatted()) checked · \(saved.alerts) flagged · \(saved.skipped.formatted()) skipped")
+                            .monospacedDigit().foregroundStyle(saved.alerts > 0 ? Color.orange : Color.secondary)
+                    }
+                    Text("Pause keeps completed batches. Resume repeats the unfinished batch.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 HStack {
                     if workspace.continuingDeepScan {
                         Button("Review Quick Results") { workspace.reviewQuickResults() }
                             .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
                     }
-                    Button(workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
+                    Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
                         .keyboardShortcut(.cancelAction)
                 }.controlSize(.large).disabled(workspace.stoppingSmartScan)
             }

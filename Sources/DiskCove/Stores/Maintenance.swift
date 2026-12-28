@@ -184,15 +184,23 @@ final class Maintenance {
         }
     }
     var nextMalware: Date? { malwareSchedule.next(after: malwareAnchor).map { max($0, retries[.quick]?.until ?? .distantPast) } }
-    private var versionAnchor: Date? {
-        didSet { defaults.set(versionAnchor, forKey: "versionAnchor") }
+    private(set) var versionSources: UpdateSchedule {
+        didSet { defaults.set(try? JSONEncoder().encode(versionSources), forKey: "versionSources") }
     }
-    private var versionRetry: Date?
-    private(set) var versionProblem: String?
+    @ObservationIgnored private var scheduledReport: UpdateCheck?
+    @ObservationIgnored private var checkingSources = Set<VersionSource>()
+    @ObservationIgnored private var versionRevision = UUID()
+    var versionProblem: String? {
+        let failures = VersionSource.allCases.filter { versionSources.records[$0]?.coverage?.failed == true }
+        return failures.isEmpty ? nil : "Incomplete check · " + failures.map(\.rawValue).joined(separator: ", ")
+    }
     private(set) var checkingVersions = false
     var pendingVersions: UpdateCheck?
     var ignoredUpdates: Set<String> {
-        didSet { defaults.set(ignoredUpdates.sorted(), forKey: "ignoredUpdates") }
+        didSet {
+            if oldValue != ignoredUpdates { resetVersionRequests() }
+            defaults.set(ignoredUpdates.sorted(), forKey: "ignoredUpdates")
+        }
     }
     var deferredUpdates: [String: UpdateDeferral] {
         didSet {
@@ -219,14 +227,27 @@ final class Maintenance {
 
     var updateSchedule: Cadence {
         didSet {
-            if checkingVersions { interrupt() }
-            versionAnchor = updateSchedule == .off ? nil : .now
-            versionRetry = nil
-            versionProblem = nil
+            resetVersionRequests()
+            versionSources.reschedule(updateSchedule, at: .now)
             defaults.set(updateSchedule.rawValue, forKey: "versionCadence")
+            defaults.removeObject(forKey: "versionAnchor")
         }
     }
-    var nextUpdate: Date? { updateSchedule.next(after: versionAnchor).map { max($0, versionRetry ?? .distantPast) } }
+
+    var nextUpdate: Date? { versionSources.records.values.map(\.next).min() }
+
+    func scheduleVersionSource(_ source: VersionSource, enabled: Bool) {
+        resetVersionRequests()
+        versionSources.set(source, enabled: enabled, cadence: updateSchedule, at: .now)
+    }
+
+    private func resetVersionRequests() {
+        if checkingVersions { interrupt() }
+        versionRevision = UUID()
+        pendingVersions = nil
+        scheduledReport = nil
+    }
+
     var schedule: Cadence {
         didSet {
             if running { interrupt() }
@@ -354,8 +375,16 @@ final class Maintenance {
             try? JSONDecoder().decode([String: UpdateDeferral].self, from: $0)
         } ?? [:]
         ignoredUpdates = Set(defaults.stringArray(forKey: "ignoredUpdates") ?? [])
-        updateSchedule = Cadence(rawValue: defaults.string(forKey: "versionCadence") ?? "") ?? .off
-        versionAnchor = defaults.object(forKey: "versionAnchor") as? Date ?? .now
+        let cadence = Cadence(rawValue: defaults.string(forKey: "versionCadence") ?? "") ?? .off
+        updateSchedule = cadence
+        let savedSources = defaults.data(forKey: "versionSources").flatMap {
+            try? JSONDecoder().decode(UpdateSchedule.self, from: $0)
+        }
+        if cadence != .off, let savedSources, savedSources.records[.catalog] != nil {
+            versionSources = savedSources
+        } else {
+            versionSources = UpdateSchedule(cadence: cadence, since: defaults.object(forKey: "versionAnchor") as? Date ?? .now)
+        }
         signatures = !defaults.bool(forKey: "skipSignatures")
         schedule = Cadence(rawValue: defaults.string(forKey: "backgroundCadence") ?? "") ?? .off
         trashReminders = defaults.bool(forKey: "trashReminders")
@@ -412,7 +441,8 @@ final class Maintenance {
                     if scan == nil { protection.updateIfDue(workspace: workspace, metrics: metrics) }
                     if schedule.due(since: scanAnchor, now: .now, retryAfter: retryAfter) && scan == nil {
                         run(workspace: workspace, metrics: metrics)
-                    } else if updateSchedule.due(since: versionAnchor, now: .now, retryAfter: versionRetry) && scan == nil {
+                    } else if let nextUpdate, nextUpdate <= .now, scan == nil,
+                              workspace.ignored == IgnoreList(defaults: defaults) {
                         checkVersions(workspace: workspace, metrics: metrics)
                     } else if scan == nil, !protection.refreshing {
                         pollIntegrity(workspace)
@@ -566,32 +596,47 @@ final class Maintenance {
     }
 
     func checkedVersions(_ report: UpdateCheck) {
-        guard !report.catalogFailed else { return }
+        guard !report.catalogFailed, let catalog = report.sources[.catalog] else { return }
         pendingVersions = nil
-        versionAnchor = report.date
-        versionRetry = nil
-        versionProblem = nil
+        versionSources.record([.catalog: catalog], at: report.date, cadence: updateSchedule)
     }
 
     private func checkVersions(workspace: Workspace, metrics: Metrics) {
+        let due = versionSources.due(at: .now)
+        guard !due.isEmpty, updateSchedule != .off else { return }
+        checkingSources = due
         checkingVersions = true
-        scan = Task { [apps = workspace.applications, catalog = workspace.catalog, ignored = workspace.ignored] in
-            let report = try? await UpdateCheck.run(apps: apps, catalog: catalog, brew: nil, ignoring: ignored) { _, _ in }
-            guard !Task.isCancelled else { return }
+        let revision = UUID()
+        versionRevision = revision
+        scan = Task { [apps = workspace.applications, catalog = workspace.catalog, ignored = workspace.ignored,
+                       excluding = ignoredUpdates, previous = scheduledReport] in
+            let report = try? await UpdateCheck.scheduled(apps: apps, catalog: catalog, due: due,
+                                                         previous: previous, excluding: excluding, ignoring: ignored)
+            guard !Task.isCancelled, versionRevision == revision else { return }
             checkingVersions = false
+            checkingSources = []
             scan = nil
-            guard let report, !report.catalogFailed else {
-                versionProblem = "Scheduled check failed. TidyBeacon will retry in an hour."
-                versionRetry = .now + 3600
+            guard let report, ignored == workspace.ignored, ignored == IgnoreList(defaults: defaults) else {
+                versionSources.postpone(due, at: .now)
                 return
             }
-            checkedVersions(report)
-            // Never replace a reviewed Homebrew selection with a catalog-only result.
+            versionSources.record(report.sources, at: report.date, cadence: updateSchedule)
+            scheduledReport = report
+            // Never replace the report or selections under review.
             if workspace.updates == nil { workspace.updates = report }
             else { pendingVersions = report }
-            if visible(report).rows.contains(where: \.available) {
-                metrics.health.notify("versions", title: "App updates available to review",
-                    body: "Open App Updates in TidyBeacon. Nothing was installed.", since: report.date)
+            let available = visible(report).rows.filter(\.available)
+            let fresh = available.filter { $0.scheduledAt == report.date }
+            if !fresh.isEmpty || versionProblem != nil {
+                let changed = previous.map { prior in
+                    fresh.contains { row in !prior.rows.contains { $0.id == row.id && $0.offeredVersion == row.offeredVersion } }
+                } ?? false
+                metrics.health.notify("versions", title: fresh.isEmpty ? "Scheduled update check incomplete" : "App updates available to review",
+                    body: "Open App Updates in TidyBeacon. Nothing was installed.", since: report.date,
+                    newOffer: changed, authorized: { [weak owner = self] in owner?.versionRevision == revision })
+            } else if available.isEmpty, var inbox = metrics.health.inbox {
+                inbox.observe(.updates, active: false, helper: false, at: report.date)
+                metrics.health.saveInbox(inbox)
             }
         }
     }
@@ -930,7 +975,8 @@ final class Maintenance {
         }
         if checkingVersions {
             checkingVersions = false
-            versionRetry = .now + 3600
+            versionSources.postpone(checkingSources, at: .now)
+            checkingSources = []
             return
         }
         running = false
@@ -940,7 +986,7 @@ final class Maintenance {
     func invalidate() {
         interrupt()
         pending = nil
-        pendingVersions = nil
+        resetVersionRequests()
     }
 
     func review(in workspace: Workspace) {
@@ -1043,7 +1089,7 @@ extension Maintenance {
         }
         let alert = helperStatus?.reviews.first { $0.target == target && $0.state != .resolved }
         let cursor = manualBatches[target].flatMap { $0.started >= (alert?.date ?? .distantPast) ? $0 : nil }
-        workspace.scanMalware(scope, resuming: cursor, reviewing: alert)
+        workspace.scanMalware(scope, resuming: cursor, reviewing: alert, monitoring: true)
     }
 
     func completedRescan(_ target: ProtectionCoverage.Target, report: MalwareReport) {
