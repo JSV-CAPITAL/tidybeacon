@@ -26,6 +26,17 @@ public struct SmartCleanup: Sendable {
         public let keeper: FileItem?
         let tool: ToolItem?
         let advancedKind: AdvancedStorage.Kind?
+
+        static func files(_ items: [FileItem], keeping: [URL: FileItem] = [:]) -> [Entry] {
+            items.map { Entry(url: $0.url, bytes: $0.allocated, title: $0.url.lastPathComponent,
+                              previewFile: $0, keeper: keeping[$0.url], tool: nil, advancedKind: nil) }
+        }
+
+        static func tool(_ item: ToolItem, _ kind: AdvancedStorage.Kind? = nil) -> Entry? {
+            guard let bytes = item.bytes, bytes > 0 else { return nil }
+            return Entry(url: item.url, bytes: bytes, title: item.label, previewFile: nil, keeper: nil,
+                         tool: item, advancedKind: kind)
+        }
     }
 
     public struct Section: Identifiable, Sendable {
@@ -83,15 +94,6 @@ public struct SmartCleanup: Sendable {
             guard !items.isEmpty else { return }
             sections.append(Section(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: smart.cleanup.home))
         }
-        func files(_ items: [FileItem], keeping: [URL: FileItem] = [:]) -> [Entry] {
-            items.map { Entry(url: $0.url, bytes: $0.allocated, title: $0.url.lastPathComponent,
-                              previewFile: $0, keeper: keeping[$0.url], tool: nil, advancedKind: nil) }
-        }
-        func tool(_ item: ToolItem, _ kind: AdvancedStorage.Kind?) -> Entry? {
-            guard let bytes = item.bytes, bytes > 0 else { return nil }
-            return Entry(url: item.url, bytes: bytes, title: item.label, previewFile: nil, keeper: nil,
-                         tool: item, advancedKind: kind)
-        }
         for group in smart.suggestions {
             let category: Category
             switch group.id {
@@ -100,13 +102,13 @@ public struct SmartCleanup: Sendable {
             case .copies: category = smart.coverage.count == 1 && smart.downloads != nil ? .copies : .personalCopies
             default: continue
             }
-            try append(category, files(group.files, keeping: group.keepers))
+            try append(category, Entry.files(group.files, keeping: group.keepers))
         }
-        try append(.advanced, advanced.compactMap { entry in entry.selection.flatMap { tool($0, entry.kind) } })
-        try append(.browser, browsers.compactMap { tool($0, nil) })
-        try append(.installers, files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
-        if !xcodeBusy { try append(.xcode, smart.xcode.compactMap { tool($0, nil) }) }
-        try append(.mail, mail.compactMap { tool($0, nil) })
+        try append(.advanced, advanced.compactMap { entry in entry.selection.flatMap { Entry.tool($0, entry.kind) } })
+        try append(.browser, browsers.compactMap { Entry.tool($0) })
+        try append(.installers, Entry.files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
+        if !xcodeBusy { try append(.xcode, smart.xcode.compactMap { Entry.tool($0) }) }
+        try append(.mail, mail.compactMap { Entry.tool($0) })
         if let report = smart.files, smart.largeOrOld.count > 0 {
             // A second cleanup category must never offer a keeper from either comparison.
             var compared = Set<URL>()
@@ -119,7 +121,7 @@ public struct SmartCleanup: Sendable {
                 return FileQuery.Filter.candidates.includes($0, on: report.date)
                     && !compared.contains($0.url) && Downloads.category(of: $0) != .installers
             }
-            try append(.largeFiles, files(candidates))
+            try append(.largeFiles, Entry.files(candidates))
         }
         self.sections = sections
         count = seen.count

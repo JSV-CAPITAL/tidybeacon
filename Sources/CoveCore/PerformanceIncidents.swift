@@ -83,6 +83,15 @@ public struct PerformanceIncidents: Sendable {
         return report?.apps.first { $0.main.instance == incident.instance && $0.name == incident.name }
     }
 
+    public func alerts(in report: ProcessReport, preferences: AppAlertPreferences,
+                       key: (ProcessLoad) -> String?) -> [(issue: Incident, key: String)] {
+        active.compactMap { issue in
+            guard let app = liveApp(for: issue.id, in: report),
+                  let id = key(app), !preferences.isSilenced(id, at: report.date) else { return nil }
+            return (issue, id)
+        }
+    }
+
     public mutating func clearRecent() { recent.removeAll() }
 }
 

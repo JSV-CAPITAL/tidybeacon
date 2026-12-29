@@ -76,7 +76,7 @@ struct FreeSpaceTarget: View {
             metrics.refresh()
             if let sample = metrics.latest {
                 metrics.health.check(sample, freeBytes: metrics.disk?.available,
-                                     diskUpdated: metrics.updated, volume: metrics.disk?.volume, rapid: metrics.trends.rapid)
+                                     diskUpdated: metrics.updated, volume: metrics.disk?.volume, trends: metrics.trends)
             }
         })) {
             ForEach([false, true], id: \.self) { binary in

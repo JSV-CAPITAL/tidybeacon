@@ -52,7 +52,7 @@ extension Applications {
             }
         }
         let app = plan.apps[0]
-        let allowed = Set(related(app.bundleID).map(\.0))
+        let allowed = Set(related(app.bundleID, sandboxed: app.recoveryOwner?.sandboxed == true).map(\.0))
         return batch.process(plan.items) { item in
             do {
                 guard allowed.contains(item.url),

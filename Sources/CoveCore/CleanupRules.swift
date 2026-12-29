@@ -3,7 +3,7 @@ import Foundation
 
 /// Compiled with the app. A rule can narrow an existing validator, never authorize a move by itself.
 public enum CleanupRules {
-    public static let revision = 2
+    public static let revision = 3
 
     struct DesktopApp: Sendable {
         let folder: String
@@ -34,16 +34,25 @@ public enum CleanupRules {
         .init("GitHub Desktop", "com.github.GitHubClient")
     ]
 
+    // These additional names require a signed installation and a recovery ticket.
+    // Keep them out of Advanced Cleanup and Smart Scan, which lack that evidence.
+    static let managerApps = desktopApps + [
+        .init("Signal", "org.whispersystems.signal-desktop"),
+        .init("Element", "im.riot.app"),
+        .init("Zulip", "org.zulip.zulip-electron"),
+        .init("Insomnia", "com.insomnia.app")
+    ]
+
     static let desktopPaths = [("GPUCache", "Graphics cache"), ("Cache/Cache_Data", "Web cache"),
                                ("Code Cache/js", "JavaScript cache"), ("Code Cache/wasm", "WebAssembly cache")]
-    static func desktopApp(_ id: String) -> DesktopApp? { desktopApps.first { $0.bundle == id } }
+    static func desktopApp(_ id: String) -> DesktopApp? { managerApps.first { $0.bundle == id } }
 
     static func running(_ id: String, check: (String) -> Bool) -> Bool {
-        desktopApp(id) == nil ? check(id) : AIStorage.AssistantCache.running(id, check)
+        AIStorage.AssistantCache.running(id, check)
     }
 
     public static let desktopFolders = desktopApps.map(\.folder)
-    private static let reserved = Set(desktopApps.flatMap { [$0.folder.lowercased(), $0.bundle.lowercased()] })
+    private static let reserved = Set(managerApps.flatMap { [$0.folder.lowercased(), $0.bundle.lowercased()] })
 
     static func protects(_ url: URL, home: URL, isRunning: (String) -> Bool = {
         !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty

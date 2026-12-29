@@ -21,6 +21,23 @@ public struct CareOptions: Sendable, Equatable {
     public var includePublishers = false
     public var ignoredUpdates: Set<String> = []
 
+    public var enabledChecks: Set<CareTool> {
+        var checks: Set<CareTool> = [.cleanup, .browser, .startup, .agents, .running]
+        if isQuick { return checks }
+        checks.formUnion([.unused, .leftovers, .developer])
+        if includeMail { checks.insert(.mail) }
+        if includeAdvanced { checks.insert(.advanced) }
+        if includeTrash { checks.insert(.trash) }
+        if includeIntegrity { checks.insert(.integrity) }
+        if includeMalware { checks.insert(.malware) }
+        if includeUpdates { checks.insert(.updates) }
+        if fileFolders?.isEmpty != true {
+            checks.formUnion([.files, .duplicates])
+            if includeSimilar { checks.insert(.similar) }
+        }
+        return checks
+    }
+
     public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true,
                 includeMalware: Bool = false, fileFolders: [URL]? = nil, includeSimilar: Bool = false,
                 copySelection: CopySelection = .oldest) {
@@ -138,8 +155,7 @@ public extension Scanner {
             try retry.report.validateRetry(retry.tool, options: options, home: home, ignored: ignored, usedBrew: brew != nil)
         }
         let previous = retry?.report
-        let tools = retry?.tool.retryGroup ?? (options.isQuick
-            ? [.cleanup, .browser, .startup, .agents, .running] : Set(CareTool.allCases))
+        let tools = retry?.tool.retryGroup ?? (options.isQuick ? options.enabledChecks : Set(CareTool.allCases))
         var checks = Dictionary(uniqueKeysWithValues: (previous?.checks ?? []).map { ($0.id, $0) })
         func record(_ check: CareCheck) {
             checks[check.id] = check
@@ -153,10 +169,25 @@ public extension Scanner {
             try Task.checkCancellation()
         }
 
-        // Quick never enters personal folders, including Downloads for installer checks.
+        let reviewing = previous == nil && !options.isQuick && onPreview != nil
+        var browserReport = previous?.browsers
+        func checkBrowsers() throws {
+            try begin(.browser)
+            browserReport = try? browsers.scan(ignoring: ignored, isRunning: isRunning)
+            record(.browser(browserReport))
+            if reviewing, let browserReport {
+                preview(.browser, browserReport.items.compactMap { SmartCleanup.Entry.tool($0) })
+            }
+            try Task.checkCancellation()
+        }
+
+        // Finish independent reviews before comparing personal files. Quick never enters personal folders.
         let smart = try smartScan(fileFolders: options.isQuick ? [] : options.fileFolders, includeSimilar: options.includeSimilar,
                                   copySelection: options.copySelection, previous: previous?.smart, tools: tools,
-                                  completed: record, progress: progress)
+                                  previewCleanup: reviewing, completed: { check in
+            record(check)
+            if reviewing, check.id == .cleanup { try checkBrowsers() }
+        }, progress: progress)
         if tools.contains(.files) {
             if smart.files == nil { record(.noFolders(.files, smart)) }
             if smart.duplicates == nil { record(.noFolders(.duplicates, smart)) }
@@ -164,12 +195,7 @@ public extension Scanner {
         }
 
         // Failures in an optional inventory must not discard successful reviews.
-        var browserReport = previous?.browsers
-        if tools.contains(.browser) {
-            try begin(.browser)
-            browserReport = try? browsers.scan(ignoring: ignored, isRunning: isRunning)
-            record(.browser(browserReport))
-        }
+        if !reviewing, tools.contains(.browser) { try checkBrowsers() }
         var mailReport = previous?.mail
         if tools.contains(.mail) {
             if options.includeMail {

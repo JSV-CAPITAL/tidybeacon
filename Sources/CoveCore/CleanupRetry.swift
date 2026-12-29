@@ -304,7 +304,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         guard fresh.blocked == nil, !fresh.sharedData, !fresh.isRunning(isRunning) else { return nil }
         let extras = (saved.reset ? fresh.resettable : fresh.extras).filter { item in
             guard let previous = items.first(where: { $0.matches(item) }) else { return false }
-            guard apps.inSupport(item.url) else { return true }
+            guard apps.inCacheRoot(item.url) else { return true }
             guard let stamp = previous.support, let support = directoryInfo(apps.supportRoot(of: item.url)) else { return false }
             return TrashRecovery.sameObject(stamp, support)
         }

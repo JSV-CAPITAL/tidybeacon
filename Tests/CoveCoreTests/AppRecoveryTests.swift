@@ -57,7 +57,8 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertEqual(sign.terminationStatus, 0)
     }
 
-    private func sample(signed: Bool = true, framework: Bool = false, id: String = "org.example.Fixture") throws -> Sample {
+    private func sample(signed: Bool = true, framework: Bool = false, id: String = "org.example.Fixture",
+                        sandboxed: Bool = false, signingID: String? = nil) throws -> Sample {
         let home = try fixture()
         let system = home.appending(path: "Shared", directoryHint: .isDirectory)
         let bundle = home.appending(path: "Applications/Example.app", directoryHint: .isDirectory)
@@ -77,7 +78,16 @@ final class AppRecoveryTests: XCTestCase {
         if signed {
             let sign = Process()
             sign.executableURL = URL(filePath: "/usr/bin/codesign")
-            sign.arguments = ["--force", "--sign", "-", "--timestamp=none", bundle.path]
+            var arguments = ["--force", "--sign", "-", "--timestamp=none"]
+            if sandboxed {
+                let entitlements = home.appending(path: "entitlements.plist")
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .xml
+                try encoder.encode(["com.apple.security.app-sandbox": true]).write(to: entitlements)
+                arguments += ["--entitlements", entitlements.path]
+            }
+            if let signingID { arguments += ["--identifier", signingID] }
+            sign.arguments = arguments + [bundle.path]
             try sign.run()
             sign.waitUntilExit()
             XCTAssertEqual(sign.terminationStatus, 0)
@@ -85,6 +95,154 @@ final class AppRecoveryTests: XCTestCase {
         let apps = Applications(home: home, applications: system)
         let review = try apps.prepare(XCTUnwrap(apps.scan().apps.first))
         return Sample(home: home, apps: apps, review: review, prefs: prefs, cache: cache)
+    }
+
+    private func graphicsCache(_ root: URL) throws -> URL {
+        let cache = root.appending(path: "GPUCache", directoryHint: .isDirectory)
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        for name in ["index", "data_0"] { try Data("cache".utf8).write(to: cache.appending(path: name)) }
+        return cache
+    }
+
+    func testManagerOnlyNamesRequireRecoveryAndStayOutOfOtherTools() throws {
+        let cases = [("Signal", "org.whispersystems.signal-desktop"), ("Element", "im.riot.app"),
+                     ("Zulip", "org.zulip.zulip-electron"), ("Insomnia", "com.insomnia.app")]
+        for (name, id) in cases {
+            let s = try sample(id: id)
+            let root = s.apps.supportFolder(name)
+            let cache = try graphicsCache(root)
+            let app = try s.apps.prepare(s.review)
+            XCTAssertTrue(app.recoveryPaths.contains(cache))
+            XCTAssertFalse(s.apps.related(id, includeNamed: false).contains { $0.0 == cache })
+            XCTAssertNil(AdvancedStorage(home: s.home).desktopCache(at: cache))
+            XCTAssertTrue(CleanupRules.protects(s.cache, home: s.home) { _ in false })
+            XCTAssertNil(AppPlan([app], extras: [root]))
+            let plan = try XCTUnwrap(AppPlan([app], extras: [cache], reset: true))
+            let moves = s.apps.execute(plan, isRunning: { _ in false }, move: s.move)
+            XCTAssertEqual(moves.compactMap(\.failure), [])
+            let ticket = try XCTUnwrap(moves.first?.recovery)
+            try ticket.checkAndRestore(move: true, isRunning: { _ in false })
+            XCTAssertTrue(fm.fileExists(atPath: cache.path))
+        }
+    }
+
+    func testSandboxRecoveryCountsOnlyRecognizedChildrenAndPreservesDocuments() async throws {
+        let s = try sample(id: "org.whispersystems.signal-desktop", sandboxed: true)
+        let id = s.review.bundleID
+        let root = s.home.appending(path: "Library/Containers/\(id)", directoryHint: .isDirectory)
+        let library = root.appending(path: "Data/Library")
+        let cache = try graphicsCache(library.appending(path: "Application Support/Signal"))
+        let other = try graphicsCache(library.appending(path: "Caches/\(id)"))
+        let unknown = try graphicsCache(library.appending(path: "Application Support/Other"))
+        let group = try graphicsCache(s.home.appending(path: "Library/Group Containers/\(id)/Data/Library/Caches"))
+        let document = root.appending(path: "Data/Documents/note.pdf")
+        try fm.createDirectory(at: document.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("private".utf8).write(to: document)
+        let app = try s.apps.prepare(s.review)
+        XCTAssertEqual(app.recoveryPaths, [app.url, s.cache, s.prefs, cache, other])
+        XCTAssertEqual(app.footprint, try s.apps.measure(s.review, ignoring: .init()).footprint)
+        let container = try XCTUnwrap(app.protectedData.first { $0.url == root })
+        XCTAssertEqual(ItemInsight.related(container, app: app, protected: true).recovery, .protected)
+        for kept in [root, library, document, unknown, group] {
+            XCTAssertNil(AppPlan([app], extras: [kept], reset: true))
+        }
+        let ignored = IgnoreList(paths: [cache.appending(path: "index").path])
+        XCTAssertFalse(try s.apps.prepare(s.review, ignoring: ignored).recoveryPaths.contains(cache))
+        let plan = try XCTUnwrap(AppPlan([app], extras: [cache], reset: true))
+        XCTAssertTrue(plan.conflicts(with: ignored))
+        XCTAssertNotNil(s.apps.execute(plan, isRunning: { $0.hasSuffix(".helper.GPU") }) { _ in
+            XCTFail("Running helpers must block sandbox moves")
+            return nil
+        }.first?.failure)
+        let history = await ActivityHistory.load(home: s.home)
+        let log = try history.startBatch(source: "Applications", planned: 1)
+        let receipts = CleanupJournal.$current.withValue(log) {
+            s.apps.execute(plan, isRunning: { _ in false }, move: s.move)
+        }
+        XCTAssertEqual(receipts.compactMap(\.failure), [])
+        let saved = await ActivityHistory.load(home: s.home)
+        XCTAssertEqual(saved.interrupted?.review?.outcome, .verified)
+        let receipt = try XCTUnwrap(saved.records.first?.recovery)
+        XCTAssertNil(TrashRecovery.reopen(receipt.ticket, path: unknown.path, home: s.home))
+        XCTAssertNil(TrashRecovery.reopen(receipt.ticket, path: group.path, home: s.home))
+        try fm.createDirectory(at: cache, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try receipt.checkAndRestore(move: true, isRunning: { _ in false }))
+        try fm.removeItem(at: cache)
+        try receipt.checkAndRestore(move: true, isRunning: { _ in false })
+        XCTAssertEqual(try Data(contentsOf: document), Data("private".utf8))
+        XCTAssertTrue(fm.fileExists(atPath: cache.appending(path: "data_0").path))
+    }
+
+    func testSandboxRequiresMatchingSealedEntitlementAndPrivateLayout() throws {
+        let samples = try [sample(), sample(sandboxed: true, signingID: "org.other.app"), sample(sandboxed: true)]
+        for (index, s) in samples.enumerated() {
+            let root = s.home.appending(path: "Library/Containers/\(s.review.bundleID)/Data/Library/Caches")
+            let cache = try graphicsCache(root)
+            let app = try s.apps.prepare(s.review)
+            if index < 2 {
+                XCTAssertNil(s.review.recoveryOwner?.sandboxed)
+                XCTAssertFalse(app.extras.contains { $0.url == cache })
+                XCTAssertNil(app.recoveryOwner?.destination(cache.path, home: s.home))
+                continue
+            }
+            XCTAssertTrue(app.recoveryPaths.contains(cache))
+            for name in ["account.keychain-db", "notes.pdf", "local.sqlite"] {
+                let file = cache.appending(path: name)
+                let direct = s.cache.appending(path: name)
+                for url in [file, direct] { try Data("private".utf8).write(to: url) }
+                let fresh = try s.apps.prepare(s.review)
+                XCTAssertFalse(fresh.extras.contains { $0.url == cache || $0.url == s.cache })
+                for url in [file, direct] { try fm.removeItem(at: url) }
+            }
+            try fm.createSymbolicLink(at: cache.appending(path: "f_123456"), withDestinationURL: s.prefs)
+            XCTAssertFalse(try s.apps.prepare(s.review).recoveryPaths.contains(cache))
+        }
+    }
+
+    func testLinkedTrashBlocksNewCacheAtReviewAndMove() throws {
+        let s = try sample(id: "com.insomnia.app")
+        let cache = try graphicsCache(s.apps.supportFolder("Insomnia"))
+        let app = try s.apps.prepare(s.review)
+        let plan = try XCTUnwrap(AppPlan([app], extras: [cache], reset: true))
+        let bin = s.home.appending(path: ".Trash")
+        let old = s.home.appending(path: "Moved")
+        try fm.moveItem(at: bin, to: old)
+        try fm.createSymbolicLink(at: bin, withDestinationURL: old)
+        XCTAssertFalse(try s.apps.prepare(s.review).extras.contains { $0.url == cache })
+        XCTAssertNotNil(s.apps.execute(plan, isRunning: { _ in false }) { _ in
+            XCTFail("A linked Trash cannot receive a new recoverable cache")
+            return nil
+        }.first?.failure)
+    }
+
+    func testReplacingContainerInvalidatesReviewRetryAndPutBack() throws {
+        let s = try sample(sandboxed: true)
+        let container = s.home.appending(path: "Library/Containers/\(s.review.bundleID)", directoryHint: .isDirectory)
+        let cache = try graphicsCache(container.appending(path: "Data/Library/Caches"))
+        func replaceContainer() throws {
+            let old = s.home.appending(component: UUID().uuidString)
+            try fm.moveItem(at: container, to: old)
+            try fm.createDirectory(at: container, withIntermediateDirectories: false)
+            try fm.moveItem(at: old.appending(path: "Data"), to: container.appending(path: "Data"))
+        }
+        func plan() throws -> AppPlan {
+            try XCTUnwrap(AppPlan([s.apps.prepare(s.review)], extras: [cache], reset: true))
+        }
+        let reviewed = try plan()
+        let held = ActivityRecord.tool(.held(try XCTUnwrap(reviewed.items.first), .inUse))
+        let retry = try XCTUnwrap(CleanupRetry.apps(reviewed, results: [held]).first)
+        try replaceContainer()
+        XCTAssertNil(try retry.review(ignoring: .init(), history: nil, applications: s.apps,
+                                      isRunning: { _ in false }, isKnown: { _ in false }))
+        XCTAssertNotNil(s.apps.execute(reviewed, isRunning: { _ in false }) { _ in
+            XCTFail("Replaced container must require a new review")
+            return nil
+        }.first?.failure)
+        let receipts = s.apps.execute(try plan(), isRunning: { _ in false }, move: s.move)
+        let receipt = try XCTUnwrap(receipts.first?.recovery)
+        try replaceContainer()
+        XCTAssertThrowsError(try receipt.checkAndRestore(move: true, isRunning: { _ in false }))
+        XCTAssertTrue(fm.fileExists(atPath: receipt.trashed.path))
     }
 
     func testRetryRelatedItemsRequiresOriginalBundleAndNeverRepeatsUninstall() throws {

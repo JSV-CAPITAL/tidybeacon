@@ -200,6 +200,110 @@ private struct CompletedChecks: View {
     }
 }
 
+private struct DeepProgress: View {
+    let workspace: Workspace
+    let active: CareCategory?
+    @State private var details: CareCategory?
+    @State private var expanded = Set<SmartCleanup.Category>()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                ForEach(CareCategory.allCases) { category in progressButton(category) }
+            }
+            HStack {
+                Text("Early review").font(.title3.bold())
+                Spacer()
+                Text("\(workspace.previewPicks.count.formatted()) marked").monospacedDigit()
+                Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewPicks.isEmpty || workspace.recheckingPreview)
+            }
+            Text("Mark items while other checks finish. Final results drop overlaps and recheck your choices. You’ll confirm before anything moves.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if workspace.previewSections.isEmpty {
+                        Text("Only eligible app caches, old logs and browser caches appear here. Choose a category above to check coverage.")
+                            .foregroundStyle(.secondary).padding()
+                    }
+                    ForEach(workspace.previewSections) { section in
+                        review(section)
+                    }
+                }.padding(1)
+            }.disabled(workspace.recheckingPreview || workspace.stoppingSmartScan)
+        }.frame(maxWidth: 780)
+    }
+
+    private func progressButton(_ category: CareCategory) -> some View {
+        let tools = CareTool.allCases.filter { $0.category == category && workspace.deepChecks.contains($0) }
+        let reports = tools.compactMap { tool in workspace.previewChecks.first { $0.id == tool } }
+        let limited = reports.contains { $0.status == .partial || $0.status == .unavailable }
+        let progress = tools.isEmpty ? "Off" : "\(reports.count) of \(tools.count)"
+        let symbol = tools.isEmpty ? "minus.circle" : limited ? "exclamationmark.triangle"
+            : reports.count == tools.count ? "checkmark.circle" : category.symbol
+        let tint: Color = limited ? .orange : category == active || reports.count == tools.count ? .ocean : .secondary
+        return Button { details = category } label: {
+            VStack(spacing: 6) {
+                Text(category.rawValue).font(.callout.weight(.semibold))
+                Label(progress, systemImage: symbol).monospacedDigit().foregroundStyle(tools.isEmpty ? Color.secondary : tint)
+            }.frame(maxWidth: .infinity).padding(.vertical, 10).panel(12).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(tools.isEmpty).accessibilityHint("Show checks and any coverage gaps")
+            .accessibilityValue(limited ? "Incomplete coverage" : progress)
+            .popover(isPresented: Binding(get: { details == category }, set: { if !$0 { details = nil } })) {
+                checks(tools, reports)
+            }
+    }
+
+    private func checks(_ tools: [CareTool], _ reports: [CareCheck]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(tools, id: \.self) { tool in
+                if let check = reports.first(where: { $0.id == tool }) {
+                    let status = check.status == .unavailable ? "Unavailable" : check.status == .partial ? "Partial" : "Checked"
+                    Text("\(check.title) · \(status)").font(.headline)
+                        .foregroundStyle(check.status == .complete ? Color.primary : .orange)
+                    if check.status != .unavailable {
+                        Text("\(check.count.formatted()) \(check.count == 1 ? "finding" : "findings")" + (check.bytes.map { " · " + bytes($0) } ?? ""))
+                    }
+                    Text(check.detail).font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("\(tool.rawValue) · Pending").foregroundStyle(.secondary)
+                }
+            }
+        }.frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
+    }
+
+    @ViewBuilder private func review(_ section: SmartCleanup.Section) -> some View {
+        let open = expanded.contains(section.id)
+        Button {
+            if open { expanded.remove(section.id) } else { expanded.insert(section.id) }
+        } label: {
+            HStack {
+                Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 14)
+                Text(section.id.rawValue).font(.headline)
+                Spacer()
+                Text("\(section.items.count.formatted()) · \(bytes(section.bytes))").monospacedDigit()
+            }.padding(14).panel(12).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
+        if open {
+            Text(section.id.reason).font(.callout).foregroundStyle(.secondary)
+            ForEach(section.items) { item in
+                HStack {
+                    Toggle(isOn: Binding(get: { workspace.previewPicks[item.url] != nil },
+                                         set: { workspace.setPreview(item, selected: $0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).fontWeight(.medium)
+                            Text(shortPath(item.url)).font(.callout).foregroundStyle(.secondary)
+                        }.lineLimit(1).truncationMode(.middle).help(item.url.path)
+                    }.toggleStyle(.checkbox)
+                    Spacer()
+                    Text(bytes(item.bytes)).monospacedDigit()
+                    InsightButton(url: item.url) { section.insight(for: item) }
+                    RevealButton(url: item.url)
+                }.padding(.horizontal, 12)
+            }
+        }
+    }
+}
+
 struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -218,6 +322,8 @@ struct ProgressPanel: View {
         VStack(spacing: 21) {
             if let run = workspace.updateRun {
                 UpdateProgress(run: run)
+            } else if !workspace.deepChecks.isEmpty {
+                DeepProgress(workspace: workspace, active: activeStep)
             } else if let reading = workspace.previewSpace {
                 LiveSpaceMap(reading: reading)
             } else if !workspace.previewChecks.isEmpty {
@@ -243,7 +349,7 @@ struct ProgressPanel: View {
                     }
                 }.monospacedDigit().foregroundStyle(.secondary)
             }
-            if let activeStep {
+            if let activeStep, workspace.deepChecks.isEmpty {
                 HStack(spacing: 16) {
                     ForEach(CareCategory.allCases) { step in
                         Label(step.rawValue, systemImage: step.symbol)
@@ -291,7 +397,7 @@ struct ProgressPanel: View {
                 }
                 HStack {
                     if workspace.continuingDeepScan {
-                        Button("Review Quick Results") { workspace.reviewQuickResults() }
+                        Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
                             .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
                     }
                     Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }

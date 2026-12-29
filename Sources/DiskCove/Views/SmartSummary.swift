@@ -45,6 +45,9 @@ struct SmartSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             summary
+            if let note = workspace.previewNotice {
+                Label(note, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+            }
             if !care.options.isQuick {
                 Picker("Review", selection: $tab) {
                     ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }

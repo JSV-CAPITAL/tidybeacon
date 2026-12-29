@@ -457,7 +457,7 @@ struct AppReview: View {
             }
             if !app.protectedData.isEmpty {
                 let total = CleanupOutcome.total(app.protectedData.map(\.bytes)).map(bytes) ?? "Incomplete"
-                DisclosureGroup("Protected data · \(total)") {
+                DisclosureGroup((app.sharedData ? "Shared or unverified data" : "Protected data") + " · " + total) {
                     ForEach(app.protectedData) { item in row(item, app: app, locked: true) }
                 }
             }
@@ -478,6 +478,16 @@ struct AppReview: View {
                 Text(item.label).fontWeight(.medium)
                 Text(shortPath(item.url)).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(item.url.path)
+                if locked {
+                    Text(ItemInsight.related(item, app: app, protected: true).detail)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if app.recoveryPaths.contains(item.url) {
+                    Label("Eligible for Recovery Center", systemImage: "arrow.uturn.backward.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label("Manual recovery in Finder", systemImage: "folder")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Text(item.bytes.map(bytes) ?? "Unknown").monospacedDigit().fixedSize()

@@ -30,6 +30,7 @@ final class ScanPerformanceTests: XCTestCase {
 
         let firstMap = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
         let firstCheck = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
+        let firstReview = OSAllocatedUnfairLock(initialState: ContinuousClock.Instant?.none)
         var explorer = scanner
         explorer.onPreview = { _ in firstMap.withLock { $0 = $0 ?? .now } }
         let start = ContinuousClock.now
@@ -43,7 +44,13 @@ final class ScanPerformanceTests: XCTestCase {
         XCTAssertEqual(review.count, 1)
         XCTAssertNil(quick.smart.files)
         let deepStart = ContinuousClock.now
-        let care = try await CareScanTests.scan(home, preview: { _ in firstCheck.withLock { $0 = $0 ?? .now } })
+        let care = try await CareScanTests.scan(home, preview: { event in
+            if case .check = event { firstCheck.withLock { $0 = $0 ?? .now } }
+            if case .review(let section) = event, let item = section.items.first {
+                XCTAssertEqual(item.url, log)
+                firstReview.withLock { $0 = $0 ?? .now }
+            }
+        })
         let end = ContinuousClock.now
         let smart = care.smart
         let files = folders * 100
@@ -64,6 +71,9 @@ final class ScanPerformanceTests: XCTestCase {
         XCTAssertEqual(TrashPlan(smart: smart, selection: picks)?.keepers.count, folders)
         let map = try XCTUnwrap(firstMap.withLock { $0 })
         let check = try XCTUnwrap(firstCheck.withLock { $0 })
+        let early = try XCTUnwrap(firstReview.withLock { $0 })
+        XCTAssertLessThanOrEqual(early, check)
+        print("TidyBeacon first reviewable Deep finding=\(early - deepStart) items=1 fixture=empty-app-inventory")
         print("TidyBeacon first previews map=\(map - start) check=\(check - deepStart)")
         print("TidyBeacon first actionable Quick review=\(ready - middle) items=\(review.count) fixture=empty-app-inventory")
         print("TidyBeacon benchmark files=\(files) space=\(middle - start) smart=\(end - deepStart) pairs=\(groups.count)")

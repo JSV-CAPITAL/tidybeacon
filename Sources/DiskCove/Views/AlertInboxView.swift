@@ -32,9 +32,11 @@ struct AlertInboxView: View {
                         Text("No alerts recorded yet. Check Monitoring coverage to see what was checked.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(inbox.entries) { entry in row(entry, now: health.checked ?? .now) }
+                    let now = health.checked ?? .now
+                    let improvements = MacHealth(health.liveReadings, at: now, changes: health.observedChanges).improvements
+                    ForEach(inbox.entries) { entry in row(entry, now: now, improvements: improvements) }
                 } else {
-                    Text("Turn this on to collect scheduled update alerts while TidyBeacon runs, plus storage, thermal, integrity, ClamAV and coverage alerts from the app and any enabled helper. This doesn’t enable scans or register a helper.")
+                    Text("Turn this on for local storage, performance, protection and scheduled update alerts. It doesn’t enable any checks, send notifications or register a helper.")
                 }
             }.font(.callout).padding(1)
         }
@@ -59,6 +61,8 @@ struct AlertInboxView: View {
 
     private func controls(_ inbox: AlertInbox) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            Text("Storage trends, CPU, memory, app incidents and update checks require the app to be open. Response checks require opt-in and Accessibility access. Escalation can reopen review once per episode.")
+                .foregroundStyle(.secondary)
             Toggle("Notify me after quitting TidyBeacon", isOn: Binding(get: { health.inbox?.afterQuit == true }, set: {
                 if $0 { refresh() }
                 guard var next = health.inbox, !$0 || (approved && health.notifications) else { return }
@@ -71,7 +75,7 @@ struct AlertInboxView: View {
                 Text("After-quit delivery is inactive. Check Protection after quit and Login Items.")
             }
             if !health.notifications {
-                Text("Enable macOS notifications in Health to receive alerts.")
+                Text("Local alerts are on. Enable macOS notifications in Health for banners.")
             } else if health.paused {
                 Text("Notifications paused until \(health.pausedUntil.formatted()).")
             }
@@ -93,10 +97,16 @@ struct AlertInboxView: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(14).panel()
     }
 
-    private func row(_ entry: AlertInbox.Entry, now: Date) -> some View {
-        let urgent = [.storage, .thermal, .malware].contains(entry.kind)
+    private func row(_ entry: AlertInbox.Entry, now: Date, improvements: [MacHealth.Change]) -> some View {
+        let urgent = entry.urgentAt != nil || [.storage, .thermal, .malware].contains(entry.kind)
         let title: String = switch entry.kind {
         case .storage: "Below your free-space target"
+        case .rapidStorage: "Free space falling quickly"
+        case .growth: "Unusual storage growth"
+        case .cpu: "Sustained CPU load"
+        case .memory: "Memory pressure"
+        case .appLoad: "Sustained app load"
+        case .unresponsive: "Two app response checks timed out"
         case .thermal: "High thermal pressure"
         case .malware: "ClamAV flagged files · Review before opening"
         case .integrity: "App or helper changed · Signature check only"
@@ -107,17 +117,43 @@ struct AlertInboxView: View {
             HStack {
                 Text(title).font(.headline)
                 Spacer()
-                if entry.acknowledged { Text("Acknowledged") }
-                else if !entry.active { Text("No longer observed") }
+                if !entry.active { Text("No longer observed") }
+                else if entry.acknowledged { Text("Acknowledged") }
                 else if let until = entry.snoozedUntil, until > now { Text("Snoozed until \(until.formatted())") }
                 else { Text(urgent ? "High priority" : "Review").foregroundStyle(urgent ? Color.red : Color.orange) }
             }
             Text("\(entry.fromHelper ? "Background helper" : "TidyBeacon") · \(entry.date.formatted(date: .abbreviated, time: .standard))")
                 .foregroundStyle(.secondary)
+            if let urgentAt = entry.urgentAt, urgentAt > entry.date {
+                Text("Escalated · \(urgentAt.formatted())")
+            }
+            if let ended = entry.endedAt {
+                if let change = improvements.first(where: { $0.id == entry.kind.signal && $0.date == ended }) {
+                    Text("Improved · \(change.before) → \(change.after) · \(ended.formatted())")
+                } else if entry.kind.signal != nil || [.appLoad, .unresponsive, .growth, .rapidStorage].contains(entry.kind) {
+                    Text("Alert ended \(ended.formatted()). Recovery unconfirmed.")
+                        .foregroundStyle(.secondary)
+                }
+            } else if entry.kind == .rapidStorage || entry.kind == .growth {
+                if !metrics.trends.recording || metrics.trends.current == nil {
+                    Text("Storage readings paused or unavailable. Review the earlier warning in Storage.")
+                } else if entry.kind == .rapidStorage, let rapid = metrics.trends.rapid {
+                    Text(rapid.estimate)
+                }
+            } else if entry.kind == .memory, health.pressure.isEmpty {
+                Text("Waiting for a new macOS pressure reading.")
+            }
             HStack {
                 switch entry.kind {
                 case .storage:
                     Button("Refresh Storage") { metrics.refresh(); workspace.monitorTab = .storage }
+                case .rapidStorage, .growth:
+                    Button("Investigate Storage…") { metrics.refresh(); workspace.monitorTab = .storage }
+                case .cpu, .memory, .appLoad, .unresponsive:
+                    Button("Review Running Apps…") {
+                        health.requestedIncident = health.inboxIncidents[entry.kind]
+                        workspace.monitorTab = .apps
+                    }
                 case .thermal:
                     Button("Live Readings") { workspace.monitorTab = .system }
                 case .coverage, .malware:

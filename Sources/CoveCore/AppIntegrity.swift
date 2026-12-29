@@ -28,12 +28,14 @@ public struct IntegrityRow: Identifiable, Sendable {
     public let status: Status
     public let signer: String?
     public let teamID: String?
+    let sandboxed: Bool
 
-    init(app: InstalledApp, status: Status, signer: String? = nil, teamID: String? = nil) {
+    init(app: InstalledApp, status: Status, signer: String? = nil, teamID: String? = nil, sandboxed: Bool = false) {
         self.app = app
         self.status = status
         self.signer = status == .verified ? signer : nil
         self.teamID = status == .verified ? teamID : nil
+        self.sandboxed = sandboxed
     }
 
     public var detail: String {
@@ -126,14 +128,19 @@ public struct AppIntegrity: Sendable {
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let signing = info as? [String: Any], let flags = signing[kSecCodeInfoFlags as String] as? NSNumber
         else { return IntegrityRow(app: app, status: .unavailable) }
+        guard signing[kSecCodeInfoIdentifier as String] as? String == app.bundleID else {
+            return IntegrityRow(app: app, status: .untrusted)
+        }
+        let entitlements = signing[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+        let sandboxed = entitlements?["com.apple.security.app-sandbox"] as? Bool == true
         if SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc) {
-            return IntegrityRow(app: app, status: .adHoc)
+            return IntegrityRow(app: app, status: .adHoc, sandboxed: sandboxed)
         }
         guard status == errSecSuccess else { return IntegrityRow(app: app, status: .untrusted) }
         let certificates = signing[kSecCodeInfoCertificates as String] as? [SecCertificate]
         let signer = certificates?.first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
         let team = signing[kSecCodeInfoTeamIdentifier as String] as? String
-        return IntegrityRow(app: app, status: .verified, signer: signer, teamID: team)
+        return IntegrityRow(app: app, status: .verified, signer: signer, teamID: team, sandboxed: sandboxed)
     }
 
     static func failure(_ error: OSStatus) -> IntegrityRow.Status {

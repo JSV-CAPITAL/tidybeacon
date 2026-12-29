@@ -78,6 +78,35 @@ final class StorageReserveTests: XCTestCase {
         XCTAssertNil(slow.warning)
     }
 
+    func testInboxSeparatesRapidLossAndGrowthAndRejectsStaleDiskReadings() throws {
+        var inbox = AlertInbox()
+        var rapid = pace([114, 113, 112, 111])
+        func observe(_ seconds: TimeInterval, free: Int64, growth: Bool?, delay: TimeInterval = 0) {
+            let date = start + seconds
+            let readings = MacHealth.live(alerts: [], cpu: nil, heat: nil, pressure: .unknown, sampleDate: nil,
+                                          free: free * gb, diskDate: date, reserve: reserve)
+            inbox.observeHealth(readings, rapid: rapid.warning, growth: growth, at: date + delay)
+        }
+        observe(60, free: 111, growth: true)
+        XCTAssertEqual(Set(inbox.entries.map(\.kind)), [.growth, .rapidStorage])
+        let first = try XCTUnwrap(inbox.entries.first { $0.kind == .rapidStorage })
+        XCTAssertNil(first.urgentAt)
+        inbox.snooze(first, at: start + 60)
+        for tick in 1...2 {
+            rapid.observe(point(60 + tick * 20, Int64(111 - tick)), volume: volume, reserve: reserve)
+        }
+        observe(100, free: 109, growth: true)
+        XCTAssertEqual(inbox.entries.first?.urgentAt, start + 100)
+        XCTAssertFalse(inbox.due(.rapidStorage, at: start + 100))
+        rapid.observe(nil, volume: nil, reserve: reserve)
+        observe(120, free: 115, growth: nil)
+        observe(140, free: 115, growth: false, delay: 46)
+        XCTAssertTrue(inbox.entries.allSatisfy(\.active))
+        observe(200, free: 115, growth: true)
+        XCTAssertTrue(inbox.due(.growth, at: start + 200))
+        XCTAssertEqual(inbox.entries.first?.endedAt, start + 200)
+    }
+
     func testGapsUnavailableReadingsAndConfigurationChangesBreakTheWindow() {
         let baseline = pace([100, 99, 98, 97])
         for (reading, source, target) in [

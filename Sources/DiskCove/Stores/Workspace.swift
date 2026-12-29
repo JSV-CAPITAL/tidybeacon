@@ -224,6 +224,11 @@ final class Workspace {
     var busy: Page?
     var moving = false
     private(set) var previewChecks = [CareCheck]()
+    private(set) var deepChecks = Set<CareTool>()
+    private(set) var previewSections = [SmartCleanup.Section]()
+    private(set) var previewPicks = [URL: Int64]()
+    private(set) var recheckingPreview = false
+    var previewNotice: String?
     private(set) var previewSpace: SpaceProgress?
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
@@ -357,6 +362,26 @@ final class Workspace {
 
     @ObservationIgnored weak var scanHealth: HealthMonitor?
 
+    func setPreview(_ entry: SmartCleanup.Entry, selected: Bool) {
+        guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
+        previewPicks[entry.url] = selected ? entry.bytes : nil
+    }
+
+    func clearPreview() {
+        guard !recheckingPreview else { return }
+        previewPicks = [:]
+    }
+
+    private func freezePreview() throws -> ([URL: Int64], [SmartCleanup.Section]) {
+        try Task.checkCancellation()
+        recheckingPreview = true
+        if !previewPicks.isEmpty {
+            phase = "Rechecking early choices"
+            count = 0
+        }
+        return (previewPicks, previewSections)
+    }
+
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
     private func scanOptions(background: Bool, quick: Bool = false) -> CareOptions {
@@ -399,7 +424,14 @@ final class Workspace {
         if !quick { maintenance.resumeDeepScan = true }
         let brewEnabled = includeBrew
         // Deep always rebuilds the inventory and its keeper relationships from current options.
-        runScan(.overview, operation: careOperation(background: false, quick: quick)) { result in
+        if !quick { deepChecks = scanOptions(background: false).enabledChecks }
+        let operation = careOperation(background: false, quick: quick)
+        runScan(.overview, operation: { [self, browsers] scanner, progress in
+            let result = try await operation(scanner, progress)
+            let (draft, sections) = try await freezePreview()
+            let retained = try result.retainedPreviewPicks(draft, from: sections, browsers: browsers, isRunning: appIsRunning)
+            return (result, retained)
+        }) { result, retained in
             guard self.rulesAreCurrent() else { return }
             guard result.options == self.scanOptions(background: false, quick: quick),
                   !result.options.includeUpdates || self.includeBrew == brewEnabled else {
@@ -411,7 +443,14 @@ final class Workspace {
                 self.maintenance.completed(result, background: false, ignoring: self.ignored)
             }
             self.accept(result)
-            self.showingSuggestions = openPlanner || quick
+            let hadDraft = !self.previewPicks.isEmpty
+            if hadDraft {
+                let dropped = self.previewPicks.count - retained.count
+                self.picks[.overview] = retained
+                self.previewNotice = dropped == 0 ? "Early choices rechecked. Review your selection before confirming."
+                    : "Cleared \(dropped.formatted()) changed or ineligible \(dropped == 1 ? "choice" : "choices"). Review the final list before confirming."
+            }
+            self.showingSuggestions = openPlanner || quick || hadDraft
         }
     }
 
@@ -704,6 +743,10 @@ final class Workspace {
                         switch preview {
                         case .check(let reading):
                             self.previewChecks.append(reading)
+                        case .review(let section):
+                            if !self.deepChecks.isEmpty && !self.recheckingPreview && !self.stoppingSmartScan {
+                                self.previewSections.append(section)
+                            }
                         case .space(let reading):
                             if reading.files > (self.previewSpace?.files ?? 0) { self.previewSpace = reading }
                         }
@@ -743,6 +786,10 @@ final class Workspace {
         stoppingSmartScan = false
         token = nil
         previewChecks = []
+        deepChecks = []
+        previewSections = []
+        previewPicks = [:]
+        recheckingPreview = false
         previewSpace = nil
         scanTask = nil
         busy = nil
@@ -1250,9 +1297,8 @@ final class Metrics {
             samples.append(source.sample())
             if samples.count > 300 { samples.removeFirst() }
             if Date().timeIntervalSince(updated) >= (trends.adaptive ? 10 : 20) { refresh() }
-            health.growth = trends.alert
             if let latest {
-                health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume, rapid: trends.rapid)
+                health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume, trends: trends)
             }
             try? await Task.sleep(for: .seconds(2))
         }

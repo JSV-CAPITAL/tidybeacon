@@ -24,6 +24,7 @@ extension Workspace {
     }
 
     func clearTaskSelection() {
+        previewNotice = nil
         picks[.overview] = nil
         selectedUpgrades.removeAll()
         selectedHelpers.removeAll()

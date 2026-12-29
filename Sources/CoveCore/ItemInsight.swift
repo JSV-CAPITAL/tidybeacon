@@ -116,7 +116,23 @@ public struct ItemInsight: Sendable {
     public static func related(_ item: ToolItem, app: InstalledApp, protected: Bool) -> Self {
         let source = "\(app.name) · \(app.bundleID)"
         if protected {
-            return Self(.keep, source, "This location may hold personal or shared data, or its ownership couldn’t be verified. A measured size here doesn’t count toward cleanup.", .protected)
+            let reason: String
+            if app.sharedData {
+                reason = "Another copy may use these files, or ownership couldn’t be verified."
+            } else if let blocked = app.blocked {
+                reason = blocked
+            } else if item.label == "Sandbox container" {
+                reason = app.recoveryOwner?.sandboxed == true
+                    ? "Only recognized caches with private ownership and accessible Trash qualify. The container, documents and settings stay in place."
+                    : "No matching signed sandbox entitlement and recoverable installation could be verified."
+            } else if item.label.hasSuffix("Application Support") {
+                reason = "This folder may contain projects or accounts. Named caches require a signed owner, a recognized layout and recovery access."
+            } else if ["Cache", "Logs", "Preferences"].contains(item.label) {
+                reason = "The location may contain sensitive files, links or data with uncertain ownership or access."
+            } else {
+                reason = "This location can contain private data or saved sessions."
+            }
+            return Self(.keep, source, reason, .protected)
         }
         let detail = switch item.label {
         case "Preferences": "These settings match the app’s bundle ID. Removing them may reset the app to defaults."

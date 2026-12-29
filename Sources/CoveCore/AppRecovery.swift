@@ -10,6 +10,7 @@ struct AppRecovery: Codable, Equatable, Sendable {
     let directory: Stamp
     let tree: Data
     let signature: IntegrityRow.Status
+    let sandboxed: Bool?
 
     var bundle: URL { URL(filePath: path, directoryHint: .isDirectory) }
 
@@ -92,7 +93,7 @@ struct AppRecovery: Codable, Equatable, Sendable {
         let signature = result.status
         guard signature == .verified || signature == .adHoc else { return (nil, result.detail) }
         let owner = Self(path: app.url.path, bundleID: app.bundleID, directory: app.directoryStamp,
-                         tree: tree, signature: signature)
+                         tree: tree, signature: signature, sandboxed: result.sandboxed ? true : nil)
         guard owner.permitted(in: inventory(apps.home)) else { return (nil, "The installation path or identifier is unsupported.") }
         return (owner, nil)
     }
@@ -104,7 +105,7 @@ struct AppRecovery: Codable, Equatable, Sendable {
         if !Leftovers(apps: apps).permitted(bundleID) {
             return CleanupRules.desktopApp(bundleID)?.caches(in: home).first { $0.url.path == original }?.url
         }
-        return apps.related(bundleID).first { $0.0.path == original }?.0
+        return apps.related(bundleID, sandboxed: sandboxed == true).first { $0.0.path == original }?.0
     }
 
     func matches(_ location: URL, home: URL) throws -> Bool {
@@ -112,8 +113,9 @@ struct AppRecovery: Codable, Equatable, Sendable {
         guard permitted(in: apps), let info = directoryInfo(location), info.st_uid == getuid(),
               TrashRecovery.sameObject(directory, info),
               let current = apps.inspect(location), current.blocked == nil, current.bundleID == bundleID,
-              try ToolItem.appSnapshot(location)?.tree == tree,
-              try AppIntegrity().check(current, in: apps).status == signature,
+              try ToolItem.appSnapshot(location)?.tree == tree else { return false }
+        let integrity = try AppIntegrity().check(current, in: apps)
+        guard integrity.status == signature, sandboxed != true || integrity.sandboxed,
               try !apps.sharesData(current),
               let after = directoryInfo(location), Stamp(after) == Stamp(info)
         else { return false }
@@ -143,15 +145,14 @@ extension TrashRecovery {
         }
         var support: Stamp?
         let apps = AppRecovery.inventory(home)
-        let named = apps.inSupport(item.url) && apps.extraIdentifier(item.url) != app.bundleID
-        if named || (owner != nil && (app.removed != nil || movedApp != nil)) {
+        if apps.requiresOwner(item.url, id: app.bundleID) || (owner != nil && (app.removed != nil || movedApp != nil)) {
             // Check the signed bundle even when it already moved to Trash.
             let location = movedApp ?? app.removed?.url ?? app.url
             guard let owner, try owner.matches(location, home: home), item.isCurrent() else {
                 throw CocoaError(.fileReadUnknown)
             }
         }
-        if apps.inSupport(item.url) {
+        if apps.inCacheRoot(item.url) {
             guard let reviewed = app.cacheParents[item.url], sameObject(reviewed.parent, parent),
                   let folder = apps.cacheSupport(item.url, contentsAt: item.url, id: app.bundleID),
                   sameObject(reviewed.support, folder)

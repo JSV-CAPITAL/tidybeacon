@@ -36,8 +36,42 @@ extension CareReport {
     public func retainedPicks(_ picks: [URL: Int64], from previous: CareReport) -> [URL: Int64] {
         guard !picks.isEmpty, date == previous.date, options == previous.options, ignored == previous.ignored,
               smart.cleanup.home == previous.smart.cleanup.home else { return [:] }
+        return matchingPicks(picks, from: previous.cleanup.sections)
+    }
+
+    /// Only carry same-category matches from the final, de-duplicated inventory. A browser may
+    /// have opened or a cache tree may have changed during the rest of Deep Scan.
+    public func retainedPreviewPicks(_ picks: [URL: Int64], from sections: [SmartCleanup.Section],
+                                     browsers: BrowserStorage, isRunning: (String) -> Bool) throws -> [URL: Int64] {
+        guard !picks.isEmpty, !options.isQuick, sections.allSatisfy({ $0.home == smart.cleanup.home }) else { return [:] }
+        let matches = matchingPicks(picks, from: sections)
+        guard let plan = cleanup.plan(selecting: Set(matches.keys)), !plan.conflicts(with: ignored) else { return [:] }
+        let scanner = Scanner(home: smart.cleanup.home)
+        var result = [URL: Int64]()
+        for section in plan.sections {
+            for entry in section.items {
+                try Task.checkCancellation()
+                switch section.id {
+                case .caches, .logs:
+                    let kind: Kind = section.id == .caches ? .caches : .logs
+                    guard let file = entry.previewFile, file == FileItem.capture(entry.url), kind.accepts(file, at: .now),
+                          scanner.permitsMove(from: entry.url.deletingLastPathComponent(), scope: .cleanup) else { continue }
+                case .browser:
+                    do {
+                        guard let tool = entry.tool, try browsers.retryCandidate(entry.url, isRunning: isRunning) == tool else { continue }
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { continue }
+                default: continue
+                }
+                result[entry.url] = entry.bytes
+            }
+        }
+        return result
+    }
+
+    private func matchingPicks(_ picks: [URL: Int64], from sections: [SmartCleanup.Section]) -> [URL: Int64] {
         var prior = [URL: (SmartCleanup.Category, SmartCleanup.Entry)]()
-        for section in previous.cleanup.sections {
+        for section in sections {
             for item in section.items where picks[item.url] == item.bytes {
                 prior[item.url] = (section.id, item)
             }

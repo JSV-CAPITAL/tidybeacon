@@ -93,6 +93,51 @@ final class PerformanceIncidentTests: XCTestCase {
         XCTAssertTrue(restored.silenced.isEmpty)
     }
 
+    func testInboxUsesEligibleIncidentsWithoutStoringAppIdentity() throws {
+        var log = PerformanceIncidents()
+        var inbox = AlertInbox()
+        var prefs = AppAlertPreferences()
+        var sample = report(0)
+        for t in stride(from: UInt64(4), through: 64, by: 4) {
+            sample = report(t, previous: sample)
+            log.observe(sample, pressure: false, timeouts: [])
+        }
+        let key = "org.private.example"
+        let instance = try XCTUnwrap(sample.apps.first?.main.instance)
+        func observe() {
+            let alerts = log.alerts(in: sample, preferences: prefs) { _ in key }
+            inbox.observeApps(alerts.map(\.issue), at: sample.date)
+        }
+        XCTAssertTrue(log.alerts(in: sample, preferences: prefs) { _ in nil }.isEmpty)
+        prefs.set(key, until: sample.date + 1, now: sample.date)
+        observe()
+        XCTAssertTrue(inbox.entries.isEmpty)
+        sample = report(68, previous: sample)
+        log.observe(sample, pressure: false, timeouts: [])
+        observe()
+        XCTAssertTrue(inbox.due(.appLoad, at: sample.date))
+        sample = report(72, previous: sample)
+        log.observe(sample, pressure: false, timeouts: [instance])
+        observe()
+        XCTAssertFalse(inbox.due(.appLoad, at: sample.date))
+        XCTAssertTrue(inbox.due(.unresponsive, at: sample.date))
+        let data = try JSONEncoder().encode(inbox)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(text.contains(key))
+        XCTAssertFalse(text.contains("Example"))
+        XCTAssertFalse(text.contains(instance))
+        XCTAssertEqual(try JSONDecoder().decode(AlertInbox.self, from: data), inbox)
+        let before = inbox
+        sample = report(76, previous: sample)
+        log.observe(sample, pressure: false, timeouts: [instance])
+        observe()
+        XCTAssertEqual(inbox, before)
+        sample = report(80, previous: sample, start: 9)
+        log.observe(sample, pressure: false, timeouts: [instance])
+        observe()
+        XCTAssertFalse(inbox.entries.contains(where: \.active))
+    }
+
     func testNotificationDestinationsStayReviewOnly() {
         let id = UUID()
         XCTAssertEqual(HealthDestination(notification: "diskcove.appLoad.com.example", incident: id.uuidString), .app(id))

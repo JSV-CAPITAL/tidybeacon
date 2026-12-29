@@ -56,7 +56,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         self.signature = signature
     }
 
-    static func capture(_ url: URL, label: String, accepting: ((stat) -> Bool)? = nil) throws -> ToolItem? {
+    static func capture(_ url: URL, label: String, accepting: ((URL, stat) -> Bool)? = nil) throws -> ToolItem? {
         try snapshot(url, label: label, accepting: accepting, frameworkLinks: false)
     }
 
@@ -67,7 +67,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         return (tree, bytes)
     }
 
-    private static func snapshot(_ url: URL, label: String, accepting: ((stat) -> Bool)?,
+    private static func snapshot(_ url: URL, label: String, accepting: ((URL, stat) -> Bool)?,
                                  frameworkLinks: Bool) throws -> ToolItem? {
         var digest = SHA256()
         var rootRecord = Data()
@@ -106,7 +106,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         var folders = [parent]
         // Moving a whole Code Cache directory can preserve its children and their direct parent.
         if support.deletingLastPathComponent().lastPathComponent == "Application Support",
-           CleanupRules.desktopFolders.contains(support.lastPathComponent) { folders.append(support) }
+           CleanupRules.managerApps.contains(where: { $0.folder == support.lastPathComponent }) { folders.append(support) }
         var full = digest
         for folder in folders {
             guard let info = directoryInfo(folder) else { return nil }
@@ -125,7 +125,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         try walk(url, record: nil)
     }
 
-    private static func walk(_ url: URL, accepting: ((stat) -> Bool)? = nil, record: ((URL, stat) -> Void)?) throws -> Int64? {
+    private static func walk(_ url: URL, accepting: ((URL, stat) -> Bool)? = nil, record: ((URL, stat) -> Void)?) throws -> Int64? {
         guard url.isFileURL, directoryInfo(url.deletingLastPathComponent()) != nil,
               let root = metadata(url), root.st_mode & S_IFMT != S_IFLNK else { return nil }
         var bytes: Int64 = 0
@@ -134,7 +134,7 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
         while let next = queue.popLast() {
             try Task.checkCancellation()
             guard next.lastPathComponent.lowercased() != ".git", let info = metadata(next),
-                  accepting?(info) != false,
+                  accepting?(next, info) != false,
                   info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0
             else { return nil }
             let type = info.st_mode & S_IFMT

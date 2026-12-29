@@ -80,7 +80,7 @@ extension AIStorage {
             }
         }
         let cutoff = now().timeIntervalSince1970 - 30 * 86_400
-        let item = try ToolItem.capture(dir, label: cache.label) { stat in
+        let item = try ToolItem.capture(dir, label: cache.label) { _, stat in
             let type = stat.st_mode & S_IFMT
             return stat.st_uid == getuid() && (type == S_IFDIR || (type == S_IFREG && stat.st_nlink == 1))
                 && stat.st_birthtimespec.tv_sec > 0

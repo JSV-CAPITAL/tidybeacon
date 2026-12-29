@@ -5,12 +5,35 @@ import Foundation
 public struct AlertInbox: Codable, Sendable, Equatable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
         case malware, storage, thermal, integrity, coverage, updates
+        case rapidStorage, growth, cpu, memory, appLoad, unresponsive
 
-        public init?(_ signal: HealthSignal) {
+        public init(_ signal: HealthSignal) {
             switch signal {
             case .storage: self = .storage
             case .thermal: self = .thermal
-            default: return nil
+            case .cpu: self = .cpu
+            case .memory: self = .memory
+            }
+        }
+
+        public init(_ issue: PerformanceIncidents.Incident) {
+            self = issue.reason == .timeout ? .unresponsive : .appLoad
+        }
+
+        public var signal: MacHealth.Signal? {
+            switch self {
+            case .cpu: .cpu
+            case .memory: .memory
+            case .thermal: .thermal
+            case .storage: .storage
+            default: nil
+            }
+        }
+
+        fileprivate var liveOnly: Bool {
+            switch self {
+            case .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: true
+            case .malware, .storage, .thermal, .integrity, .coverage, .updates: false
             }
         }
     }
@@ -20,6 +43,9 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         public let kind: Kind
         public let date: Date
         public let fromHelper: Bool
+        public fileprivate(set) var urgentAt: Date?
+        public fileprivate(set) var endedAt: Date?
+        fileprivate var changed: Date { endedAt ?? urgentAt ?? date }
         public fileprivate(set) var active = true
         public fileprivate(set) var acknowledged = false
         public fileprivate(set) var snoozedUntil: Date?
@@ -40,45 +66,84 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         didSet { if !afterQuit { deliveryFailed = false } }
     }
     public internal(set) var deliveryFailed = false
-    // Earlier helpers decode the shared record using a closed enum. Keep the app-only kind separate.
+    // Earlier helpers decode the shared record using a closed enum.
     private enum CodingKeys: String, CodingKey {
-        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry
+        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
+    private var liveEntries: [Entry]?
     public private(set) var entries: [Entry] {
         get {
-            guard let updateEntry else { return helperEntries }
             var all = helperEntries
-            all.insert(updateEntry, at: all.firstIndex { $0.date <= updateEntry.date } ?? all.endIndex)
-            return all
+            if let updateEntry { all.append(updateEntry) }
+            all += liveEntries ?? []
+            return all.sorted { $0.changed > $1.changed }
         }
         set {
             updateEntry = newValue.first { $0.kind == .updates }
-            helperEntries = newValue.filter { $0.kind != .updates }
+            let live = newValue.filter { $0.kind.liveOnly }
+            liveEntries = live.isEmpty ? nil : live
+            helperEntries = newValue.filter { $0.kind != .updates && !$0.kind.liveOnly }
         }
     }
 
     public init() {}
 
     var valid: Bool {
-        !helperEntries.contains { $0.kind == .updates } &&
+        !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly } &&
+            liveEntries?.contains { !$0.kind.liveOnly || $0.fromHelper } != true &&
             (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&
             entries.count <= Kind.allCases.count && entries.count == Set(entries.map(\.kind)).count
     }
 
-    public mutating func observe(_ kind: Kind, active: Bool, helper: Bool, at now: Date, newOffer: Bool = false) {
+    public mutating func observe(_ kind: Kind, active: Bool, helper: Bool, at now: Date, newOffer: Bool = false,
+                                 urgent: Bool = false) {
         let old = entries.first { $0.kind == kind }
-        if let old, old.date >= now { return }
+        if let old, old.changed >= now { return }
         if !active {
-            if let index = entries.firstIndex(where: { $0.kind == kind }) { entries[index].active = false }
+            if var old, old.active, let index = entries.firstIndex(of: old) {
+                old.active = false
+                old.endedAt = now
+                entries[index] = old
+            }
             return
         }
-        // A new detection can require review even if an earlier one was acknowledged.
-        if old?.active == true && kind != .malware && kind != .integrity && !(kind == .updates && newOffer) { return }
+        // Escalation reopens review once, preserving the snooze and one notice per episode.
+        if var old, old.active, kind != .malware && kind != .integrity && !(kind == .updates && newOffer) {
+            if urgent, old.urgentAt == nil, let index = entries.firstIndex(of: old) {
+                old.urgentAt = now
+                old.acknowledged = false
+                entries[index] = old
+            }
+            return
+        }
         entries.removeAll { $0.kind == kind }
-        entries.insert(Entry(kind: kind, date: now, fromHelper: helper,
+        entries.insert(Entry(kind: kind, date: now, fromHelper: helper, urgentAt: urgent ? now : nil,
                              snoozedUntil: old?.snoozedUntil, sent: old?.sent), at: 0)
+    }
+
+    public mutating func observeHealth(_ readings: [MacHealth.Item], rapid: StorageTrend.Pace.Warning?,
+                                       growth: Bool?, at now: Date) {
+        let current = MacHealth(readings, at: now)
+        for signal in HealthSignal.allCases {
+            let kind = Kind(signal)
+            guard let item = current.items.first(where: { $0.id == kind.signal }),
+                  item.needsReview || item.state == .measured, let date = item.observed else { continue }
+            observe(kind, active: item.needsReview, helper: false, at: date, urgent: item.state == .urgent)
+            if kind == .storage, let growth {
+                observe(.growth, active: growth, helper: false, at: now)
+                if let rapid, !(0...45).contains(now.timeIntervalSince(rapid.date)) { continue }
+                observe(.rapidStorage, active: rapid != nil, helper: false, at: date,
+                        urgent: rapid.map { $0.secondsToReserve <= 900 } ?? false)
+            }
+        }
+    }
+
+    public mutating func observeApps(_ issues: [PerformanceIncidents.Incident], at now: Date) {
+        for kind in [Kind.appLoad, .unresponsive] {
+            observe(kind, active: issues.contains { Kind($0) == kind }, helper: false, at: now)
+        }
     }
 
     mutating func observe(_ status: BackgroundProtection.Status) {

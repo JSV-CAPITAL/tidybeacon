@@ -288,7 +288,7 @@ public struct BackgroundProtection: Sendable {
             case .malware: return status.flagged > 0
             case .integrity: return status.integrityChanges > 0
             case .coverage: return status.incomplete
-            case .updates: return false
+            case .updates, .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: return false
             }
         }
         guard !pending.isEmpty else { return }

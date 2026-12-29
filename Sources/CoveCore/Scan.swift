@@ -17,17 +17,20 @@ public enum Kind: String, CaseIterable, Sendable {
         }
     }
 
+    static func protectedCacheEntry(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        return ["db", "sqlite", "sqlite3", "plist", "lock", "ldb", "sst", "mdb",
+            "keychain", "keychain-db", "pem", "key", "p12", "pfx", "kdbx", "mobileprovision",
+            "backup", "pages", "numbers", "pdf", "docx", "xlsx", "pptx"].contains(url.pathExtension.lowercased())
+            || ["lock", "lockfile", "current"].contains(name) || name.hasPrefix("manifest-")
+            || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal")
+    }
+
     func accepts(_ file: FileItem, at date: Date) -> Bool {
         let ext = file.url.pathExtension.lowercased()
         let age = date.timeIntervalSince(file.modified) / 86_400
         switch self {
-        case .caches:
-            let name = file.url.lastPathComponent.lowercased()
-            return age >= 30 && !["db", "sqlite", "sqlite3", "plist", "lock", "ldb", "sst", "mdb",
-                "keychain", "keychain-db", "pem", "key", "p12", "pfx", "kdbx", "mobileprovision",
-                "backup", "pages", "numbers", "pdf", "docx", "xlsx", "pptx"].contains(ext)
-                && !["lock", "lockfile", "current"].contains(name) && !name.hasPrefix("manifest-")
-                && !name.hasSuffix("-wal") && !name.hasSuffix("-shm") && !name.hasSuffix("-journal")
+        case .caches: return age >= 30 && !Self.protectedCacheEntry(file.url)
         case .logs:
             return age >= 30 && (["log", "ips", "crash"].contains(ext)
                 || file.url.lastPathComponent.lowercased().hasSuffix(".log.gz"))
@@ -110,9 +113,10 @@ public struct Report: Sendable {
     }
 }
 
-/// Interim measurements never carry selectable files, removal plans or permissions.
+/// Review sections contain candidates only. Only the final inventory can build a cleanup plan.
 public enum ScanPreview: Sendable {
     case check(CareCheck)
+    case review(SmartCleanup.Section)
     case space(SpaceProgress)
 }
 
@@ -128,7 +132,13 @@ public struct Scanner: Sendable {
         try scan(scope, includeInstallers: true, progress: progress)
     }
 
-    func scan(_ scope: Scope, includeInstallers: Bool, progress: @Sendable (String, Int) -> Void) throws -> Report {
+    func preview(_ category: SmartCleanup.Category, _ items: [SmartCleanup.Entry]) {
+        guard !Task.isCancelled, !items.isEmpty else { return }
+        onPreview?(.review(.init(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: home)))
+    }
+
+    func scan(_ scope: Scope, includeInstallers: Bool, previewCleanup: Bool = false,
+              progress: @Sendable (String, Int) -> Void) throws -> Report {
         var report = Report(scope: scope, home: home)
         switch scope {
         case .downloads:
@@ -139,6 +149,10 @@ public struct Scanner: Sendable {
                 if kind == .installers && !includeInstallers { continue }
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 let files = try walk(root, kind: kind, report: &report, progress: progress)
+                if previewCleanup, kind == .caches || kind == .logs {
+                    preview(kind == .caches ? .caches : .logs, SmartCleanup.Entry.files(files))
+                    try Task.checkCancellation()
+                }
                 let buckets = Dictionary(grouping: files) { file in
                     file.url.pathComponents[root.pathComponents.count]
                 }

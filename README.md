@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.43.0
+## What’s new in 0.44.0
 
-- **Investigate Loss** takes a storage drop into a read-only comparison. See coverage gaps, compare a compatible baseline and find files created or modified during the drop.
-- **Scheduled update checks** can include supported publishers and the Mac App Store. You choose each source separately and can review coverage, retries and alerts. Installation still requires a fresh manual check and approval.
-- **Pause Scan** keeps completed batches for up to 24 hours. Resume a manual Quick, Full Home or custom malware scan after a restart. TidyBeacon verifies the earlier work and checks flagged files again.
+- **Alert Inbox** now groups rapid space loss, unusual storage growth, CPU load, memory pressure and app incidents. Follow a warning to investigate it, even with macOS banners off.
+- **Deep Scan** lets you review old caches, logs and browser caches while other checks run. Mark items for the final review. TidyBeacon rechecks your choices before you can confirm a cleanup.
+- **App Manager** can recover more generated caches, including eligible sandboxed app caches. See which items are protected and which can return through Recovery Center.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.43.0
+## Getting around in 0.44.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -49,7 +49,9 @@ Expand a group in the sidebar or press **⌘F** and search for a tool. Try “Do
 
 Choose **Quick Scan** in Smart Care to check old caches and logs, closed browsers’ caches, startup items, launch agents and running apps locally. You can review the results without scanning personal folders, finding duplicates or going online. **Run Smart Scan** starts the full Deep Scan directly.
 
-**Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. After Quick finishes or a manual Deep Scan is interrupted, only a reminder carries across launches. Continuing starts a fresh scan. Selections and approvals never carry over to a new scan.
+During a manual Deep Scan, inspect completed checks and mark individual cache and log items while the rest of the scan continues. The early list is provisional. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards the draft.
+
+**Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Stop & Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. After Quick finishes or a manual Deep Scan is interrupted, only a reminder carries across launches. Continuing starts a fresh scan. Selections and approvals never carry over to a new scan.
 
 Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
 
@@ -117,7 +119,7 @@ Use **Run Selected** to inspect the full list before confirming. Activity compar
 | System Monitor → Running Apps | Review performance incidents, rank disk writers, inspect helpers, check responsiveness or request a normal quit. |
 | System Monitor → Network | See current upload and download rates, recent peaks, a one-minute graph and session totals. Click the transfer rates in the menu bar popover to open this view. |
 | System Monitor → Health | Check alerts, battery condition, cycle count and maximum capacity when available. Choose a free-space threshold and optionally enable or snooze macOS notifications. |
-| System Monitor → Alert Inbox | Opt into local summaries of low space, thermal pressure, ClamAV findings, signature changes, monitoring gaps and scheduled update checks. |
+| System Monitor → Alert Inbox | Opt into local summaries of storage, CPU, memory, thermal and app incidents, ClamAV findings, signature changes, coverage gaps and scheduled update checks. |
 | System Monitor → Storage | Investigate what uses space now, compare folder growth and track free space. Click the menu bar storage meter to open this view. |
 | Menu bar | Click the CPU percentage for the top apps by memory, CPU or disk writes, free space, network activity, thermal state and battery level. **Open Monitor** brings back the dashboard. |
 | Activity | Review results by cleanup session, filter failures and use Recovery Center to put back eligible files and folders. |
@@ -413,7 +415,9 @@ macOS notifications are off by default. Enable them under **System Monitor → H
 
 In **System Monitor → Alert Inbox**, turn on **Keep alerts on this Mac** to retain one summary per category. This is optional and does not enable monitoring or register a helper. Each summary contains its category, time, source and review state. File paths, app names and threat details stay out of the inbox. Choose a warning’s action to review current readings or run the relevant check. A signature change by itself cannot identify malware.
 
-**Snooze 1 hr** pauses that category. **Acknowledge** dismisses the summary without resolving a protection finding. A new detection can require review again. Turn off the inbox and confirm to clear its summaries and disable delivery after quit. Original findings, scan settings, ordinary health notifications and quarantine remain independent.
+You can keep local alerts with macOS notifications off. Rapid free-space loss and unusual growth use Storage history. CPU, memory and app incidents use readings while TidyBeacon is open. Automatic response checks require a separate opt-in and existing Accessibility permission. Two timeouts are a reason to investigate. They do not prove the app has stopped responding.
+
+**Snooze 1 hr** pauses that category. **Acknowledge** dismisses the summary without resolving a protection finding. An escalation can reopen a warning once during the same episode. A new detection can require review again. An ended warning records when the condition was last checked and no longer observed. It cannot establish the cause. Turn off the inbox and confirm to clear its summaries and disable delivery after quit. Original findings, scan settings, ordinary health notifications and quarantine remain independent.
 
 **Notify me after quitting TidyBeacon** is a separate opt-in. It requires an enabled, approved protection helper and notification permission in Health and macOS. While signed in, an eligible background pass can send one generic notice linking back to the inbox. Notices are limited to once per category per hour. Open the inbox for incomplete coverage or delivery warnings. A quiet inbox cannot establish that a check ran or that your Mac is clean.
 
@@ -491,7 +495,7 @@ Open **Scan Options → File locations** to choose Downloads (the default), Desk
 
 Use **Observations** to inspect brief spikes and short histories without counting them as findings. Gaps over 10 seconds restart the timeline. If there’s little history, keep TidyBeacon open and retry the running apps check after a minute. **Review** gives the duration, recent Mac CPU and memory pressure where available, plus advice for each app. **Live Details** checks the original process identity again before opening its timeline. Smart Scan never quits an app. Quit requests in the monitor still require confirmation.
 
-Choose **Review Tasks** after a manual Smart Scan. Nothing starts selected. **Select Recommended** chooses eligible app caches and logs at least 30 days old. Choose browser caches, installers, Xcode data, Mail downloads and personal files individually. Review the retained copy before selecting exact duplicates. For similar images, compare the separate file report and keep at least one image per group.
+Choose **Review Tasks** after a manual Smart Scan. Only your rechecked choices from **Early review** can arrive selected. **Select Recommended** chooses eligible app caches and logs at least 30 days old. Choose browser caches, installers, Xcode data, Mail downloads and personal files individually. Review the retained copy before selecting exact duplicates. For similar images, compare the separate file report and keep at least one image per group.
 
 Under **Maintenance**, choose eligible user startup helpers to disable or refresh ClamAV signatures if configured. A refresh goes online. Disabling a helper changes its future launch setting and can interrupt backups or syncing. Reverse it in Background Items. Under **Updates**, select eligible Homebrew and publisher upgrades together. Save work and quit affected apps first. Other channels stay in App Updates.
 
@@ -596,9 +600,11 @@ Select **App size** to measure bundles or **Total footprint** to include identif
 
 Quit affected apps first. Check apps in the list to review a batch or open one for **Uninstall** or **Reset App**. Review all paths before confirming. Uninstall moves each app first and leaves its related files alone if that move fails. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Before emptying Trash, use [Recovery Center](#recovery-center) for eligible items or review them in Finder.
 
-Related items start unchecked. TidyBeacon checks for exact bundle-ID paths, other copies, related app identifiers and changes to the reviewed data. It withholds cleanup when it cannot establish ownership. Eligible items include caches, logs, preferences and recognized graphics or code caches in Application Support. Other support data, sandbox containers, documents and system components remain protected. Use the vendor’s uninstaller for software with privileged helpers or extensions.
+Related items start unchecked. TidyBeacon checks for exact bundle-ID paths, other copies, related app identifiers and changes to the reviewed data. It withholds cleanup when it cannot establish ownership. Eligible items include caches, logs, preferences and recognized graphics or code caches in Application Support. Whole containers, shared group data, documents and system components remain protected. Use the vendor’s uninstaller for software with privileged helpers or extensions.
 
 App Manager, Advanced Cleanup, Smart Scan and Leftovers share a catalog of named Application Support folders for Slack, Visual Studio Code, Code Insiders, Discord, Obsidian, Figma, Notion, Postman and GitHub Desktop. App Manager requires the exact bundle ID, a verified signed installation, a matching cache layout and unambiguous ownership for those caches. A recognizable folder name alone grants no access. Quit related helpers too. Advanced Cleanup and Smart Scan apply their age, content and file-use checks. Manual Leftovers can show named matches for inspection only.
+
+App Manager also recognizes named caches for Signal, Element, Zulip and Insomnia. For a signed sandboxed app, it checks the sandbox entitlement and exact container identity before offering a recognized generated cache inside the app’s private Library. Only folders eligible for in-app recovery qualify under these new rules. A signature check binds the review to that installation. A local ad hoc signature cannot establish the publisher’s identity. Leave unrecognized data in place.
 
 ### Leftovers
 

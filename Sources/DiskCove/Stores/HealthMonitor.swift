@@ -7,7 +7,10 @@ import UserNotifications
 final class HealthMonitor {
     private let defaults: UserDefaults
     @ObservationIgnored private var helper: BackgroundProtection?
-    private(set) var inbox: AlertInbox?
+    private(set) var inbox: AlertInbox? {
+        didSet { if inbox == nil { inboxIncidents.removeAll() } }
+    }
+    @ObservationIgnored private(set) var inboxIncidents = [AlertInbox.Kind: UUID]()
     private(set) var inboxProblem: String?
 
     func loadInbox(_ helper: BackgroundProtection) {
@@ -34,8 +37,7 @@ final class HealthMonitor {
     }
 
     private func due(_ issue: HealthSignal) -> Bool {
-        guard let kind = AlertInbox.Kind(issue), let inbox else { return true }
-        return inbox.due(kind)
+        inbox?.due(AlertInbox.Kind(issue)) ?? true
     }
 
     private func markPosted(_ kinds: [AlertInbox.Kind]) {
@@ -103,12 +105,6 @@ final class HealthMonitor {
         didSet { defaults.set(pausedUntil, forKey: "healthPausedUntil") }
     }
 
-    var growth: String? {
-        didSet {
-            if oldValue == nil && growth != nil { growthSince = .now }
-            if growth == nil { growthSince = nil }
-        }
-    }
     private var growthSince: Date?
     private(set) var liveReadings = [MacHealth.Item]()
     private(set) var observedChanges = MacHealth.Changes()
@@ -167,7 +163,7 @@ final class HealthMonitor {
     }
 
     func check(_ sample: MacSample, freeBytes: Int64?, diskUpdated: Date?, volume: UUID?,
-               rapid: StorageTrend.Pace.Warning?, now: Date = .now) {
+               trends: StorageTrends, now: Date = .now) {
         latest = sample
         if quit != nil { compareQuit(sample) }
         watch.sample(at: now, freeBytes: freeBytes, reserve: reserve, cpu: sample.cpu, thermal: sample.thermal,
@@ -179,21 +175,25 @@ final class HealthMonitor {
             saveTimeline()
         }
         if watch.active != active { active = watch.active }
-        if var next = inbox {
-            if freeBytes != nil { next.observe(.storage, active: active[.storage] != nil, helper: false, at: now) }
-            next.observe(.thermal, active: active[.thermal] != nil, helper: false, at: now)
-            saveInbox(next)
-        }
         liveReadings = MacHealth.live(alerts: Set(active.keys), cpu: sample.cpu, heat: sample.thermal,
                                       pressure: pressureLevel, sampleDate: sample.date, free: freeBytes,
                                       diskDate: diskUpdated, reserve: reserve)
         observedChanges.observe(liveReadings, reserve: reserve, volume: volume, at: now)
+        let rapid = trends.rapid
+        let growth: Bool? = trends.recording && trends.current != nil ? trends.alert != nil : nil
+        if let growth { growthSince = growth ? (growthSince ?? now) : nil }
+        if var next = inbox {
+            next.observeHealth(liveReadings, rapid: rapid, growth: growth, at: now)
+            saveInbox(next)
+        }
         if abs(now.timeIntervalSince(processes?.date ?? .distantPast)) >= 3 { refreshProcesses() }
         if let rapid {
-            notify("rapidStorage", title: "Free space is falling quickly", body: rapid.estimate, since: rapid.since)
-        } else if growth != nil, let growthSince {
+            notify("rapidStorage", title: "Free space is falling quickly", body: rapid.estimate, since: rapid.since,
+                   tracked: .rapidStorage, authorized: { trends.rapid != nil })
+        } else if growth == true, let growthSince {
             notify("growth", title: "Storage growth",
-                   body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince)
+                   body: "Review recent increases and open the matching cleanup tools in Storage.", since: growthSince,
+                   tracked: .growth, authorized: { trends.recording && trends.alert != nil })
         }
         guard notifications, !posting, !active.isEmpty else { return }
         let pending = watch.notices(at: now, pausedUntil: pausedUntil, lastSent: lastSent).filter { due($0) }
@@ -326,13 +326,21 @@ final class HealthMonitor {
                     saveHistory()
                 }
             }
+            guard inbox != nil || (notifications && !paused) else { return }
+            let eligible = incidents.alerts(in: report, preferences: appAlerts) { $0.alertKey }
+            if var next = inbox {
+                for (issue, _) in eligible.reversed() { inboxIncidents[AlertInbox.Kind(issue)] = issue.id }
+                next.observeApps(eligible.map(\.issue), at: report.date)
+                saveInbox(next)
+            }
             guard notifications, !paused else { return }
-            for issue in incidents.active {
-                guard let app = incidents.liveApp(for: issue.id, in: report),
-                      let key = app.alertKey, !appAlerts.isSilenced(key, at: report.date) else { continue }
+            var queued = Set<AlertInbox.Kind>()
+            for (issue, key) in eligible {
+                let kind = AlertInbox.Kind(issue)
+                if inbox != nil, !queued.insert(kind).inserted { continue }
                 notify("appLoad." + key, title: "\(issue.name) · \(issue.reason.rawValue)",
                        body: "Review this app’s activity and helpers in Running Apps.",
-                       since: issue.before.date, incident: issue.id)
+                       since: issue.before.date, incident: issue.id, tracked: kind)
             }
         }
     }
@@ -364,19 +372,22 @@ final class HealthMonitor {
     func togglePause() { pausedUntil = paused ? .distantPast : Date.now + 3600 }
 
     func notify(_ key: String, title: String, body: String, since: Date, incident: UUID? = nil,
-                newOffer: Bool = false, authorized: @escaping @MainActor () -> Bool = { true }) {
+                newOffer: Bool = false, tracked: AlertInbox.Kind? = nil,
+                authorized: @escaping @MainActor () -> Bool = { true }) {
         guard authorized() else { return }
         let category: AlertInbox.Kind? = switch key {
         case "malware": .malware
         case "versions": .updates
         case "integrity": .integrity
         case "malwareUnavailable", "signatures": .coverage
-        default: nil
+        default: tracked
         }
         if let category, var next = inbox {
-            next.observe(category, active: true, helper: false, at: since, newOffer: newOffer)
-            saveInbox(next)
-            if !next.due(category) { return }
+            if tracked == nil {
+                next.observe(category, active: true, helper: false, at: since, newOffer: newOffer)
+                saveInbox(next)
+            }
+            guard inbox?.due(category) == true else { return }
         }
         guard notifications, !paused else { return }
         if let last = lastSent[key], last >= since || Date.now.timeIntervalSince(last) < 3600 { return }
@@ -387,7 +398,8 @@ final class HealthMonitor {
             if let category, inbox?.due(category) == false { lastSent[key] = nil; return }
             let content = UNMutableNotificationContent()
             if let incident {
-                guard incidents.active.contains(where: { $0.id == incident }),
+                guard tracked != .unresponsive || (automaticResponses && AXIsProcessTrusted()),
+                      incidents.active.contains(where: { $0.id == incident }),
                       let app = incidents.liveApp(for: incident, in: processes), let id = app.alertKey,
                       key == "appLoad." + id, !appAlerts.isSilenced(id, at: .now) else {
                     lastSent[key] = nil
@@ -451,7 +463,7 @@ final class HealthMonitor {
         do {
             try await UNUserNotificationCenter.current().add(request)
             watch.didPost(issues)
-            markPosted(issues.compactMap { AlertInbox.Kind($0) })
+            markPosted(issues.map { AlertInbox.Kind($0) })
             for issue in issues { lastSent[issue.rawValue] = Date() }
             defaults.set(lastSent, forKey: "lastHealthNotifications")
             problem = nil

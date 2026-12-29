@@ -115,7 +115,7 @@ final class CareScanTests: XCTestCase {
         }
         let result = try await Self.scan(home, preview: preview) { stage, _ in
             if stage == "Comparing file contents" {
-                XCTAssertEqual(checks.withLock { $0.map(\.id) }, [.cleanup, .files])
+                XCTAssertEqual(checks.withLock { $0.map(\.id) }, [.cleanup, .browser, .files])
             }
         }
         let received = checks.withLock { $0 }
@@ -130,6 +130,78 @@ final class CareScanTests: XCTestCase {
         checks.withLock { $0 = [] }
         _ = try await Self.scan(home, retry: (result, .duplicates), preview: preview)
         XCTAssertEqual(checks.withLock { $0.map(\.id) }, [.files, .duplicates])
+    }
+
+    func testDeepReviewPrecedesComparisonsAndSurvivesAnUnavailableCatalog() async throws {
+        let home = try prepare()
+        let cache = home.appending(path: "Library/Caches/old.data")
+        let log = home.appending(path: "Library/Logs/old.log")
+        let old = Date(timeIntervalSince1970: 1)
+        for path in [cache, log, home.appending(path: "Downloads/older.pkg")] {
+            try Data(repeating: 1, count: 4096).write(to: path)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: path.path)
+        }
+        let early = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        let options = CareOptions(includeUpdates: true)
+        let catalog = AppCatalog {
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(early.withLock { $0.map(\.id) }, [.caches, .logs, .browser])
+            try Data(repeating: 2, count: 4096).write(to: cache, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: cache.path)
+            throw URLError(.notConnectedToInternet)
+        }
+        let care = try await Self.scan(home, options: options, catalog: catalog, preview: { preview in
+            if case .review(let section) = preview { early.withLock { $0.append(section) } }
+        }) { phase, _ in
+            if phase == Kind.logs.rawValue { XCTAssertEqual(early.withLock { $0.map(\.id) }, [.caches]) }
+            if phase == "Comparing file contents" {
+                XCTAssertEqual(early.withLock { $0.map(\.id) }, [.caches, .logs, .browser])
+            }
+        }
+        XCTAssertEqual(Set(care.checks.filter { $0.status != .off }.map(\.id)), options.enabledChecks)
+        XCTAssertEqual(care.checks.first { $0.id == .updates }?.status, .unavailable)
+        let sections = early.withLock { $0 }
+        let browser = try XCTUnwrap(sections.first { $0.id == .browser }?.items.first)
+        let copy = try XCTUnwrap(care.cleanup.sections.first { $0.id == .copies }?.items.first)
+        let keeper = try XCTUnwrap(copy.keeper)
+        var draft = Dictionary(uniqueKeysWithValues: sections.flatMap(\.items).map { ($0.url, $0.bytes) })
+        XCTAssertEqual(draft.count, 3)
+        draft[copy.url] = copy.bytes
+        draft[keeper.url] = keeper.allocated
+        let browsers = BrowserStorage(home: home)
+        let picks = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }
+        let logBytes = try XCTUnwrap(draft[log])
+        XCTAssertEqual(picks, [log: logBytes, browser.url: browser.bytes])
+        XCTAssertEqual(care.cleanup.plan(selecting: Set(picks.keys))?.count, 2)
+        let running = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { $0 == "com.google.Chrome" }
+        XCTAssertEqual(Set(running.keys), [log])
+        try Data(repeating: 2, count: 4096).write(to: browser.url.appending(path: "item"), options: .atomic)
+        let changed = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }
+        XCTAssertEqual(changed, [log: logBytes])
+        let ignored = try await Self.scan(home, ignoring: IgnoreList(paths: [log.path]))
+        XCTAssertTrue(try ignored.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }.isEmpty)
+        try FileManager.default.removeItem(at: browser.url)
+        let missing = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }
+        XCTAssertEqual(missing, [log: logBytes])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: log.path))
+    }
+
+    func testQuickAndRetryNeverStageEarlyChoicesAndDeepCancellationDiscardsReview() async throws {
+        let home = try prepare()
+        let noReview: @Sendable (ScanPreview) -> Void = {
+            if case .review = $0 { XCTFail("Unexpected early review") }
+        }
+        let quick = try await Self.scan(home, options: .quick, preview: noReview)
+        XCTAssertEqual(Set(quick.checks.map(\.id)), CareOptions.quick.enabledChecks)
+        let deep = try await Self.scan(home)
+        _ = try await Self.scan(home, retry: (deep, .browser), preview: noReview)
+        let task = Task {
+            try await Self.scan(home, preview: {
+                if case .review = $0 { withUnsafeCurrentTask { $0?.cancel() } }
+            })
+        }
+        do { _ = try await task.value; XCTFail("Cancelled early review returned a report") }
+        catch is CancellationError {}
     }
 
     func testCancellationAtFirstCompletedCheckReturnsNoReview() async throws {
@@ -189,6 +261,7 @@ final class CareScanTests: XCTestCase {
         let downloads = home.appending(path: "Downloads", directoryHint: .isDirectory)
         for (roots, status) in [([downloads, blocked], CareStatus.partial), ([blocked], .unavailable), ([], .off)] {
             let care = try await Self.scan(home, options: .init(fileFolders: roots, includeSimilar: true))
+            XCTAssertEqual(Set(care.checks.filter { $0.status != .off }.map(\.id)), care.options.enabledChecks)
             for tool in [CareTool.files, .duplicates, .similar] {
                 XCTAssertEqual(care.checks.first { $0.id == tool }?.status, status)
             }

@@ -37,6 +37,9 @@ final class AlertInboxTests: XCTestCase {
         box.observe(.updates, active: true, helper: false, at: earlier + 3602, newOffer: true)
         XCTAssertEqual(box.entries.count, 1)
         XCTAssertTrue(box.due(.updates))
+        for kind in [AlertInbox.Kind.cpu, .memory, .rapidStorage, .growth, .appLoad, .unresponsive] {
+            box.observe(kind, active: true, helper: false, at: earlier + 3603)
+        }
         struct Legacy: Codable { let entries: [AlertInbox.Entry]; let afterQuit, deliveryFailed: Bool }
         let legacy = try JSONDecoder().decode(Legacy.self, from: JSONEncoder().encode(box))
         XCTAssertTrue(legacy.entries.isEmpty)
@@ -47,6 +50,52 @@ final class AlertInboxTests: XCTestCase {
             return true
         }) { XCTFail("The helper must not deliver app update alerts") }
         XCTAssertEqual(try helper.inbox(), box)
+        try check(helper, home)
+        let rewritten = try XCTUnwrap(helper.inbox())
+        XCTAssertEqual(rewritten.entries.filter { !$0.fromHelper }, box.entries)
+        XCTAssertEqual(Set(rewritten.entries.filter(\.fromHelper).map(\.kind)), [.storage, .thermal, .coverage])
+        let oldReader = try JSONDecoder().decode(Legacy.self, from: JSONEncoder().encode(rewritten))
+        XCTAssertEqual(oldReader.entries, rewritten.entries.filter(\.fromHelper))
+    }
+
+    func testLiveEscalationReopensReviewOnceWithoutRepeatingNotificationsOrBreakingSnooze() throws {
+        var inbox = AlertInbox()
+        let start = Date()
+        func sample(_ seconds: TimeInterval, _ pressure: CarePerformance.Pressure, _ cpu: Double?) {
+            let date = start + seconds
+            let readings = MacHealth.live(alerts: cpu == 1 ? [.cpu] : [], cpu: cpu, heat: .nominal,
+                                          pressure: pressure, sampleDate: date, free: nil, diskDate: nil, reserve: .init(60))
+            inbox.observeHealth(readings, rapid: nil, growth: nil, at: date)
+        }
+        sample(0, .warning, 1)
+        let memory = AlertInbox.Kind(HealthSignal.memory)
+        let cpu = AlertInbox.Kind(HealthSignal.cpu)
+        XCTAssertEqual(Set(inbox.entries.map(\.kind)), [memory, cpu])
+        inbox.sent([memory], at: start)
+        inbox.acknowledge(try XCTUnwrap(inbox.entries.first { $0.kind == memory }))
+        inbox.snooze(try XCTUnwrap(inbox.entries.first { $0.kind == cpu }), at: start)
+        let first = inbox
+        sample(1, .unknown, nil)
+        XCTAssertEqual(inbox, first)
+        sample(2, .critical, 1)
+        let escalated = try XCTUnwrap(inbox.entries.first)
+        XCTAssertEqual(escalated.kind, memory)
+        XCTAssertEqual(escalated.urgentAt, start + 2)
+        XCTAssertTrue(escalated.pending(at: start + 3))
+        XCTAssertFalse(inbox.due(memory, at: start + 3601))
+        XCTAssertFalse(inbox.due(cpu, at: start + 3))
+        inbox.acknowledge(escalated)
+        sample(4, .warning, 1)
+        sample(5, .critical, 1)
+        XCTAssertTrue(try XCTUnwrap(inbox.entries.first).acknowledged)
+        sample(6, .normal, 0.5)
+        XCTAssertTrue(inbox.entries.allSatisfy { !$0.active && $0.endedAt == start + 6 })
+        sample(5, .critical, 1)
+        XCTAssertFalse(inbox.entries.contains(where: \.active))
+        sample(7, .warning, 1)
+        XCTAssertEqual(inbox.entries.count, 2)
+        XCTAssertTrue(inbox.entries.allSatisfy { $0.active && $0.urgentAt == nil && !$0.acknowledged })
+        XCTAssertTrue(inbox.due(cpu, at: start + 3600))
     }
 
     func testEpisodesSnoozeAcknowledgementAndFutureFindings() throws {
@@ -66,8 +115,11 @@ final class AlertInboxTests: XCTestCase {
         XCTAssertFalse(box.due(.thermal, at: now + 7199))
         XCTAssertTrue(box.due(.thermal, at: now + 7200))
         box.observe(.malware, active: true, helper: true, at: now)
-        let finding = try XCTUnwrap(box.entries.first)
+        // An older helper finding can arrive after a more recent thermal reading.
+        XCTAssertEqual(box.entries.map(\.kind), [.thermal, .malware])
+        let finding = try XCTUnwrap(box.entries.first { $0.kind == .malware })
         box.acknowledge(finding)
+        XCTAssertTrue(box.due(.thermal, at: now + 7200))
         box.observe(.malware, active: true, helper: true, at: now)
         XCTAssertFalse(box.due(.malware, at: now + 7200))
         box.observe(.malware, active: true, helper: false, at: now + 10)

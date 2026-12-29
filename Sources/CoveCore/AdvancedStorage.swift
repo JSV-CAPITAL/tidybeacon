@@ -110,11 +110,12 @@ public struct AdvancedStorage: Sendable {
         return .cargo
     }
 
-    func safe(_ dir: URL) -> Bool {
+    func safe(_ dir: URL, privateFolders: Bool = false) -> Bool {
         guard dir.pathComponents.starts(with: home.pathComponents), let base = directoryInfo(home) else { return false }
         var current = dir
         while current.pathComponents.count > home.pathComponents.count {
             guard let info = directoryInfo(current), info.st_uid == getuid(), info.st_dev == base.st_dev,
+                  !privateFolders || info.st_mode & 0o022 == 0,
                   info.st_flags & UInt32(SF_DATALESS | UF_IMMUTABLE | SF_IMMUTABLE) == 0,
                   metadata(current.appending(path: ".git")) == nil, errno == ENOENT else { return false }
             current.deleteLastPathComponent()
@@ -176,7 +177,7 @@ public struct AdvancedStorage: Sendable {
             guard cacheLayout(url, kind: kind) else { return nil }
             label = "\(kind.rawValue) · \(url.lastPathComponent)"
         }
-        guard let item = try ToolItem.capture(url, label: label, accepting: oldAndPrivate), (item.bytes ?? 0) > 0,
+        guard let item = try ToolItem.capture(url, label: label, accepting: { _, entry in oldAndPrivate(entry) }), (item.bytes ?? 0) > 0,
               let end = metadata(url), Stamp(info) == Stamp(end) else { return nil }
         return item
     }

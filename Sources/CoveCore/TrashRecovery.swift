@@ -29,7 +29,7 @@ public struct TrashRecovery: Identifiable, Sendable {
         guard safe(ticket.name), ticket.size > 0 else { return nil }
         if let owner = ticket.app {
             guard let original = owner.destination(path, home: home),
-                  AppRecovery.inventory(home).inSupport(original) == (ticket.support != nil),
+                  AppRecovery.inventory(home).inCacheRoot(original) == (ticket.support != nil),
                   ticket.name.rangeOfCharacter(from: .controlCharacters) == nil,
                   original.hasDirectoryPath ? ticket.tree?.count == 32 : ticket.tree == nil,
                   path != owner.path || ticket.tree == owner.tree else { return nil }
@@ -285,7 +285,7 @@ public struct TrashRecovery: Identifiable, Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .cache: "The original Application Support folder changed or the cache layout is no longer recognized."
+            case .cache: "The original support folder or container changed, or the cache layout is no longer recognized."
             case .app: "Couldn’t verify the original app, signature or ownership. Restore the app first or review in Finder."
             case .unverified: "Put Back couldn’t be verified. Check the original location and Trash in Finder before retrying."
             case .ignored: "The item or its location is on the Ignore List."
