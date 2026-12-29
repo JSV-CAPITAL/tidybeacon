@@ -81,7 +81,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         get { diskHistory == true }
         set {
             diskHistory = newValue ? true : nil
-            if !newValue { folderRoots = nil }
+            if !newValue { folderRoots = nil; resourceFolders = nil }
         }
     }
     // Consent is per preset and original directory. Never persist a custom path here.
@@ -89,9 +89,23 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     private(set) var folderRoots: [TrackedFolder: Stamp]?
     public var measuredFolders: Set<TrackedFolder> { Set((folderRoots ?? [:]).keys) }
 
+    private(set) var resourceFolders: Set<TrackedFolder>?
+    public var detailedFolders: Set<TrackedFolder> { resourceFolders ?? [] }
+
+    public mutating func setResourceTracking(_ folder: TrackedFolder, enabled: Bool) throws {
+        if enabled {
+            guard folder.managed, measuredFolders.contains(folder) else { throw CocoaError(.featureUnsupported) }
+            resourceFolders = detailedFolders.union([folder])
+        } else {
+            resourceFolders?.remove(folder)
+            if resourceFolders?.isEmpty == true { resourceFolders = nil }
+        }
+    }
+
     public mutating func setMeasurement(_ folder: TrackedFolder, enabled: Bool,
                                         home: URL, ignoring rules: IgnoreList) throws {
         if !enabled {
+            try setResourceTracking(folder, enabled: false)
             folderRoots?[folder] = nil
             if folderRoots?.isEmpty == true { folderRoots = nil }
             return
@@ -105,6 +119,11 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         else { throw CocoaError(.fileReadNoPermission) }
         if folderRoots == nil { folderRoots = [:] }
         folderRoots?[folder] = Stamp(root)
+    }
+
+    func acceptsDetails(_ readings: [BackgroundResources], at date: Date) -> Bool {
+        readings.count <= Self.folderLimit && Set(readings.map(\.folder)).count == readings.count &&
+            readings.allSatisfy { $0.valid(for: self, at: date) }
     }
 
     func accepts(_ readings: [StorageTrend.Measurement], at date: Date) -> Bool {
@@ -124,7 +143,8 @@ public struct AlertInbox: Codable, Sendable, Equatable {
 
     func sampleFolder(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
                       started: Date, preflight: Bool = false, subfolder: URL? = nil, entryLimit: Int = 50_000,
-                      budget: Duration = .seconds(4)) throws -> StorageTrend.Measurement {
+                      budget: Duration = .seconds(4),
+                      detail: ((BackgroundResources) -> Void)? = nil) throws -> StorageTrend.Measurement {
         typealias Issue = SpaceInventory.CoverageIssue
         try Task.checkCancellation()
         let pinned = folderRoots?[folder]
@@ -151,17 +171,33 @@ public struct AlertInbox: Codable, Sendable, Equatable {
               root.st_flags & UInt32(SF_DATALESS) == 0 else { throw Issue.unsupported }
         let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: deadline)
         let inventory: SpaceInventory
-        do { inventory = try SpaceInventory(url, home: home, rules: rules, aggregate: limit) { _, _ in } }
-        catch SpaceInventory.Failure.changed { throw Issue.changed }
+        let tracking = !preflight && detail != nil && detailedFolders.contains(folder) ? folder : nil
+        func record(_ resources: EnvironmentSnapshot?, partial: Bool, end: Date) throws {
+            guard let tracking, let resources, let detail else { return }
+            try Task.checkCancellation()
+            guard began <= end, end.timeIntervalSince(started) <= 20 else { throw Issue.unaligned }
+            guard directoryInfo(url).map(Stamp.init) == limit.root else { throw Issue.changed }
+            detail(BackgroundResources(tracking, root: pinned ?? limit.root, snapshot: resources,
+                                       date: sample + end.timeIntervalSince(started), partial: partial))
+        }
+        do {
+            inventory = try SpaceInventory(url, home: home, rules: rules, aggregate: limit, tracking: tracking) { _, _ in }
+        } catch let failure as SpaceInventory.PartialAggregate {
+            try record(failure.resources, partial: true, end: .now)
+            throw failure.issue
+        } catch SpaceInventory.Failure.changed { throw Issue.changed }
         catch is SpaceInventory.Failure { throw Issue.inaccessible }
         try Task.checkCancellation()
         let end = Date.now
+        guard directoryInfo(url).map(Stamp.init) == limit.root, directoryInfo(preset).map(Stamp.init) == Stamp(parent)
+        else { throw Issue.changed }
+        let expired = ContinuousClock.now > deadline
+        try record(inventory.resources, partial: expired || inventory.protected > 0 || inventory.skipped > 0 ||
+                    inventory.ignored > 0, end: end)
         guard inventory.ignored == 0 else { throw Issue.excluded }
         guard inventory.protected == 0 else { throw Issue.unsupported }
         guard inventory.skipped == 0 else { throw Issue.inaccessible }
-        guard directoryInfo(url).map(Stamp.init) == limit.root, directoryInfo(preset).map(Stamp.init) == Stamp(parent)
-        else { throw Issue.changed }
-        guard ContinuousClock.now <= deadline else { throw Issue.timeLimit }
+        guard !expired else { throw Issue.timeLimit }
         guard began <= end, end.timeIntervalSince(started) <= 20 else { throw Issue.unaligned }
         return StorageTrend.Measurement(folder: target, date: sample + end.timeIntervalSince(started),
                                         bytes: inventory.measured, root: preflight ? limit.root : pinned ?? limit.root,
@@ -171,7 +207,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     // Keep the legacy layout when reading summaries during migration.
     private enum CodingKeys: String, CodingKey {
         case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss, diskHistory
-        case folderRoots
+        case folderRoots, resourceFolders
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
@@ -197,6 +233,8 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         (!keepDiskHistory || warnOnDiskLoss) &&
             (folderRoots == nil || (keepDiskHistory && (1...Self.folderLimit).contains(measuredFolders.count)
                 && measuredFolders.isSubset(of: TrackedFolder.presets))) &&
+            (resourceFolders == nil || (!detailedFolders.isEmpty && detailedFolders.isSubset(of: measuredFolders)
+                && detailedFolders.allSatisfy(\.managed))) &&
             !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&
             liveEntries?.contains { !$0.kind.liveOnly || $0.fromHelper } != true &&
             (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&

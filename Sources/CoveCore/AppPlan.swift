@@ -78,20 +78,25 @@ extension Applications {
 public final class AppRemoval: Identifiable, Sendable {
     public let app: InstalledApp
     public let url: URL
-    public let id = UUID()
+    public let id: UUID
 
-    init(app: InstalledApp, url: URL) {
+    init(app: InstalledApp, url: URL, id: UUID = UUID()) {
         self.app = app
         self.url = url
+        self.id = id
     }
 
     public func isCurrent(in apps: Applications) -> Bool {
         let trash = apps.home.appending(path: ".Trash", directoryHint: .isDirectory)
-        guard url.deletingLastPathComponent().path == trash.path,
+        guard apps.roots.contains(where: { $0.path == app.url.deletingLastPathComponent().path }),
+              directoryInfo(app.url.deletingLastPathComponent()) != nil,
+              url.deletingLastPathComponent().path == trash.path,
               let bin = directoryInfo(trash), bin.st_uid == getuid(),
               metadata(app.url) == nil, errno == ENOENT,
-              let trashed = apps.inspect(url), trashed.bundleID == app.bundleID,
-              trashed.plistStamp == app.plistStamp else { return false }
+              let owner = directoryInfo(url), owner.st_uid == getuid(),
+              let trashed = apps.inspect(url), trashed.blocked == nil, trashed.bundleID == app.bundleID,
+              trashed.plistStamp == app.plistStamp,
+              app.executableStamp == nil || trashed.executableStamp == app.executableStamp else { return false }
         let old = app.directoryStamp
         let current = trashed.directoryStamp
         return current.inode == old.inode && current.device == old.device &&
@@ -108,35 +113,22 @@ extension Applications {
         }
         guard !missing.isEmpty else { return [] }
         let trash = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        guard !ignored.contains(trash) else { return [] }
         guard let info = directoryInfo(trash), info.st_uid == getuid() else { throw CocoaError(.fileReadNoPermission) }
         let files = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: [])
         var found = [AppRemoval]()
         for url in files where url.pathExtension.lowercased() == "app" && !ignored.overlaps(url) {
             try Task.checkCancellation()
-            guard let info = metadata(url),
-                  let app = missing.first(where: { $0.directoryStamp.inode == info.st_ino && $0.directoryStamp.device == info.st_dev })
+            guard let info = metadata(url) else {
+                if errno == ENOENT { continue }
+                throw CocoaError(.fileReadNoPermission)
+            }
+            guard let app = missing.first(where: { $0.directoryStamp.inode == info.st_ino && $0.directoryStamp.device == info.st_dev })
             else { continue }
             let removal = AppRemoval(app: app, url: url)
             if removal.isCurrent(in: self) { found.append(removal) }
+            else if info.st_mode & S_IFMT == S_IFDIR, inspect(url) == nil { throw CocoaError(.fileReadNoPermission) }
         }
-        return found
-    }
-}
-
-public struct AppWatchInventory: Sendable {
-    private var roots = [Stamp?]()
-    private var previous = [InstalledApp]()
-
-    public init() {}
-
-    public mutating func poll(_ apps: Applications, ignoring ignored: IgnoreList) throws -> [AppRemoval] {
-        // The monitored app bundles are direct children. Avoid reopening every plist on an idle Mac.
-        let stamps = apps.roots.map { directoryInfo($0).map(Stamp.init) }
-        guard stamps != roots else { return [] }
-        let current = try apps.scan().apps
-        let found = try apps.removals(since: previous, current: current, ignoring: ignored)
-        previous = current
-        roots = stamps
         return found
     }
 }

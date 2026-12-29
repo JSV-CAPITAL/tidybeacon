@@ -44,28 +44,75 @@ public struct StorageTimeline: Sendable {
         private let reserveBytes: Int64
         public private(set) var measuredFolders: Set<TrackedFolder>?
         fileprivate var totals: [StorageTrend.Measurement]?
+        private(set) var resources: [BackgroundResources]?
+
+        public struct ManagedChange: Identifiable, Sendable {
+            public var id: String { folder.rawValue + token.base64EncodedString() }
+            let token: Data
+            public let folder: TrackedFolder
+            public let before, low: Int64
+            public let from, to: Date
+            public var change: Int64 { low - before }
+        }
+
+        public var hasManagedReadings: Bool { resources?.isEmpty == false }
+
+        // These are a breakdown of observed allocations, never additions to folder totals.
+        public var managedChanges: [ManagedChange] {
+            guard let resources else { return [] }
+            var rows = [ManagedChange]()
+            for start in resources where start.date <= id + 20 {
+                guard let low = resources.first(where: { $0.folder == start.folder && $0.root == start.root &&
+                    $0.date >= event.low.date }) else { continue }
+                for item in low.entries {
+                    guard let prior = start.entries.first(where: { $0.id == item.id }) else { continue }
+                    rows.append(.init(token: item.id, folder: low.folder, before: prior.bytes, low: item.bytes,
+                                      from: start.date, to: low.date))
+                }
+            }
+            return rows.sorted { $0.change == $1.change ? $0.id < $1.id : $0.change > $1.change }
+        }
+
+        public var managedPartial: Bool {
+            guard let resources else { return false }
+            return resources.contains(where: \.partial) || resources.count != Set(resources.map(\.folder)).count * 2 ||
+                resources.reduce(0) { $0 + $1.entries.count } != managedChanges.count * 2
+        }
+
+        mutating func retainDetails(_ allowed: Set<TrackedFolder>) {
+            resources?.removeAll { !allowed.contains($0.folder) }
+            if resources?.isEmpty == true { resources = nil }
+        }
 
         fileprivate var startIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
         fileprivate var lowIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
 
         mutating func captureStart(_ folders: Set<TrackedFolder>, before: [StorageTrend.Measurement],
-                                   issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil) {
+                                   issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil,
+                                   details: [BackgroundResources]? = nil) {
             guard !folders.isEmpty else { return }
             measuredFolders = folders
             startIssues = issues?.filter { folders.contains($0.key) }
             totals = before.filter { folders.contains($0.folder) }
+            resources = details?.filter { folders.contains($0.folder) }
         }
 
         mutating func captureLow(_ readings: [StorageTrend.Measurement],
-                                 issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil) {
+                                 issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil,
+                                 details: [BackgroundResources] = []) {
             guard let measuredFolders else { return }
             lowIssues = issues?.filter { measuredFolders.contains($0.key) }
             let cutoff = id + 20
+            resources?.removeAll { $0.date > cutoff }
+            let eligible = details.filter { measuredFolders.contains($0.folder) }
+            if !eligible.isEmpty { resources = (resources ?? []) + eligible }
+            if resources?.isEmpty == true { resources = nil }
             totals?.removeAll { $0.date > cutoff }
             totals?.append(contentsOf: readings.filter { measuredFolders.contains($0.folder) })
         }
 
         mutating func retainFolders(_ allowed: Set<TrackedFolder>) {
+            retainDetails(allowed)
             measuredFolders?.formIntersection(allowed)
             totals?.removeAll { !allowed.contains($0.folder) }
             startIssues = startIssues?.filter { allowed.contains($0.key) }
@@ -79,9 +126,15 @@ public struct StorageTimeline: Sendable {
         }
 
         func validEvidence(for inbox: AlertInbox?) -> Bool {
-            guard let measuredFolders else { return totals == nil && startIssues == nil && lowIssues == nil }
+            guard let measuredFolders else { return totals == nil && startIssues == nil && lowIssues == nil && resources == nil }
             guard let inbox, let totals, !measuredFolders.isEmpty, measuredFolders.isSubset(of: inbox.measuredFolders),
                   totals.allSatisfy({ measuredFolders.contains($0.folder) }) else { return false }
+            if let resources {
+                let begin = resources.filter { $0.date <= id + 20 }
+                let end = resources.filter { $0.date > id + 20 }
+                guard !resources.isEmpty, resources.allSatisfy({ measuredFolders.contains($0.folder) }),
+                      inbox.acceptsDetails(begin, at: id), inbox.acceptsDetails(end, at: event.low.date) else { return false }
+            }
             let starts = totals.filter { $0.date <= id + 20 }
             let lows = totals.filter { $0.date > id + 20 }
             return startIssues?.keys.allSatisfy(measuredFolders.subtracting(starts.map(\.folder)).contains) != false &&

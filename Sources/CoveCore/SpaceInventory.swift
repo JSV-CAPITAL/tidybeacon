@@ -213,6 +213,12 @@ public struct SpaceInventory: Sendable {
         let deadline: ContinuousClock.Instant
     }
 
+    // A partial walk may identify complete individual resources, never a usable folder total.
+    struct PartialAggregate: Error {
+        let issue: CoverageIssue
+        let resources: EnvironmentSnapshot
+    }
+
     init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
          aggregate: AggregateLimit? = nil,
          tracking: TrackedFolder? = nil, incident: StorageTimeline.Event? = nil,
@@ -251,8 +257,16 @@ public struct SpaceInventory: Sendable {
             SpaceCategory.folder(parts[$1], in: parts[$1 - 1], parent: $0)
         }
         progress("Measuring \(name)", 0)
-        guard let tree = try walk.folder(url, expected: info, category: rootCategory, depth: 0, progress: progress),
-              let end = directoryInfo(url), info.st_dev == end.st_dev, info.st_ino == end.st_ino,
+        let measuredTree: Node?
+        do {
+            measuredTree = try walk.folder(url, expected: info, category: rootCategory, depth: 0, progress: progress)
+        } catch let issue as CoverageIssue where aggregate != nil && tracking != nil {
+            throw PartialAggregate(issue: issue, resources: walk.snapshot)
+        }
+        if walk.linked {
+            throw PartialAggregate(issue: .unsupported, resources: walk.snapshot)
+        }
+        guard let tree = measuredTree, let end = directoryInfo(url), info.st_dev == end.st_dev, info.st_ino == end.st_ino,
               info.st_birthtimespec.tv_sec == end.st_birthtimespec.tv_sec,
               info.st_birthtimespec.tv_nsec == end.st_birthtimespec.tv_nsec else { throw Failure.changed }
         try Task.checkCancellation()
@@ -338,6 +352,7 @@ private struct Walk {
     private static let owner = getuid()
     var snapshot = EnvironmentSnapshot()
     var ambiguous = 0
+    var linked = false
     var largest = LargestFiles()
     var recent = [SpaceInventory.Recent]()
     var recentCount = 0
@@ -457,12 +472,12 @@ private struct Walk {
                 }
                 let kind = SpaceCategory.folder(name, in: url.lastPathComponent, parent: category)
                 if tracking != nil, info.st_uid != Self.owner { skip(folderURL); continue }
-                let prior = ambiguous
+                let prior = ambiguous + protected + ignored + skipped
                 guard let nested = try folder(folderURL, expected: info, category: kind,
                                               depth: depth + 1, progress: progress) else { skip(folderURL); continue }
                 if depth == 0, let tracking, tracking == .runs || tracking == .worktrees {
                     var after = stat()
-                    if prior == ambiguous, tracking.acceptsResource(name),
+                    if prior == ambiguous + protected + ignored + skipped, tracking.acceptsResource(name),
                        fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) == 0, Stamp(after) == Stamp(info) {
                         snapshot.append(name, info: info, bytes: nested.allocated)
                     } else { snapshot.partial = true }
@@ -473,6 +488,16 @@ private struct Walk {
                     folders.consider(nested, in: url)
                 }
             case S_IFREG:
+                if let tracking, tracking != .runs && tracking != .worktrees, depth <= 2,
+                   ["basedisk", "diffdisk", "datadisk", "Docker.raw", "Docker.qcow2"].contains(name) {
+                    let path = (url.pathComponents.suffix(depth) + [name]).joined(separator: "/")
+                    if tracking.acceptsResource(path) {
+                        if info.st_nlink == 1, current.st_uid == Self.owner, info.st_blocks >= 0,
+                           info.st_blocks <= Int64.max / 512 {
+                            snapshot.append(path, info: info, bytes: info.st_blocks * 512)
+                        } else { snapshot.partial = true }
+                    }
+                }
                 if aggregate != nil {
                     guard info.st_nlink == 1, info.st_blocks >= 0, info.st_blocks <= (Int64.max - result.allocated) / 512
                     else { throw SpaceInventory.CoverageIssue.unsupported }
@@ -488,15 +513,6 @@ private struct Walk {
                       info.st_nlink == 1 || links.insert(info.st_ino).inserted else { continue }
                 guard links.count < 1_000_000 else { throw SpaceInventory.Failure.tooMany }
                 let allocated = info.st_blocks * 512
-                if let tracking, tracking != .runs && tracking != .worktrees, depth <= 2,
-                   ["basedisk", "diffdisk", "datadisk", "Docker.raw", "Docker.qcow2"].contains(name) {
-                    let path = (url.pathComponents.suffix(depth) + [name]).joined(separator: "/")
-                    if tracking.acceptsResource(path) {
-                        if info.st_nlink == 1, current.st_uid == Self.owner {
-                            snapshot.append(path, info: info, bytes: allocated)
-                        } else { snapshot.partial = true }
-                    }
-                }
                 let ext = category == nil ? (name as NSString).pathExtension.lowercased() : ""
                 let kind = category ?? SpaceCategory.file(ext)
                 guard allocated <= Int64.max - categories[kind, default: 0] else { throw SpaceInventory.Failure.changed }
@@ -519,7 +535,11 @@ private struct Walk {
                              preview: reviewable ? SpacePreview(info, canPreview: previewable) : nil)
                 largest.consider(child, in: url)
                 if incident != nil { considerRecent(child, info: info, directory: url, eligible: &eligible) }
-            case S_IFLNK where aggregate != nil: throw SpaceInventory.CoverageIssue.unsupported
+            case S_IFLNK where aggregate != nil:
+                guard tracking != nil else { throw SpaceInventory.CoverageIssue.unsupported }
+                // Count owned regular files inside a worktree with links. Never follow or count the links.
+                linked = true
+                continue
             default: continue
             }
             guard child.allocated <= Int64.max - result.allocated else { throw SpaceInventory.Failure.changed }

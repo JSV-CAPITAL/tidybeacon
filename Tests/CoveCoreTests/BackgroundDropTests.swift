@@ -41,6 +41,200 @@ final class BackgroundDropTests: XCTestCase {
         return box
     }
 
+    func testManagedReadingsTrackAllocatedGrowthThroughLowAndForgetOnRevocation() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        let folders: [TrackedFolder] = [.docker, .lima, .colima]
+        var box = try enable(folders, at: home)
+        XCTAssertTrue(box.detailedFolders.isEmpty)
+        XCTAssertThrowsError(try box.setResourceTracking(.downloads, enabled: true))
+        XCTAssertThrowsError(try box.setResourceTracking(.runs, enabled: true))
+        let names = ["Docker.raw", "secret-lima/basedisk", "_disks/secret-profile/datadisk"]
+        let urls = try zip(folders, names).map { folder, name in
+            try box.setResourceTracking(folder, enabled: true)
+            let disk = folder.location(in: home).appending(path: name, directoryHint: .notDirectory)
+            try FileManager.default.createDirectory(at: disk.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 21, count: 4096).write(to: disk)
+            let handle = try FileHandle(forWritingTo: disk)
+            try handle.truncate(atOffset: 4_194_304)
+            try handle.close()
+            return disk
+        }
+        try helper.saveInbox(box, replacing: helper.inbox())
+        try sample(home, 0, 110)
+        let before = try urls.map { try XCTUnwrap(metadata($0)).st_blocks * 512 }
+        for (i, disk) in urls.enumerated() {
+            let handle = try FileHandle(forWritingTo: disk)
+            try handle.write(contentsOf: Data(repeating: 37, count: (i + 1) * 65_536))
+            try handle.close()
+        }
+        try sample(home, 1, 85)
+        let handle = try FileHandle(forWritingTo: urls[2])
+        try handle.write(contentsOf: Data(repeating: 52, count: 524_288))
+        try handle.close()
+        let low = try urls.map { try XCTUnwrap(metadata($0)).st_blocks * 512 }
+        try sample(home, 2, 53)
+        try sample(home, 3, 59)
+        let drop = try XCTUnwrap(helper.status?.diskHistory().first)
+        let rows = drop.managedChanges
+        XCTAssertFalse(drop.managedPartial)
+        // Sparse writes can tie in allocated blocks even when their logical lengths differ.
+        XCTAssertEqual(Set(rows.map(\.folder)), Set(folders))
+        XCTAssertEqual(rows.map(\.change), folders.indices.map { low[$0] - before[$0] }.sorted(by: >))
+        for i in folders.indices {
+            let row = try XCTUnwrap(rows.first { $0.folder == folders[i] })
+            XCTAssertEqual(row.before, before[i])
+            XCTAssertEqual(row.low, low[i])
+        }
+        let report = StorageTimeline.Breakdown(drop.event, history: .init(), watching: [], excluding: [], home: home, background: drop)
+        XCTAssertEqual(report.net, low.reduce(0, +) - before.reduce(0, +))
+        XCTAssertEqual(report.unexplained, 57 * gib - (report.net ?? 0))
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        let json = String(decoding: try XCTUnwrap(file.read().data), as: UTF8.self)
+        for name in [home.path, "secret-lima", "secret-profile", "Docker.raw", "datadisk"] { XCTAssertFalse(json.contains(name)) }
+        let matched = try helper.resourceNames(for: drop.id, ignoring: .init())
+        XCTAssertEqual(Set(matched.values), Set(names))
+        let first = try XCTUnwrap(rows.first { $0.folder == .colima })
+        XCTAssertEqual(helper.inspectResource(first, name: names[2], for: drop.id, ignoring: .init())?.path, urls[2].path)
+        XCTAssertNil(helper.inspectResource(first, name: names[2], for: drop.id, ignoring: .init(paths: [urls[2].path])))
+        try Data([7]).write(to: urls[2], options: .atomic)
+        XCTAssertNil(helper.inspectResource(first, name: names[2], for: drop.id, ignoring: .init()))
+        XCTAssertNil(try helper.resourceNames(for: drop.id, ignoring: .init())[first.id])
+        var next = try XCTUnwrap(helper.inbox())
+        try next.setResourceTracking(.lima, enabled: false)
+        try helper.saveInbox(next, replacing: helper.inbox())
+        XCTAssertEqual(helper.status?.diskHistory().first?.managedChanges.map(\.folder), rows.filter { $0.folder != .lima }.map(\.folder))
+        XCTAssertEqual(helper.status?.diskHistory().first?.measuredFolders, Set(folders))
+        try helper.clearDiskHistory()
+        XCTAssertThrowsError(try helper.resourceNames(for: drop.id, ignoring: .init()))
+        XCTAssertFalse(String(decoding: try XCTUnwrap(file.read().data), as: UTF8.self).contains("resourceBaseline"))
+        try helper.setMode(.off)
+        XCTAssertEqual(try helper.inbox()?.detailedFolders, [])
+    }
+
+    func testLinkedWorktreesAndRunsOnlyCompareMatchingIdentitiesAndNeverCountLinks() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        var box = try enable([.runs, .worktrees], at: home)
+        let runs = TrackedFolder.runs.location(in: home)
+        let worktrees = TrackedFolder.worktrees.location(in: home)
+        let run = runs.appending(path: "secret-run")
+        let tree = worktrees.appending(path: "secret-tree")
+        let fm = FileManager.default
+        for dir in [run, tree] { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
+        let outside = home.appending(path: "private")
+        try Data(repeating: 4, count: 32_768).write(to: outside)
+        try fm.createSymbolicLink(at: tree.appending(path: "external"), withDestinationURL: outside)
+        try sample(home, 0, 120)
+        try sample(home, 1, 110)
+        XCTAssertFalse(try XCTUnwrap(helper.status?.diskHistory().first).hasManagedReadings)
+        try box.setResourceTracking(.runs, enabled: true)
+        try box.setResourceTracking(.worktrees, enabled: true)
+        try helper.saveInbox(box, replacing: helper.inbox())
+        try sample(home, 2, 120)
+        try fm.moveItem(at: run, to: runs.appending(path: "renamed"))
+        try fm.createDirectory(at: run, withIntermediateDirectories: false)
+        let payload = tree.appending(path: "scratch.bin")
+        try Data(repeating: 8, count: 65_536).write(to: payload)
+        try sample(home, 3, 70)
+        let drop = try XCTUnwrap(helper.status?.diskHistory().first)
+        let report = StorageTimeline.Breakdown(drop.event, history: .init(), watching: [], excluding: [], home: home, background: drop)
+        XCTAssertTrue(drop.managedPartial)
+        XCTAssertNil(report.unexplained)
+        XCTAssertEqual(drop.managedChanges.count, 2)
+        XCTAssertEqual(drop.managedChanges.first?.change, try XCTUnwrap(metadata(payload)).st_blocks * 512)
+        XCTAssertEqual(Set(try helper.resourceNames(for: drop.id, ignoring: .init()).values), ["secret-tree", "renamed"])
+        XCTAssertEqual(try Data(contentsOf: outside).count, 32_768)
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        let json = String(decoding: try XCTUnwrap(file.read().data), as: UTF8.self)
+        for name in ["secret-run", "secret-tree", "renamed", "scratch.bin", "external"] { XCTAssertFalse(json.contains(name)) }
+        try sample(home, 4, 59, ignored: [worktrees.path])
+        let changed = try XCTUnwrap(helper.status?.diskHistory().first)
+        XCTAssertTrue(changed.managedPartial)
+        XCTAssertEqual(changed.managedChanges.map(\.folder), [.runs])
+        try helper.prepareForApp(now: start + 8 * 86_400)
+        XCTAssertTrue(try XCTUnwrap(helper.status?.diskHistory()).isEmpty)
+        XCTAssertFalse(String(decoding: try XCTUnwrap(file.read().data), as: UTF8.self).contains("resourceBaseline"))
+    }
+
+    func testResourceLimitsAndInterruptedLowKeepFolderGapAndNeverReuseOldDetails() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        var box = try enable([.worktrees], at: home)
+        let worktrees = TrackedFolder.worktrees.location(in: home)
+        try box.setResourceTracking(.worktrees, enabled: true)
+        try helper.saveInbox(box, replacing: helper.inbox())
+        for i in 0...BackgroundResources.limit {
+            let tree = worktrees.appending(path: "tree-\(i)")
+            try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
+        }
+        var sampled: BackgroundResources?
+        XCTAssertThrowsError(try box.sampleFolder(.worktrees, home: home, ignoring: .init(), sample: start,
+                                                   started: .now, entryLimit: 3) { sampled = $0 }) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .entryLimit)
+        }
+        XCTAssertEqual(sampled?.partial, true)
+        XCTAssertEqual(sampled?.entries.count, 3)
+        try sample(home, 0, 120)
+        try sample(home, 1, 105)
+        let drop = try XCTUnwrap(helper.status?.diskHistory().first)
+        XCTAssertTrue(drop.managedPartial)
+        XCTAssertEqual(drop.managedChanges.count, BackgroundResources.limit)
+        // Invalid exclusions stop the pass immediately after the durable free-space checkpoint.
+        try sample(home, 2, 85, ignored: ["relative"])
+        let interrupted = try XCTUnwrap(helper.status?.diskHistory().first)
+        XCTAssertTrue(interrupted.managedPartial)
+        XCTAssertTrue(interrupted.managedChanges.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(helper.status).incomplete)
+        let report = StorageTimeline.Breakdown(interrupted.event, history: .init(), watching: [],
+                                               excluding: [], home: home, background: interrupted)
+        XCTAssertNil(report.unexplained)
+        XCTAssertEqual(report.gaps.map(\.id), [.worktrees])
+        try sample(home, 3, 92)
+        XCTAssertTrue(try XCTUnwrap(helper.status?.diskHistory().first).managedChanges.isEmpty)
+        var next = try XCTUnwrap(helper.inbox())
+        try next.setMeasurement(.worktrees, enabled: false, home: home, ignoring: .init())
+        try helper.saveInbox(next, replacing: helper.inbox())
+        XCTAssertEqual(try helper.inbox()?.detailedFolders, [])
+        XCTAssertFalse(try XCTUnwrap(helper.status?.diskHistory().first).hasManagedReadings)
+    }
+
+    func testRevisionFiveUpgradePreservesHistoryWithoutAddingManagedConsent() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        _ = try enable([.docker], at: home)
+        try sample(home, 0, 100)
+        try sample(home, 1, 80)
+        let prior = try XCTUnwrap(helper.inbox())
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        let saved = try file.read()
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(saved.data)) as? [String: Any])
+        var state = try XCTUnwrap(envelope["state"] as? [String: Any])
+        var status = try XCTUnwrap(state["status"] as? [String: Any])
+        status["writerRevision"] = 5
+        state["status"] = status
+        envelope["state"] = state
+        envelope["revision"] = 5
+        _ = try file.write(JSONSerialization.data(withJSONObject: envelope), replacing: saved.stamp)
+        try helper.prepareForApp()
+        XCTAssertFalse(try XCTUnwrap(helper.status).compatible)
+        XCTAssertEqual(try helper.inbox(), prior)
+        XCTAssertTrue(prior.detailedFolders.isEmpty)
+        XCTAssertEqual(helper.status?.lastMeasurement(.docker), start + 900)
+        XCTAssertEqual(helper.status?.diskHistory().first?.event.loss, 20 * gib)
+        try sample(home, 2, 60)
+        XCTAssertTrue(try XCTUnwrap(helper.status).compatible)
+        XCTAssertFalse(try XCTUnwrap(helper.status?.diskHistory().first).hasManagedReadings)
+        var consent = try XCTUnwrap(helper.inbox())
+        try consent.setResourceTracking(.docker, enabled: true)
+        try helper.saveInbox(consent, replacing: helper.inbox())
+        let current = try file.read()
+        var invalid = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(current.data)) as? [String: Any])
+        invalid["revision"] = 5
+        _ = try file.write(JSONSerialization.data(withJSONObject: invalid), replacing: current.stamp)
+        XCTAssertThrowsError(try helper.prepareForApp()) { XCTAssertTrue($0 is BackgroundProtection.ProtocolError) }
+    }
+
     func testFolderEvidenceFollowsLowestSampleAndOriginalAlertWithoutSavingPaths() throws {
         let home = try prepare()
         let helper = BackgroundProtection(home: home)
@@ -317,7 +511,7 @@ final class BackgroundDropTests: XCTestCase {
         try helper.prepareForApp()
         XCTAssertEqual(try helper.inbox(), box)
         let next = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(file.read().data)) as? [String: Any])
-        XCTAssertEqual(next["revision"] as? Int, 5)
+        XCTAssertEqual(next["revision"] as? Int, 6)
         box.keepDiskHistory = true
         try helper.saveInbox(box, replacing: helper.inbox())
         for step in 2...69 { try sample(home, step, step.isMultiple(of: 2) ? 90 : 80) }

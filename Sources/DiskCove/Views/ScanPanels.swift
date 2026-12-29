@@ -273,8 +273,8 @@ private struct ReviewCounter: View {
         HStack {
             Text("Early review").font(.title3.bold())
             Spacer()
-            Text("\(workspace.previewPicks.count.formatted()) marked").monospacedDigit()
-            Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewPicks.isEmpty || workspace.recheckingPreview)
+            Text("\(workspace.previewSelection.count.formatted()) marked").monospacedDigit()
+            Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewSelection.count == 0 || workspace.recheckingPreview)
         }
     }
 }
@@ -294,18 +294,28 @@ private struct PreviewCategory: View {
         }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
         if group.expanded {
             Text(group.id.reason).font(.callout).foregroundStyle(.secondary)
-            let pages = group.pages
-            LazyVStack(alignment: .leading, spacing: 8) {
-                ForEach(0..<group.shown, id: \.self) { index in
-                    ForEach(pages[index].items) { item in
-                        EarlyChoice(workspace: workspace, section: pages[index], item: item)
-                    }
-                }
-            }
-            if group.shown < pages.count {
-                let next = pages[group.shown].items.count
+            PreviewRows(workspace: workspace, group: group)
+            if group.count > group.shown * SmartCleanup.Section.pageSize {
+                let next = group.pages[group.shown].items.count
                 Button("Show \(next) more · \(group.shown * SmartCleanup.Section.pageSize) of \(group.count) shown") {
                     if group.shown < group.pages.count { group.shown += 1 }
+                }
+            }
+        }
+    }
+}
+
+// The page count and size label may change many times while these rows stay put.
+private struct PreviewRows: View {
+    let workspace: Workspace
+    let group: Workspace.PreviewGroup
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(0..<group.shown, id: \.self) { index in
+                let page = group.pages[index]
+                ForEach(page.items) { item in
+                    EarlyChoice(workspace: workspace, section: page, item: item)
                 }
             }
         }
@@ -320,7 +330,7 @@ private struct EarlyChoice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Toggle(isOn: Binding(get: { workspace.previewPicks[item.url] != nil },
+                Toggle(isOn: Binding(get: { workspace.previewSelection[item.url] != nil },
                                      set: { workspace.setPreview(item, selected: $0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).fontWeight(.medium)

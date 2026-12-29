@@ -12,7 +12,7 @@ from release import harness, interrupted, preflight, require
 
 
 def build(run, work, baseline):
-    debug = run / ("build47" if baseline else "build") / "out"
+    debug = run / ("build48" if baseline else "build") / "out"
     products = debug / "Products/Debug"
     objects = debug / "Intermediates.noindex/TidyBeacon.build/Debug/TidyBeacon-p.build/Objects-normal/arm64"
     parts = sorted(p for p in objects.glob("*.o") if p.name != "DiskCoveApp.o")
@@ -27,7 +27,7 @@ def build(run, work, baseline):
     return binary
 
 
-def measure(run, binary, load):
+def measure(run, binary, load, large, trace=None):
     def preferences():
         return plistlib.loads(subprocess.check_output(["/usr/bin/defaults", "export", binary.name, "-"]))
 
@@ -37,8 +37,22 @@ def measure(run, binary, load):
         plist = Path.home() / "Library/Preferences" / (binary.name + ".plist")
         require(not os.path.lexists(plist) and not preferences(), "Fixture preferences already exist")
         try:
-            subprocess.run([binary, "--load" if load else "--standard"], cwd=home, env=env,
-                           timeout=180, check=True)
+            flags = ["--load" if load else "--standard"]
+            if large:
+                flags.append("--large")
+            if trace:
+                require(not os.path.lexists(trace), "Use a fresh run for profiling")
+                variables = [arg for key, value in env.items() for arg in ("--env", f"{key}={value}")]
+                recording = subprocess.run(
+                    ["xcrun", "xctrace", "record", "--no-prompt", "--template", "SwiftUI",
+                     "--output", trace, "--time-limit", "150s", "--target-stdout", "-",
+                     *variables, "--launch", "--", binary, *flags], cwd=home, timeout=540,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                print(recording.stdout, flush=True)
+                recording.check_returncode()
+                require(trace.is_dir() and "Deep UI files=" in recording.stdout, "Profiling fixture did not finish")
+            else:
+                subprocess.run([binary, *flags], cwd=home, env=env, timeout=180, check=True)
         finally:
             # Some SwiftUI settings are persisted outside CFFIXED_USER_HOME by cfprefsd.
             if preferences():
@@ -54,11 +68,15 @@ def measure(run, binary, load):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.47 debug products in build47")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.48 debug products in build48")
     parser.add_argument("--compare", action="store_true", help="Alternate both builds, with and without the worker")
+    parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
+    parser.add_argument("--large", action="store_true", help="20,000 files, 4096 logs, 96 marks and 16 redraws")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
+    if args.profile and (args.compare or args.repeat != 1):
+        parser.error("Record one profile separately from timing comparisons")
     if args.compare and (args.baseline or args.load):
         parser.error("--compare includes both builds and load conditions")
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
@@ -75,8 +93,9 @@ if __name__ == "__main__":
             for baseline, load in cases:
                 preflight()
                 executable = binaries[baseline]
-                print(f"build={'build47' if baseline else 'build'} sample={attempt} "
+                print(f"build={'build48' if baseline else 'build'} sample={attempt} "
                       f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
-                      f"domain={executable.name}", flush=True)
-                measure(root, executable, load)
+                      f"large={args.large} domain={executable.name}", flush=True)
+                trace = root / ("baseline.trace" if baseline else "current.trace") if args.profile else None
+                measure(root, executable, load, args.large, trace)
             cases.reverse()

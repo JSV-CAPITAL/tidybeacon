@@ -376,20 +376,24 @@ final class AppRecoveryTests: XCTestCase {
     }
 
     func testChangedSignedAppInTrashStopsRelatedPreferenceMove() throws {
-        let s = try sample()
-        let target = try XCTUnwrap(s.move(s.review.url))
-        let removal = try XCTUnwrap(s.apps.removals(since: [s.review], current: [], ignoring: .init()).first)
-        let review = try s.apps.prepare(removal, ignoring: .init())
-        XCTAssertTrue(review.recoveryPaths.contains(s.prefs))
-        let plan = try XCTUnwrap(AppPlan([review], extras: [s.prefs]))
-        try Data("changed".utf8).write(to: target.appending(path: "Contents/MacOS/Example"))
-        XCTAssertTrue(removal.isCurrent(in: s.apps))
-        let receipts = s.apps.execute(plan, isRunning: { _ in false }) { _ in
-            XCTFail("Changed app must leave the preference in place")
-            return nil
+        // A replaced executable invalidates Finder evidence immediately. A changed seal
+        // still passes that identity check and must be caught by the recovery check.
+        for file in ["MacOS/Example", "_CodeSignature/CodeResources"] {
+            let s = try sample()
+            let target = try XCTUnwrap(s.move(s.review.url))
+            let removal = try XCTUnwrap(s.apps.removals(since: [s.review], current: [], ignoring: .init()).first)
+            let review = try s.apps.prepare(removal, ignoring: .init())
+            XCTAssertTrue(review.recoveryPaths.contains(s.prefs))
+            let plan = try XCTUnwrap(AppPlan([review], extras: [s.prefs]))
+            try Data("changed".utf8).write(to: target.appending(path: "Contents/" + file))
+            XCTAssertEqual(removal.isCurrent(in: s.apps), file == "_CodeSignature/CodeResources")
+            let receipts = s.apps.execute(plan, isRunning: { _ in false }) { _ in
+                XCTFail("Changed app must leave the preference in place")
+                return nil
+            }
+            XCTAssertNotNil(receipts.first?.failure)
+            XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
         }
-        XCTAssertNotNil(receipts.first?.failure)
-        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
     }
 
     func testPendingAppAndDependentDataUseTheSameVerifiedRecoverySession() async throws {

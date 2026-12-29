@@ -245,7 +245,7 @@ final class Workspace {
     // Pages are immutable. Updating one category must not rebuild other open lists.
     @MainActor @Observable final class PreviewGroup {
         let id: SmartCleanup.Category
-        private(set) var pages = [SmartCleanup.Section]()
+        @ObservationIgnored private(set) var pages = [SmartCleanup.Section]()
         private(set) var count = 0
         private(set) var bytes: Int64 = 0
         var expanded = false
@@ -261,7 +261,31 @@ final class Workspace {
     }
     private(set) var previewGroups = [PreviewGroup]()
     var previewSections: [SmartCleanup.Section] { previewGroups.flatMap(\.pages) }
-    private(set) var previewPicks = [URL: Int64]()
+    // Observe one item per checkbox. A bulk recheck replaces the selection atomically.
+    @MainActor @Observable
+    final class PreviewSelection {
+        @ObservationIgnored private(set) var picks: [URL: Int64]
+        private(set) var count: Int
+
+        init(_ picks: [URL: Int64] = [:]) {
+            self.picks = picks
+            count = picks.count
+        }
+
+        subscript(_ url: URL) -> Int64? {
+            get {
+                access(keyPath: \.[url])
+                return picks[url]
+            }
+            set {
+                guard picks[url] != newValue else { return }
+                withMutation(keyPath: \.[url]) { picks[url] = newValue }
+                count = picks.count
+            }
+        }
+    }
+    private(set) var previewSelection = PreviewSelection()
+    var previewPicks: [URL: Int64] { previewSelection.picks }
     private(set) var recheckingPreview = false
     var previewNotice: String?
     private(set) var previewSpace: SpaceProgress?
@@ -399,12 +423,12 @@ final class Workspace {
 
     func setPreview(_ entry: SmartCleanup.Entry, selected: Bool) {
         guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
-        previewPicks[entry.url] = selected ? entry.bytes : nil
+        previewSelection[entry.url] = selected ? entry.bytes : nil
     }
 
     func clearPreview() {
         guard !recheckingPreview else { return }
-        previewPicks = [:]
+        previewSelection = PreviewSelection()
     }
 
     func toggleDeepPause() {
@@ -431,7 +455,7 @@ final class Workspace {
             guard control === deepControl, !stoppingSmartScan else { return }
             resuming = nil
             guard case .success(let valid) = result else { cancel(); return }
-            previewPicks = valid
+            previewSelection = PreviewSelection(valid)
             droppedOnResume += choices.count - valid.count
             recheckingPreview = false
             deepPaused = false
@@ -827,34 +851,10 @@ final class Workspace {
         let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
             var active = scanner
             if destination == .overview || destination == .space {
-                // Drain bursts together, in scanner order, without queuing a main task per page.
-                let buffer = OSAllocatedUnfairLock(initialState: [ScanPreview]())
+                let buffer = OSAllocatedUnfairLock(initialState: ArraySlice<ScanPreview>())
                 active.onPreview = { [weak self] preview in
                     guard buffer.withLock({ $0.append(preview); return $0.count == 1 }) else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.token == id, !self.stoppingSmartScan else { return }
-                        let pending = buffer.withLock { value in
-                            defer { value = [] }
-                            return value
-                        }
-                        for event in pending {
-                            switch event {
-                            case .check(let reading):
-                                self.previewChecks.append(reading)
-                            case .review(let page):
-                                guard !self.deepChecks.isEmpty, !self.recheckingPreview || self.deepPaused else { continue }
-                                if let group = self.previewGroups.first(where: { $0.id == page.id }) {
-                                    group.append(page)
-                                } else {
-                                    let group = PreviewGroup(page.id)
-                                    group.append(page)
-                                    self.previewGroups.append(group)
-                                }
-                            case .space(let reading):
-                                if reading.files > (self.previewSpace?.files ?? 0) { self.previewSpace = reading }
-                            }
-                        }
-                    }
+                    DispatchQueue.main.async { [weak self] in self?.deliver(buffer, for: id) }
                 }
             }
             return try await CarePacing.$current.withValue(deepControl) {
@@ -887,6 +887,40 @@ final class Workspace {
         }
     }
 
+    // A burst of pages can otherwise monopolize the main queue. Keep FIFO order and
+    // leave time for input between batches. Final results always come from the scanner.
+    private func deliver(_ buffer: OSAllocatedUnfairLock<ArraySlice<ScanPreview>>, for id: UUID) {
+        guard token == id, !stoppingSmartScan else { return }
+        let (pending, more) = buffer.withLock { queue in
+            let batch = Array(queue.prefix(8))
+            queue.removeFirst(batch.count)
+            if queue.isEmpty { queue = [] }
+            return (batch, !queue.isEmpty)
+        }
+        for event in pending {
+            switch event {
+            case .check(let reading):
+                previewChecks.append(reading)
+            case .review(let page):
+                guard !deepChecks.isEmpty, !recheckingPreview || deepPaused else { continue }
+                if let group = previewGroups.first(where: { $0.id == page.id }) {
+                    group.append(page)
+                } else {
+                    let group = PreviewGroup(page.id)
+                    group.append(page)
+                    previewGroups.append(group)
+                }
+            case .space(let reading):
+                if reading.files > (previewSpace?.files ?? 0) { previewSpace = reading }
+            }
+        }
+        if more {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) { [weak self] in
+                self?.deliver(buffer, for: id)
+            }
+        }
+    }
+
     private func finishScan() {
         manualScanID = nil
         continuingDeepScan = false
@@ -901,7 +935,7 @@ final class Workspace {
         resuming = nil
         droppedOnResume = 0
         previewGroups = []
-        previewPicks = [:]
+        previewSelection = PreviewSelection()
         recheckingPreview = false
         previewSpace = nil
         scanTask = nil
@@ -1180,6 +1214,10 @@ final class Workspace {
             followUpID = session.id
         }
         beginOperation(request.progress, total: total)
+        if case .manageApps(let plan) = request.action, !plan.isReset, !plan.isLeftovers {
+            removals.forgetInstallations(plan.apps)
+        }
+        if case .uninstall(let app, _) = request.action { removals.forgetInstallations([app]) }
         let stop = operationStop
         Task {
             let journal: CleanupJournal?

@@ -7,7 +7,7 @@ import Foundation
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 5
+    private static let revision = 6
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -76,6 +76,7 @@ public struct BackgroundProtection: Sendable {
         public var awaitingReport: Bool { writerRevision == nil }
         fileprivate var uptime: TimeInterval?
         fileprivate var baseline: [StorageTrend.Measurement]?
+        fileprivate var resourceBaseline: [BackgroundResources]?
         public var measuredFolders: Set<TrackedFolder> { Set((baseline ?? []).map(\.folder)) }
         public fileprivate(set) var folderIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
         // Keep the time of a complete check for guidance only. Never use it to fill a missing baseline.
@@ -89,7 +90,8 @@ public struct BackgroundProtection: Sendable {
         // nil requires a new baseline. Never import a reading from before consent or clearing.
         fileprivate var losses: [StorageTimeline.BackgroundDrop]?
         public var oldestLoss: Date? {
-            [losses?.last?.id, baseline == nil && folderIssues == nil ? nil : date, lastComplete?.values.min()].compactMap { $0 }.min()
+            let hasReading = baseline != nil || folderIssues != nil || resourceBaseline != nil
+            return [losses?.last?.id, hasReading ? date : nil, lastComplete?.values.min()].compactMap { $0 }.min()
         }
         public func diskHistory(at now: Date = .now) -> [StorageTimeline.BackgroundDrop] {
             losses?.filter { $0.retained(at: now) } ?? []
@@ -173,8 +175,8 @@ public struct BackgroundProtection: Sendable {
         }
     }
 
-    // Allow 64 KiB for up to 32 pairs of three folder totals in addition to legacy checkpoints.
-    private static let recordLimit = 576 * 1024
+    // At most 32 drops with two readings of 16 anonymous resources per folder, plus existing checkpoints.
+    private static let recordLimit = 1024 * 1024
     private let home: URL
     private static let appID = "org.diskcove.app"
     private var file: SupportFile { SupportFile(home: home, filename: "BackgroundProtection.json") }
@@ -217,15 +219,55 @@ public struct BackgroundProtection: Sendable {
             record.status?.lastComplete = previous?.filter { !expired($0.value) }
             if let status = record.status, expired(status.date) {
                 record.status?.baseline = nil
+                record.status?.resourceBaseline = nil
                 record.status?.folderIssues = nil
             }
         }
+    }
+
+    /// Match names only during an explicit review. Changes to the record invalidate an in-flight lookup.
+    public func resourceNames(for id: Date, ignoring rules: IgnoreList) throws -> [String: String] {
+        let saved = try read()
+        guard let drop = saved.record.status?.diskHistory().first(where: { $0.id == id }),
+              let samples = drop.resources else { throw CocoaError(.fileReadUnknown) }
+        let rows = drop.managedChanges
+        var result = [String: String]()
+        for sample in samples where sample.date >= drop.event.low.date {
+            let names = try sample.names(home: home, ignoring: rules)
+            for row in rows where row.folder == sample.folder { result[row.id] = names[row.token] }
+        }
+        guard try read().stamp == saved.stamp, drop.retained(at: .now) else { throw CocoaError(.fileReadUnknown) }
+        return result
+    }
+
+    public func inspectResource(_ row: StorageTimeline.BackgroundDrop.ManagedChange, name: String,
+                                for id: Date, ignoring rules: IgnoreList) -> URL? {
+        let folder = row.folder
+        let base = folder.location(in: home)
+        let directory = folder == .worktrees || folder == .runs
+        let url = base.appending(path: name, directoryHint: directory ? .isDirectory : .notDirectory)
+        guard let saved = try? read(), let root = saved.record.inbox?.folderRoots?[folder],
+              saved.record.inbox?.detailedFolders.contains(folder) == true,
+              let drop = saved.record.status?.diskHistory().first(where: { $0.id == id }),
+              drop.managedChanges.contains(where: { $0.id == row.id && $0.to == row.to }),
+              folder.acceptsResource(name), !rules.overlaps(base), let location = directoryInfo(base),
+              location.st_uid == getuid(), location.st_dev == directoryInfo(home)?.st_dev,
+              TrashRecovery.sameObject(root, location),
+              let parent = directoryInfo(url.deletingLastPathComponent()), parent.st_uid == getuid(),
+              parent.st_dev == root.device, let info = metadata(url), info.st_uid == getuid(),
+              info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG), directory || info.st_nlink == 1,
+              info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+              BackgroundResources.key(.init(info)) == row.token,
+              directoryInfo(url.deletingLastPathComponent()).map(Stamp.init) == Stamp(parent),
+              (try? read().stamp) == saved.stamp else { return nil }
+        return url
     }
 
     public func clearDiskHistory() throws {
         try update { record, _ in
             record.status?.losses = nil
             record.status?.baseline = nil
+            record.status?.resourceBaseline = nil
             record.status?.folderIssues = nil
             record.status?.lastComplete = nil
         }
@@ -258,6 +300,19 @@ public struct BackgroundProtection: Sendable {
                     record.status?.losses = drops
                 }
             }
+            if old?.resourceFolders != value?.resourceFolders || old?.folderRoots != value?.folderRoots {
+                let selected = value?.detailedFolders ?? []
+                let continuing = selected.filter {
+                    old?.detailedFolders.contains($0) == true && old?.folderRoots?[$0] == value?.folderRoots?[$0]
+                }
+                guard record.mode == .enabled || selected == continuing else { throw CocoaError(.fileWriteNoPermission) }
+                record.status?.resourceBaseline?.removeAll { !continuing.contains($0.folder) }
+                if record.status?.resourceBaseline?.isEmpty == true { record.status?.resourceBaseline = nil }
+                if var drops = record.status?.losses {
+                    for i in drops.indices { drops[i].retainDetails(continuing) }
+                    record.status?.losses = drops
+                }
+            }
             record.inbox = value
         }
     }
@@ -274,6 +329,14 @@ public struct BackgroundProtection: Sendable {
         }
         if envelope.revision < 4 && (record.inbox?.folderRoots != nil || record.status?.baseline != nil) {
             throw ProtocolError.incompatible
+        }
+        if envelope.revision < 6 && (record.inbox?.resourceFolders != nil || record.status?.resourceBaseline != nil ||
+            record.status?.losses?.contains(where: { $0.resources != nil }) == true) {
+            throw ProtocolError.incompatible
+        }
+        if let status = record.status, let details = status.resourceBaseline {
+            guard !details.isEmpty, record.inbox?.acceptsDetails(details, at: status.date) == true
+            else { throw CocoaError(.fileReadCorruptFile) }
         }
         if let status = record.status, status.folderIssues != nil || status.lastComplete != nil {
             guard envelope.revision >= 5, let inbox = record.inbox, inbox.keepDiskHistory,
@@ -318,6 +381,7 @@ public struct BackgroundProtection: Sendable {
                 record.status?.disk = nil
                 record.status?.uptime = nil
                 record.status?.baseline = nil
+                record.status?.resourceBaseline = nil
                 record.status?.writerRevision = nil
                 if record.status?.losses != nil, var drops = record.status?.diskHistory() {
                     StorageTimeline.BackgroundDrop.interrupt(&drops)
@@ -534,7 +598,7 @@ public struct BackgroundProtection: Sendable {
                         disk: result.disk, reserve: reserve, previousWarning: previous.disk?.warning == true)
                     if drops.first?.warningDate == now, drops.first?.event.start.date == previous.date {
                         drops[0].captureStart(record.inbox?.measuredFolders ?? [], before: previous.baseline ?? [],
-                                              issues: previous.folderIssues)
+                                              issues: previous.folderIssues, details: previous.resourceBaseline)
                     }
                 }
                 result.losses = drops
@@ -561,10 +625,14 @@ public struct BackgroundProtection: Sendable {
         guard rules.urls.count == paths.count else { return }
         if let inbox = record.inbox, !inbox.measuredFolders.isEmpty, result.disk != nil {
             var readings = [StorageTrend.Measurement]()
+            var details = [BackgroundResources]()
             for folder in TrackedFolder.presets where inbox.measuredFolders.contains(folder) {
                 try mayContinue()
                 do {
-                    readings.append(try inbox.sampleFolder(folder, home: home, ignoring: rules, sample: now, started: started))
+                    let total = try inbox.sampleFolder(folder, home: home, ignoring: rules, sample: now, started: started) {
+                        details.append($0)
+                    }
+                    readings.append(total)
                     result.folderIssues?[folder] = nil
                     result.lastComplete?[folder] = now
                 } catch let issue as SpaceInventory.CoverageIssue {
@@ -572,10 +640,11 @@ public struct BackgroundProtection: Sendable {
                 }
             }
             result.baseline = readings
+            result.resourceBaseline = details.isEmpty ? nil : details
             if readings.count != inbox.measuredFolders.count { result.incomplete = true }
             if result.disk?.warning != nil, result.losses?.first?.event.low.date == now {
                 let issues = result.folderIssues
-                result.losses?[0].captureLow(readings, issues: issues)
+                result.losses?[0].captureLow(readings, issues: issues, details: details)
             }
             try mayContinue()
             try save()

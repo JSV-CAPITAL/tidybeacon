@@ -87,6 +87,72 @@ struct BackgroundDropView: View {
     }
 }
 
+private struct BackgroundResourceChanges: View {
+    let drop: StorageTimeline.BackgroundDrop
+    @Environment(Workspace.self) private var workspace
+    @State private var identify = false
+    @State private var unavailable = false
+
+    var body: some View {
+        let observed = drop.managedChanges
+        let rows = observed.filter { !workspace.ignored.overlaps($0.folder.location(in: workspace.maintenance.home)) }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Individual changes after quit").font(.headline)
+            Text("Only matching identities from the start and low point are compared. These changes are inspection-only. They never add to folder totals or reduce unexplained loss.")
+                .foregroundStyle(.secondary)
+            if drop.managedPartial {
+                Text("Partial coverage. Links are excluded. Some readings were missing, unmatched or limited to the 16 largest observed resources.")
+                    .foregroundStyle(.orange)
+            }
+            if rows.count != observed.count { Text("Some readings are hidden by your Ignore List.") }
+            if observed.isEmpty {
+                Text("No individual resource had two matching readings. A new or replaced item needs another baseline.")
+            } else if !rows.isEmpty {
+                Button(identify ? "Hide Current Names" : "Identify Current Names…") {
+                    identify.toggle()
+                    unavailable = false
+                }.disabled(workspace.locked)
+                if identify {
+                    Inspection(title: "Checking current identities…", load: { [helper = workspace.maintenance.helper, id = drop.id, rules = workspace.ignored] in
+                        try helper.resourceNames(for: id, ignoring: rules)
+                    }) { names in
+                        readings(rows, names: names)
+                    }.id(workspace.ignored)
+                } else {
+                    readings(rows, names: nil)
+                }
+                if unavailable { Text("The item changed or access is unavailable. Nothing was opened.").foregroundStyle(.orange) }
+            }
+        }.padding(12).panel()
+    }
+
+    private func readings(_ rows: [StorageTimeline.BackgroundDrop.ManagedChange], names: [String: String]?) -> some View {
+        ForEach(rows) { row in
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.folder.name).fontWeight(.semibold)
+                    if let names {
+                        Text(names[row.id] ?? "Name unavailable or item changed").lineLimit(1).truncationMode(.middle)
+                    }
+                    Text("\(bytes(row.before)) → \(bytes(row.low))").monospacedDigit()
+                    Text("\(row.from.formatted()) → \(row.to.formatted())").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text((row.change < 0 ? "−" : row.change > 0 ? "+" : "") + bytes(abs(row.change))).monospacedDigit()
+                if let name = names?[row.id] {
+                    Button("Reveal") {
+                        let rules = IgnoreList(defaults: .standard)
+                        guard rules == workspace.ignored,
+                              let url = workspace.maintenance.helper.inspectResource(row, name: name, for: drop.id, ignoring: rules)
+                        else { unavailable = true; return }
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }.disabled(workspace.locked)
+                }
+            }
+        }
+    }
+}
+
 private struct StorageEventCard: View {
     let event: StorageTimeline.Event
     let metrics: Metrics
@@ -200,7 +266,9 @@ private struct StorageEventCard: View {
             Text("These measurements fall outside the comparison window and are excluded from the estimate.").foregroundStyle(.secondary)
             ForEach(report.rows.filter { !$0.aligned }) { row in folderRow(row) }
         }
-        if report.rows.contains(where: { $0.id.managed }) {
+        if let background, background.hasManagedReadings {
+            BackgroundResourceChanges(drop: background)
+        } else if report.rows.contains(where: { $0.id.managed }) {
             Text("VM disks, runs and worktrees are inspection-only. Individual changes are included in their folder totals.")
                 .foregroundStyle(.secondary)
         }

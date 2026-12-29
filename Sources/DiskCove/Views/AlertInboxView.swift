@@ -8,7 +8,7 @@ struct AlertInboxView: View {
     @State private var confirming = false
     @State private var approved = false
     @State private var selectedDrop: StorageTimeline.BackgroundDrop?
-    private enum ClearAction: Equatable { case history, disable, warnings, folder(TrackedFolder) }
+    private enum ClearAction: Equatable { case history, disable, warnings, folder(TrackedFolder), details(TrackedFolder) }
     @State private var clearing: ClearAction?
     private var drops: [StorageTimeline.BackgroundDrop] {
         guard health.inbox?.keepDiskHistory == true else { return [] }
@@ -150,6 +150,8 @@ struct AlertInboxView: View {
                 switch action {
                 case .folder(let folder):
                     changeMeasurement(folder, enabled: false)
+                case .details(let folder):
+                    changeDetails(folder, enabled: false)
                 case .warnings:
                     next.warnOnDiskLoss = false
                     saveDiskOptions(next)
@@ -164,15 +166,18 @@ struct AlertInboxView: View {
             }
         } message: { action in
             if case .folder(let folder) = action {
-                Text("Stops measuring \(folder.name) after quit and clears its saved helper totals. Other folders and disk-loss alerts stay in place.")
+                Text("Stops measuring \(folder.name) after quit and clears its saved totals and details. Other folders and disk-loss alerts stay in place.")
+            } else if case .details(let folder) = action {
+                Text("Removes individual readings for \(folder.name) from saved helper alerts and stops recording them. Folder totals, live history and the resources themselves stay in place.")
             } else {
-                Text(action == .history ? "Also clears helper folder totals. Recording resumes with the next baseline." :
-                     "Also turns off after-quit folder measurements and clears their totals. Other histories and alert summaries stay in place.")
+                Text(action == .history ? "Also clears helper folder totals and individual readings. Recording resumes with the next baseline." :
+                     "Also turns off after-quit folder measurements and clears their totals and individual readings. Other histories and alert summaries stay in place.")
             }
         }
     }
 
     private var clearTitle: String {
+        if case .details = clearing { return "Stop and clear individual readings?" }
         if case .folder = clearing { return "Stop measuring this folder after quit?" }
         return "Clear background disk-loss history?"
     }
@@ -188,12 +193,27 @@ struct AlertInboxView: View {
         }
     }
 
+    private func changeDetails(_ folder: TrackedFolder, enabled: Bool) {
+        refresh()
+        guard var next = health.inbox, !enabled || approved else { return }
+        do {
+            try next.setResourceTracking(folder, enabled: enabled)
+            saveDiskOptions(next)
+        } catch {
+            workspace.error = "Refresh the inbox and check that this managed folder is enabled."
+        }
+    }
+
     private func measurements(_ inbox: AlertInbox) -> some View {
         let folders = inbox.measuredFolders
         return DisclosureGroup("Measure folders after quit (\(folders.count) of \(AlertInbox.folderLimit))") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Choose up to three presets independently of live Storage history. At each disk check the helper reads metadata only. It saves the category, folder identity and recent totals on this Mac. No filenames or contents. Turning a folder off clears its totals.")
-                Text("Up to 50,000 entries and about four seconds per folder. Incomplete measurements are discarded. Managed disks, VMs, runs and worktrees are inspection-only.")
+                Text("Up to 50,000 entries and about four seconds per folder. Incomplete totals are discarded. Managed disks, VMs, runs and worktrees are inspection-only.")
+                if folders.contains(where: \.managed) {
+                    Text("Optional individual readings keep fingerprints and allocated sizes of up to 16 disks, runs or worktrees per folder per check for seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(TrackedFolder.presets, id: \.self) { folder in
                     let on = folders.contains(folder)
                     Toggle(isOn: Binding(get: { on }, set: { enabled in
@@ -203,6 +223,14 @@ struct AlertInboxView: View {
                         Text(shortPath(folder.location(in: maintenance.home))).lineLimit(1).truncationMode(.middle)
                     }.disabled(!on && (!approved || folders.count >= AlertInbox.folderLimit))
                     if on {
+                        if folder.managed {
+                            let detailed = inbox.detailedFolders.contains(folder)
+                            Toggle("Track individual changes after quit", isOn: Binding(get: { detailed }, set: { enabled in
+                                if enabled { changeDetails(folder, enabled: true) } else { clearing = .details(folder) }
+                            }))
+                            .accessibilityLabel("Track individual changes in \(folder.name) after quit")
+                            .disabled(!detailed && !approved).padding(.leading, 20)
+                        }
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 if let status = maintenance.helperStatus, let issue = status.folderIssues?[folder] {
@@ -240,7 +268,7 @@ struct AlertInboxView: View {
                 Button("Clear History…") { clearing = .history }
             }
         }
-        Text("Up to 32 rapid drops on this Mac. Saves times, free space, capacity, reserve and a volume fingerprint. Turning off history, rapid warnings or the helper clears these records and optional folder totals.")
+        Text("Up to 32 rapid drops on this Mac. Saves times, free space, capacity, reserve and a volume fingerprint. Turning off history, rapid warnings or the helper clears these records, folder totals and individual readings.")
             .foregroundStyle(.secondary)
         if inbox.keepDiskHistory {
             measurements(inbox)

@@ -36,9 +36,9 @@ public struct InstalledApp: Identifiable, Sendable {
         CleanupRules.running(bundleID, check: check)
     }
 
-    static func retryReference(url: URL, bundleID: String, directory: Stamp, plist: Stamp) -> Self {
+    static func retryReference(url: URL, bundleID: String, directory: Stamp, plist: Stamp, executable: Stamp? = nil) -> Self {
         Self(url: url, name: url.deletingPathExtension().lastPathComponent, bundleID: bundleID,
-             version: "", declaresSparkle: false, directoryStamp: directory, plistStamp: plist)
+             version: "", declaresSparkle: false, directoryStamp: directory, plistStamp: plist, executableStamp: executable)
     }
 
     public fileprivate(set) var resettable: [ToolItem] = []
@@ -170,7 +170,7 @@ public struct Applications: Sendable {
         return result
     }
 
-    private func scan(in locations: [URL], ignoring ignored: IgnoreList = .init()) throws -> AppInventory {
+    func scan(in locations: [URL], ignoring ignored: IgnoreList = .init()) throws -> AppInventory {
         var result = AppInventory()
         for root in locations {
             try Task.checkCancellation()

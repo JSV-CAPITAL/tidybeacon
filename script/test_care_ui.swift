@@ -1,14 +1,17 @@
 import AppKit
 import CryptoKit
 import SwiftUI
+import Vision
 @testable import CoveCore
 @testable import TidyBeacon
 
 /// Exercise the fixture's own native views. No global input events or system accessibility access.
 @main @MainActor enum CareUI {
     enum Failure: Error { case invalidFixture, scanBlocked, missingControl, missingScroll, incorrectResult }
-    static let logCount = 1_024
-    static let marks = 32
+    static let large = CommandLine.arguments.contains("--large")
+    static let projects = large ? 200 : 100
+    static let logCount = large ? 4_096 : 1_024
+    static let marks = large ? 96 : 32
 
     static func main() {
         let app = NSApplication.shared
@@ -31,7 +34,7 @@ import SwiftUI
             try fm.createDirectory(at: home.appending(path: name), withIntermediateDirectories: true)
         }
         // Match ScanPerformanceTests' large case, including one pair per folder crossing the hash chunk boundary.
-        for folder in 0..<100 {
+        for folder in 0..<projects {
             let dir = home.appending(path: "Downloads/Project \(folder)", directoryHint: .isDirectory)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             for index in 0..<100 {
@@ -67,12 +70,26 @@ import SwiftUI
         return data
     }
 
-    // Only this fixture receives events. Click the Old logs header or its Show More button.
-    static func clickLogs(_ window: NSWindow, in list: NSScrollView, more: Bool = false) throws {
+    // The lazy list can report an estimated height with a blank footer. Locate
+    // the label in the fixture's own rendered pixels before sending a single click.
+    nonisolated static func showMore(_ pixels: Data, in area: NSRect) throws -> NSPoint? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(data: pixels).perform([request])
+        for result in request.results ?? [] {
+            guard let label = result.topCandidates(1).first?.string,
+                  label.localizedCaseInsensitiveContains("more") else { continue }
+            return NSPoint(x: area.minX + area.width * result.boundingBox.midX,
+                           y: area.maxY - area.height * result.boundingBox.midY)
+        }
+        return nil
+    }
+
+    static func clickLogs(_ window: NSWindow, in list: NSScrollView, at target: NSPoint? = nil) throws {
         guard let document = list.documentView, document.window === window, document.bounds.height >= 40
         else { throw Failure.missingControl }
-        let point = document.convert(NSPoint(x: more ? 70 : document.bounds.midX,
-                                            y: more ? document.bounds.maxY - 12 : 22), to: nil)
+        let point = document.convert(target ?? NSPoint(x: document.bounds.midX, y: 22), to: nil)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -95,15 +112,16 @@ import SwiftUI
 
     // Include cancellation propagation and final cleanup on the main actor. The
     // previous report and choice must survive both active and paused cancellation.
-    static func cancellation(_ w: Workspace, paused: Bool) async throws -> Duration {
+    static func cancellation(_ w: Workspace, paused: Bool) async throws -> (cancel: Duration, pause: Duration) {
         let prior = w.care?.date
         let picks = w.picks[.overview]
         let target = paused ? "Reading Downloads" : "Comparing file contents"
         w.startSmartScan(replacingSelection: true)
-        while w.busy == .overview && !(w.phase == target && (1..<10_000).contains(w.count)) {
+        while w.busy == .overview && !(w.phase == target && (1..<(projects * 100)).contains(w.count)) {
             try await Task.sleep(for: .milliseconds(2))
         }
         guard w.busy == .overview else { throw Failure.scanBlocked }
+        let pauseStart = ContinuousClock.now
         if paused {
             w.toggleDeepPause()
             while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
@@ -116,12 +134,12 @@ import SwiftUI
         guard w.scanNotice?.cancelled == true, w.error == nil, w.care?.date == prior, w.picks[.overview] == picks,
               w.previewPicks.isEmpty, w.previewSections.isEmpty, w.toolRequest == nil, !w.locked
         else { throw Failure.incorrectResult }
-        return stopped - request
+        return (stopped - request, paused ? request - pauseStart : .zero)
     }
 
     static func checkPairs(_ report: Report?, in home: URL) throws {
-        guard let report, report.skipped == 0, report.groups.count == 100 else { throw Failure.incorrectResult }
-        var folders = Set((0..<100).map { home.appending(path: "Downloads/Project \($0)", directoryHint: .isDirectory).path })
+        guard let report, report.skipped == 0, report.groups.count == projects else { throw Failure.incorrectResult }
+        var folders = Set((0..<projects).map { home.appending(path: "Downloads/Project \($0)", directoryHint: .isDirectory).path })
         for group in report.groups {
             guard group.files.count == 2, group.copyProtection == nil,
                   Set(group.files.map { $0.url.lastPathComponent }) == ["Report 0.txt", "Report 1.txt"]
@@ -161,7 +179,7 @@ import SwiftUI
 
         let file = home.appending(path: "worker.dat")
         try Data(repeating: 31, count: 270_000).write(to: file)
-        let worker: Task<Int, Error>? = CommandLine.arguments.last == "--load" ? Task.detached(priority: .utility) {
+        let worker: Task<Int, Error>? = CommandLine.arguments.contains("--load") ? Task.detached(priority: .utility) {
             var reads = 0
             while !Task.isCancelled {
                 try autoreleasepool { _ = SHA256.hash(data: try Data(contentsOf: file)) }
@@ -177,8 +195,15 @@ import SwiftUI
         var section, selectionStart, marked: ContinuousClock.Instant?
         var selected = Set<URL>()
         var nextPage, expandedPage, multiStart, multiEnd: ContinuousClock.Instant?
+        var redraws = [Duration]()
+        var toggleStart: ContinuousClock.Instant?
+        var toggleItem: SmartCleanup.Entry?
         var firstHeight: CGFloat = 0
         var settledAt: CGFloat?
+        var footer: Data?
+        var target: NSPoint?
+        var locating = false
+        var pagesShown = 0
         var before: Data?
         var scrollTimes = [Duration]()
         var scrollStart: ContinuousClock.Instant?
@@ -193,7 +218,22 @@ import SwiftUI
             gaps.append(now - last)
             last = now
             if section != nil {
-                guard multiEnd == nil, let list = reviewList(host), let document = list.documentView,
+                if multiEnd != nil {
+                    // Keep changing one choice while later phases are live. Wait for each redraw.
+                    guard large, redraws.count < 16, let item = toggleItem else { continue }
+                    let current = try render(host, in: counter)
+                    if let requested = toggleStart {
+                        guard current != before else { continue }
+                        redraws.append(ContinuousClock.now - requested)
+                        toggleStart = nil
+                    } else {
+                        before = current
+                        toggleStart = .now
+                        w.setPreview(item, selected: !redraws.count.isMultiple(of: 2))
+                    }
+                    continue
+                }
+                guard let list = reviewList(host), let document = list.documentView,
                       document.bounds.height > list.contentView.bounds.height + 800 else { continue }
                 if marked == nil {
                     let pixels = try render(host, in: counter)
@@ -215,21 +255,38 @@ import SwiftUI
                               w.previewSections.reduce(0, { $0 + $1.items.count }) == logCount else { continue }
                         let bottom = document.bounds.maxY - clip.bounds.height
                         if abs(clip.bounds.minY - bottom) > 2 || settledAt != bottom {
+                            footer = nil
                             settledAt = bottom
                             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: bottom))
                             list.reflectScrolledClipView(clip)
                             continue
                         }
+                        guard !locating else { continue }
+                        let area = NSRect(x: 2, y: document.bounds.maxY - 30, width: 280, height: 30)
+                        let pixels = try render(host, in: host.convert(area, from: document))
+                        guard document.bounds.maxY - clip.bounds.height == bottom else { continue }
+                        if footer != pixels {
+                            footer = pixels
+                            locating = true
+                            Task {
+                                target = try? await Task.detached { try showMore(pixels, in: area) }.value
+                                locating = false
+                            }
+                            continue
+                        }
+                        guard let target, area.contains(target) else { continue }
                         firstHeight = document.bounds.height
                         nextPage = .now
-                        try clickLogs(window, in: list, more: true)
+                        try clickLogs(window, in: list, at: target)
                     } else if expandedPage == nil {
-                        guard document.bounds.height > firstHeight + 1_000 else { continue }
+                        pagesShown = w.previewGroups.first(where: { $0.id == .logs })?.shown ?? pagesShown
+                        guard pagesShown == 2, document.bounds.height > firstHeight + 1_000 else { continue }
                         _ = try render(host, in: host.convert(clip.bounds, from: clip))
                         expandedPage = .now
-                        let later = w.previewSections.filter { $0.id == .logs }.flatMap(\.items).dropFirst(64).prefix(marks - 1)
+                        let later = w.previewSections.filter { $0.id == .logs }.flatMap(\.items).dropFirst(large ? 1 : 64).prefix(marks - 1)
                         guard later.count == marks - 1, clip.bounds.minY > 800 else { throw Failure.missingScroll }
                         before = try render(host, in: counter)
+                        toggleItem = later.last
                         multiStart = .now
                         for item in later {
                             selected.insert(item.url)
@@ -269,19 +326,19 @@ import SwiftUI
         }
         let end = ContinuousClock.now
         guard let section, let selectionStart, let marked, let nextPage, let expandedPage, let multiStart, let multiEnd else {
-            print("Later page", firstHeight, nextPage as Any, expandedPage as Any, selected.count)
+            print("Later page", firstHeight, "pages shown", pagesShown, "button", target as Any, nextPage as Any, expandedPage as Any, selected.count)
             print("Incomplete control sequence", section as Any, selectionStart as Any, w.error as Any,
                   end-start, w.care?.cleanup.count as Any)
             throw Failure.missingControl
         }
-        guard scrollTimes.count == 8 else {
+        guard scrollTimes.count == 8, redraws.count == (large ? 16 : 0) else {
             print("Completed scroll steps", scrollTimes.count, scrollTarget, reviewList(host)?.contentView.bounds as Any)
             throw Failure.missingScroll
         }
         scrollTimes.sort()
         try checkPairs(w.care?.smart.duplicates, in: home)
         let logs = Set((0..<logCount).map { home.appending(path: "Library/Logs/old-\($0).log") })
-        let downloads = Set((0..<100).flatMap { folder in
+        let downloads = Set((0..<projects).flatMap { folder in
             (0..<100).map { home.appending(path: "Downloads/Project \(folder)/Report \($0).txt") }
         })
         guard w.error == nil, let report = w.care?.smart.downloads, report.skipped == 0,
@@ -297,11 +354,12 @@ import SwiftUI
         let reads = try await worker?.value ?? 0
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         gaps.sort()
-        print("Deep UI files=10000 pairs=100 skips=0 stableReview=\(section-start) " +
+        print("Deep UI files=\(downloads.count) pairs=\(projects) skips=0 stableReview=\(section-start) " +
               "expanded=\(selectionStart-section) markedRender=\(marked-start) setToRender=\(marked-selectionStart) complete=\(end-start) " +
               "logs=\(logCount) scrolls=\(scrollTimes.count) scrollMedian=\((scrollTimes[3] + scrollTimes[4])/2) scrollMax=\(scrollTimes[7]) " +
               "secondPage=\(expandedPage-nextPage) marked=\(selected.count) multiSelect=\(multiEnd-multiStart) " +
               "pulse=10ms p95Gap=\(gaps[(gaps.count-1)*95/100]) maxGap=\(gaps.last!) samples=\(gaps.count) " +
-              "cancelActive=\(active) cancelPaused=\(paused) reads=\(reads)")
+              "cancelActive=\(active.cancel) cancelPaused=\(paused.cancel) pause=\(paused.pause) " +
+              "redraws=\(redraws.count) worstRedraw=\(redraws.max() ?? .zero) reads=\(reads)")
     }
 }

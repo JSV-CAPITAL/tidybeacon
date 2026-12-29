@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.48.0
+## What’s new in 0.49.0
 
-- **Smart Care** lets you review more pages of caches and logs during Deep Scan. Keep your place and marks while later results arrive.
-- **Test Monitoring Coverage** checks a folder before you enable background measurements. See why a reading was missed and when each folder was last measured successfully.
-- **App Updates** can continue past 96 App Store purchases and retry failed lookups. Scheduled rotation is optional. Review your publisher choices again for the expanded source list.
+- **Storage Timeline** can show which developer disks, runs and worktrees grew during a background disk-space drop. Turn on individual tracking separately for each folder. These readings are for inspection only.
+- **Smart Care** handles large bursts of results in smaller batches and updates individual early-review checkboxes as you mark items.
+- **Leftovers** can remember app removals across restarts. Review apps moved to Trash in Finder, snooze a review for a day or dismiss it. Nothing is removed automatically.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.48.0
+## Getting around in 0.49.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -453,6 +453,10 @@ For each enabled folder, check the last attempt and most recent complete reading
 
 To investigate drops while the app is closed, turn on **Measure folders after quit** for up to three non-overlapping preset folders in Alert Inbox. This requires an approved helper, rapid-loss warnings and seven-day history. Selections are separate from live tracking. Each reading stores local folder identifiers, directory identities, times and allocated totals. No filenames, contents or individual file lists are saved by this check. Removing a folder clears its saved totals.
 
+For Docker Desktop, Colima, Lima, Codex runs or worktrees, you can also enable **Track individual changes after quit** for each selected folder. This starts off, independently of live tracking. Each pass keeps local identity fingerprints and allocated sizes for up to 16 of the largest observed resources per folder for seven days. The helper saves no resource names. Turn this switch off and confirm to clear just these details for that folder.
+
+Open a saved drop to compare the same resources at the start and lowest free-space reading. **Identify Current Names** checks current identities on request. A replacement, inaccessible item or changed exclusion can leave a name unavailable. Links are never followed. A partial reading may still identify growth, even if the whole folder could not be measured. Individual changes overlap folder totals, so TidyBeacon never adds them to the total or counts them as recoverable space. No VM, disk image, run or worktree can be removed from this review.
+
 The helper checks up to 50,000 entries per folder with a four-second cooperative limit and 20 seconds for aligned readings. Missing access, replacement, sleep, exclusions and limits can leave gaps. The alert ranks comparable changes between the start and lowest reading. Incomplete coverage leaves unexplained loss unknown. Shared storage and unrelated writes can affect the difference. Folder growth alone cannot prove what caused a drop or how much can be freed.
 
 **Notify me after quitting TidyBeacon** is a separate opt-in. It requires an enabled, approved protection helper and notification permission in Health and macOS. While signed in, an eligible background pass can send one generic notice linking back to the inbox. Notices are limited to once per category per hour. Open the inbox for incomplete coverage or delivery warnings. A quiet inbox cannot establish that a check ran or that your Mac is clean.
@@ -647,6 +651,10 @@ App Manager also recognizes named caches for Signal, Element, Zulip and Insomnia
 A manual scan shows single-location matches for inspection only. Cleanup requires matching bundle identifiers in at least two distinct Library locations among Caches, Logs, Preferences and recognized caches under Application Support. Matching data must be unchanged for at least 30 days. TidyBeacon checks both Applications folders recursively and excludes related installed families and registered or running apps. An unreadable inventory blocks cleanup.
 
 Enable **Watch for apps moved to Trash** to check for removals about every 20 seconds while TidyBeacon runs. It starts off. The app must first be observed in Applications, then identified in your home Trash. Access to Trash is required. The prompt opens a separate review of matching data without the manual scan’s 30-day delay. Nothing moves automatically. Dismiss the prompt or switch monitoring off at any time. An app on a disconnected disk can still share settings. Check every path before confirming.
+
+In **Leftovers**, **Remember Finder removals for seven days** is a separate opt-in when the watch is on. It keeps app names, bundle IDs, timestamps and file identities for up to 512 eligible installations and 64 reviews in local preferences. It saves no cleanup selections. On reopening, TidyBeacon compares the last saved inventory with Applications and your home Trash. Only apps previously seen at their original location and still verifiable in Trash qualify. The app checks again when access returns. No service is needed for this check at launch.
+
+Select a recently removed app to review it. Choose **Snooze 24h**, **Show Snoozed** or **Dismiss** to manage the list. **Clear Saved Reviews** stops remembering and clears the saved inventory and queue. Turning the watch off also clears this information. Entries expire after seven days and are pruned when checked. If you restore or reinstall an app, check the current review again. Unknown ownership, replacements and files in use remain protected. Confirm any removal separately.
 
 ### Xcode
 

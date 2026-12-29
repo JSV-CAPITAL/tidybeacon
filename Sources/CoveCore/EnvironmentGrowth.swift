@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -80,6 +81,89 @@ struct EnvironmentSnapshot: Codable, Sendable {
             left -= item.bytes
         }
         return true
+    }
+}
+
+// The after-quit record must never contain resource names or paths.
+struct BackgroundResources: Codable, Sendable {
+    static let limit = 16
+    struct Entry: Codable, Sendable {
+        let id: Data
+        let bytes: Int64
+    }
+    let folder: TrackedFolder
+    let root: Stamp
+    let date: Date
+    let partial: Bool
+    let entries: [Entry]
+
+    static func key(_ id: EnvironmentSnapshot.Identity) -> Data {
+        let value = "\(id.device):\(id.inode):\(id.birth):\(id.nanos)"
+        return Data(SHA256.hash(data: Data(value.utf8)).prefix(16))
+    }
+
+    init(_ folder: TrackedFolder, root: Stamp, snapshot: EnvironmentSnapshot, date: Date, partial: Bool) {
+        self.folder = folder
+        self.root = root
+        self.date = date
+        var seen = Set<Data>()
+        let sorted = snapshot.entries.sorted { $0.bytes == $1.bytes ? $0.name < $1.name : $0.bytes > $1.bytes }
+        entries = sorted.prefix(Self.limit).compactMap { entry in
+            let id = Self.key(entry.identity)
+            guard seen.insert(id).inserted else { return nil }
+            return Entry(id: id, bytes: entry.bytes)
+        }
+        self.partial = partial || snapshot.partial || entries.count != sorted.count
+    }
+
+    func valid(for inbox: AlertInbox, at endpoint: Date) -> Bool {
+        inbox.detailedFolders.contains(folder) && folder.managed && inbox.folderRoots?[folder] == root &&
+            (0...20).contains(date.timeIntervalSince(endpoint)) && entries.count <= Self.limit &&
+            entries.allSatisfy { $0.bytes >= 0 && $0.id.count == 16 } &&
+            Set(entries.map(\.id)).count == entries.count &&
+            (entries.isEmpty || CleanupOutcome.total(entries.map { Optional($0.bytes) }) != nil)
+    }
+
+    // Resolve current names on demand by identity. Never enumerate files inside a run or worktree.
+    func names(home: URL, ignoring rules: IgnoreList) throws -> [Data: String] {
+        let base = folder.location(in: home)
+        guard !rules.overlaps(base), directoryInfo(home)?.st_dev == root.device,
+              let parent = directoryInfo(base), TrashRecovery.sameObject(root, parent) else { return [:] }
+        let wanted = Set(entries.map(\.id))
+        let directory = folder == .runs || folder == .worktrees
+        var result = [Data: String]()
+        var remaining = 4096
+        func visit(_ url: URL, prefix: String) throws {
+            let fd = open(url.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+            guard fd >= 0 else { return }
+            guard let stream = fdopendir(fd) else { close(fd); return }
+            defer { closedir(stream) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_dev == root.device,
+                  info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
+                  !prefix.isEmpty || TrashRecovery.sameObject(root, info) else { return }
+            while remaining > 0, result.count < wanted.count, let next = readdir(stream) {
+                try Task.checkCancellation()
+                remaining -= 1
+                let length = Int(next.pointee.d_namlen)
+                let component = withUnsafeBytes(of: &next.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
+                guard let name = component, !name.hasPrefix("."), name.rangeOfCharacter(from: .controlCharacters) == nil,
+                      fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_uid == getuid(),
+                      info.st_dev == root.device, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else { continue }
+                let path = prefix + name
+                if folder.acceptsResource(path), info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+                   directory || info.st_nlink == 1 {
+                    let id = Self.key(.init(info))
+                    if wanted.contains(id) { result[id] = path }
+                } else if folder == .colima || folder == .lima, info.st_mode & S_IFMT == S_IFDIR,
+                          prefix.isEmpty || prefix == "_disks/" {
+                    try visit(url.appending(component: name, directoryHint: .isDirectory), prefix: path + "/")
+                }
+            }
+        }
+        try visit(base, prefix: "")
+        guard directoryInfo(base).map(Stamp.init) == Stamp(parent) else { return [:] }
+        return result
     }
 }
 
