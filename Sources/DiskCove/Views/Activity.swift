@@ -130,7 +130,9 @@ struct Activity: View {
                     workspace.dismissRemaining(batch)
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { _ in Text("Files and existing Trash receipts stay in place.") }
+            } message: { _ in
+                Text("Forgetting an app also forgets its optional file selections. Files and existing Trash receipts stay in place.")
+            }
         }
     }
 

@@ -104,6 +104,8 @@ extension ToolRequest {
         guard retry == nil else { return 0 }
         switch action {
         case .smart(let plan): return plan.cleanup?.count ?? 0
+        case .uninstall(_, let extras): return extras.count + 1
+        case .manageApps(let plan) where !plan.isReset && !plan.isLeftovers: return plan.items.count
         case .browser(let items), .xcode(let items), .advanced(let items), .ai(let items),
              .mail(let items): return items.count
         default: return 0
@@ -136,9 +138,9 @@ extension ToolRequest {
         case .mail(let items): return CleanupRetry.files(.mail, items, results: results)
         case .leftovers(let items): return CleanupRetry.files(.leftovers, items, results: results)
         case .uninstall(let app, let extras):
-            guard let results, let plan = AppPlan([app], extras: extras) else { return [] }
+            guard let plan = AppPlan([app], extras: extras) else { return [] }
             return CleanupRetry.apps(plan, results: results)
-        case .manageApps(let plan): return results.map { CleanupRetry.apps(plan, results: $0) } ?? []
+        case .manageApps(let plan): return CleanupRetry.apps(plan, results: results)
         case .restore(let files): return results.map { CleanupRetry.restore(files, results: $0) } ?? []
         case .smart(let plan):
             guard let cleanup = plan.cleanup else { return [] }

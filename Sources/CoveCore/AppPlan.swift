@@ -7,6 +7,12 @@ public struct AppPlan: Sendable {
     public let items: [ToolItem]
     public var isLeftovers: Bool { apps.first?.removed != nil }
 
+    public static func ready(_ apps: [InstalledApp], extras: Set<URL>, isRunning: (String) -> Bool) -> Self? {
+        let eligible = apps.filter { $0.readiness(isRunning: isRunning) == .ready }
+        let optional = eligible.flatMap(\.extras).map(\.url)
+        return AppPlan(eligible, extras: extras.intersection(optional))
+    }
+
     public init?(_ apps: [InstalledApp], extras: Set<URL>, reset: Bool = false) {
         guard !apps.isEmpty, Set(apps.map(\.url)).count == apps.count else { return nil }
         var selected = [ToolItem]()

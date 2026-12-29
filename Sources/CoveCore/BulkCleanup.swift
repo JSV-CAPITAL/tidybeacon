@@ -37,7 +37,12 @@ public struct BulkCleanup: Codable, Identifiable, Sendable {
     func dismissing(_ selection: UUID) -> Self? {
         guard selection != id else { return nil }
         var next = self
-        next.groups = groups.compactMap { $0.dismissing([selection]) }
+        next.groups = groups.compactMap { group in
+            if group.items.contains(where: { $0.id == selection && $0.url == group.uninstallBundle }) {
+                return nil
+            }
+            return group.dismissing([selection])
+        }
         next.dismissed += remaining - next.remaining
         return next.groups.isEmpty ? nil : next
     }
@@ -49,13 +54,21 @@ public struct BulkCleanup: Codable, Identifiable, Sendable {
             if let path = entry.detail { outcomes[path] = !entry.failed }
         }
         var retired = Set<UUID>()
-        for item in groups.flatMap(\.items) {
-            if let success = outcomes[item.url.path] {
-                if success { next.completed += 1 } else { next.blocked += 1 }
-            } else if pending?.path == item.url.path {
-                if pending?.outcome == .atSource { next.blocked += 1 } else { next.uncertain += 1 }
-            } else { continue }
-            retired.insert(item.id)
+        for group in groups {
+            // A failed or unresolved bundle cannot leave related files queued independently.
+            let blockedBundle = group.uninstallBundle.map {
+                outcomes[$0.path] == false || (outcomes[$0.path] == nil && pending?.path == $0.path)
+            } ?? false
+            for item in group.items {
+                if let success = outcomes[item.url.path] {
+                    if success { next.completed += 1 } else { next.blocked += 1 }
+                } else if pending?.path == item.url.path {
+                    if pending?.outcome == .atSource { next.blocked += 1 } else { next.uncertain += 1 }
+                } else if blockedBundle {
+                    next.blocked += 1
+                } else { continue }
+                retired.insert(item.id)
+            }
         }
         next.groups = groups.compactMap { $0.dismissing(retired) }
         return next.groups.isEmpty ? nil : next

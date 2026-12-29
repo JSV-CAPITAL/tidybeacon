@@ -12,6 +12,18 @@ public struct InstalledApp: Identifiable, Sendable {
     public var bytes: Int64? { bundle?.bytes ?? readOnlyBytes }
     fileprivate var readOnlyBytes: Int64?
     public fileprivate(set) var blocked: String?
+    fileprivate var unavailable = false
+
+    public enum Readiness: String, CaseIterable, Sendable {
+        case ready = "Ready", running = "Running", protected = "Protected", unavailable = "Unavailable"
+    }
+
+    public func readiness(isRunning: (String) -> Bool) -> Readiness {
+        if unavailable { return .unavailable }
+        if blocked != nil { return .protected }
+        guard removed == nil, bundle != nil else { return .unavailable }
+        return self.isRunning(isRunning) ? .running : .ready
+    }
     public fileprivate(set) var extras: [ToolItem] = []
     public fileprivate(set) var protectedData: [ToolItem] = []
     public fileprivate(set) var sharedData = false
@@ -206,7 +218,7 @@ public struct Applications: Sendable {
                     continue
                 }
                 let id = app.bundleID.lowercased()
-                if id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.") {
+                if Self.isReserved(id) {
                     result.coverage.excluded.append(.init(url: url, reason: id == "org.diskcove.app" ?
                         "TidyBeacon manages its own updates." : "Reserved Apple identifier."))
                     continue
@@ -292,6 +304,11 @@ public struct Applications: Sendable {
         return ProtectedApp(id: url, bundleID: id)
     }
 
+    static func isReserved(_ bundleID: String) -> Bool {
+        let id = bundleID.lowercased()
+        return id == "org.diskcove.app" || id == "com.apple" || id.hasPrefix("com.apple.")
+    }
+
     func inspect(_ url: URL) -> InstalledApp? {
         guard let info = metadata(url), info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0,
               directoryInfo(url) != nil, let (dict, stamp) = try? readPlist(url),
@@ -375,6 +392,18 @@ public struct Applications: Sendable {
         return items
     }
 
+    // Inspect names during the existing no-follow walk. Never launch code supplied by the bundle.
+    private static func requiresPublisherRemoval(_ url: URL, _ info: stat) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        if ["launchdaemons", "privilegedhelpertools", "systemextensions"].contains(name) { return true }
+        if name.hasSuffix(".systemextension") || name.hasSuffix(".dext") || name.hasSuffix(".kext") { return true }
+        guard name.contains("uninstall") else { return false }
+        if name.hasSuffix(".app") || name.hasSuffix(".pkg") { return true }
+        guard ["MacOS", "Resources"].contains(url.deletingLastPathComponent().lastPathComponent) else { return false }
+        return name == "uninstall" || name == "uninstaller" || name.hasSuffix(".sh") || name.hasSuffix(".command")
+            || (info.st_mode & S_IFMT == S_IFREG && info.st_mode & 0o111 != 0)
+    }
+
     public func prepare(_ app: InstalledApp, ignoring ignored: IgnoreList = .init()) throws -> InstalledApp {
         try Task.checkCancellation()
         var review = app
@@ -383,7 +412,22 @@ public struct Applications: Sendable {
             review.blocked = "The app or one of its files is on the Ignore List."
             return review
         }
-        guard stillInstalled(app), let bundle = try ToolItem.capture(app.url, label: app.name) else {
+        guard stillInstalled(app), let plist = try readPlist(app.url), plist.stamp == app.plistStamp else {
+            review.unavailable = true
+            review.blocked = "This app changed or couldn’t be inspected. Scan again."
+            return review
+        }
+        var manual = plist.dict["SMPrivilegedExecutables"] != nil
+        let bundle = try ToolItem.capture(app.url, label: app.name) { url, info in
+            manual = manual || Self.requiresPublisherRemoval(url, info)
+            return !manual
+        }
+        if manual {
+            review.blocked = "This app appears to include a system component or an uninstaller. Follow the publisher’s removal instructions."
+            return review
+        }
+        guard let bundle else {
+            review.unavailable = true
             review.blocked = "This app changed or couldn’t be inspected. Scan again."
             return review
         }
@@ -396,6 +440,7 @@ public struct Applications: Sendable {
         guard !ignored.overlaps(app.url), var review = inspect(app.url),
               review.sameInstallation(as: app) else {
             var changed = app
+            changed.unavailable = true
             changed.blocked = "This app changed or couldn’t be inspected. Scan again."
             return changed
         }
@@ -407,6 +452,20 @@ public struct Applications: Sendable {
     public func managerReview(_ app: InstalledApp, ignoring ignored: IgnoreList) throws -> InstalledApp {
         if app.blocked != nil { return try measure(app, ignoring: ignored) }
         return try prepare(app, ignoring: ignored)
+    }
+
+    public func managerReviews(_ apps: [InstalledApp], ignoring ignored: IgnoreList) throws -> [InstalledApp] {
+        try apps.map { app in
+            try Task.checkCancellation()
+            do { return try managerReview(app, ignoring: ignored) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                var failed = app
+                failed.unavailable = true
+                failed.blocked = "Couldn’t verify this app. Check access and scan again."
+                return failed
+            }
+        }
     }
 
     public func prepare(_ removal: AppRemoval, ignoring ignored: IgnoreList) throws -> InstalledApp {

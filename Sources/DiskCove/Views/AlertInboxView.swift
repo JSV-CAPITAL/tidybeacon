@@ -28,7 +28,7 @@ struct AlertInboxView: View {
                         if $0 { health.saveInbox(AlertInbox()) } else { confirming = true }
                     })).toggleStyle(.switch)
                 }
-                Text("Keep one summary per category until you switch this off. No filenames, app names or threat details are copied here. Acknowledging an alert leaves the original finding available for review.")
+                Text("Keep one summary per category until you switch this off. Summaries omit filenames, app names and threat details. Acknowledging an alert leaves the original finding available for review.")
                     .foregroundStyle(.secondary)
                 if let problem = health.inboxProblem {
                     Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -211,21 +211,28 @@ struct AlertInboxView: View {
         let folders = inbox.measuredFolders
         return DisclosureGroup("Measure folders after quit (\(folders.count) of \(AlertInbox.folderLimit))") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Choose up to three presets independently of live Storage history. At each disk check the helper reads metadata only. It saves the category, folder identity and recent totals on this Mac. No filenames or contents. Turning a folder off clears its totals.")
+                Text("Choose up to three locations independently of live Storage history. The helper saves folder identities, times and totals on this Mac. A tested subfolder also saves its relative path. No file lists or contents. Turning a folder off clears its measurements and path.")
                 Text("Up to 50,000 entries and about four seconds per folder. Incomplete totals are discarded. Managed disks, VMs, runs and worktrees are inspection-only.")
+                if !folders.isEmpty, let status = maintenance.helperStatus, !status.compatible {
+                    Text("Waiting for a report from this helper version. If checks don’t resume, review Protection after quit.").foregroundStyle(.orange)
+                }
                 if folders.contains(where: \.managed) {
                     Text("Optional individual readings keep fingerprints and allocated sizes of up to 16 disks, runs or worktrees per folder per check for seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(TrackedFolder.presets, id: \.self) { folder in
+                ForEach(TrackedFolder.presets, id: \.self) { preset in
+                    let folder = inbox.measurement(in: preset) ?? preset
                     let on = folders.contains(folder)
                     Toggle(isOn: Binding(get: { on }, set: { enabled in
                         if enabled { changeMeasurement(folder, enabled: true) } else { clearing = .folder(folder) }
                     })) {
-                        Text(folder.name)
+                        Text(folder.name).lineLimit(1).truncationMode(.middle)
                         Text(shortPath(folder.location(in: maintenance.home))).lineLimit(1).truncationMode(.middle)
                     }.disabled(!on && (!approved || folders.count >= AlertInbox.folderLimit))
                     if on {
+                        if folder != preset {
+                            Text("Only this subfolder of \(preset.name) is monitored. Turn it off before enabling the full folder.").foregroundStyle(.secondary)
+                        }
                         if folder.managed {
                             let detailed = inbox.detailedFolders.contains(folder)
                             Toggle("Track individual changes after quit", isOn: Binding(get: { detailed }, set: { enabled in
@@ -237,12 +244,15 @@ struct AlertInboxView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 if let status = maintenance.helperStatus, let issue = status.folderIssues?[folder] {
-                                    Text("\(status.date.formatted()) · \(issue.reason)").foregroundStyle(.orange)
+                                    Text("Last attempt · \(status.date.formatted()) · \(issue.reason)").foregroundStyle(.orange)
+                                    if status.repeatedGaps?.contains(folder) == true {
+                                        Text("Two checks in a row were incomplete. Test a smaller local folder within \(preset.name) to narrow future measurements.")
+                                    }
                                 }
                                 if let last = maintenance.helperStatus?.lastMeasurement(folder) {
                                     Text("Last complete check · \(last.formatted())")
                                 } else {
-                                    Text("No complete helper measurement in the last seven days.")
+                                    Text("No complete check in seven days. The next complete measurement starts a baseline.")
                                 }
                             }
                             Spacer()
@@ -406,22 +416,28 @@ struct CoverageRetry: View {
     let metrics: Metrics
     var folder: TrackedFolder?
     @State private var showing = false
+    @Environment(Workspace.self) private var workspace
 
     var body: some View {
-        Button(folder.map { "Test \($0.name)…" } ?? "Test Monitoring Coverage…") { showing = true }
+        Button(folder.map { $0 == $0.monitoringPreset ? "Test \($0.name)…" : "Test Subfolder…" } ?? "Test Monitoring Coverage…") { showing = true }
             .sheet(isPresented: $showing) {
-                StorageCoverageTest(metrics: metrics, folder: folder ?? .downloads)
+                let preset = folder?.monitoringPreset ?? .downloads
+                StorageCoverageTest(metrics: metrics, folder: preset,
+                                    subfolder: folder == preset ? nil : folder?.location(in: workspace.maintenance.home))
             }
     }
 }
 
-private struct StorageCoverageTest: View {
+struct StorageCoverageTest: View {
     let metrics: Metrics
     @State var folder: TrackedFolder
+    @State var subfolder: URL?
     @Environment(Workspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
     @State private var checking = false
-    @State private var subfolder: URL?
+    @State private var test: AlertInbox.CoverageTest?
+    @State private var approved = false
+    @State private var confirming = false
     @State private var result: String?
     @State private var issue: SpaceInventory.CoverageIssue?
     @State private var disk: Disk?
@@ -429,11 +445,11 @@ private struct StorageCoverageTest: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Test Monitoring Coverage").font(.title2.bold())
-            Text("Read metadata once in this app. Nothing is saved or enabled. The helper can have different access after quit. A test never fills a gap in a past drop.")
+            Text("A test reads metadata once without saving or enabling monitoring. The helper can have different access after quit. A test never fills a gap in a past drop.")
             Picker("Folder", selection: $folder) {
                 ForEach(TrackedFolder.presets, id: \.self) { Text($0.name).tag($0) }
             }.disabled(checking)
-            Text(shortPath(subfolder ?? folder.location(in: workspace.maintenance.home))).textSelection(.enabled)
+            Text(shortPath(subfolder ?? folder.location(in: workspace.maintenance.home))).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             if folder == .downloads || folder == .movies {
                 HStack {
                     Button("Choose Smaller Folder…") { chooseSubfolder() }
@@ -441,10 +457,24 @@ private struct StorageCoverageTest: View {
                         Button("Use Full Preset") { subfolder = nil; reset() }
                     }
                 }.disabled(checking)
-                Text("Subfolders are tested here only. After-quit monitoring always uses the full preset.")
+                Text("After a successful test, you can choose one subfolder instead of all of \(folder.name).")
             }
             Text("Up to 50,000 entries and four seconds. Folder totals are for inspection only.").foregroundStyle(.secondary)
             if let result { Text(result).fontWeight(.medium) }
+            if let test, subfolder != nil {
+                if let inbox = metrics.health.inbox, inbox.keepDiskHistory, approved {
+                    if inbox.measuredFolders.contains(test.folder) {
+                        Text("Already selected for measurements after quit.")
+                    } else if inbox.measuredFolders.count == AlertInbox.folderLimit && inbox.measurement(in: folder) == nil {
+                        Text("Turn off one measured folder in Alert Inbox to make room.")
+                    } else {
+                        Button("Monitor This Folder…") { confirming = true }
+                            .disabled(workspace.locked || checking)
+                    }
+                } else {
+                    Text("Monitoring requires an approved helper, rapid disk warnings and seven-day disk history in Alert Inbox.")
+                }
+            }
             if let issue {
                 Text(issue.reason).foregroundStyle(.orange)
                 switch issue {
@@ -480,7 +510,15 @@ private struct StorageCoverageTest: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-        }.padding(22).frame(width: 480).fixedSize(horizontal: false, vertical: true)
+        }.padding(22).frame(width: 500).fixedSize(horizontal: false, vertical: true)
+        .alert("Measure this folder after quit?", isPresented: $confirming, presenting: test) { test in
+            Button("Cancel", role: .cancel) {}
+            Button("Allow Monitoring") { monitor(test) }
+        } message: { test in
+            let old = metrics.health.inbox?.measurement(in: folder)
+            let change = old.map { "Replaces \($0.name) and clears its saved measurements. " } ?? ""
+            Text("\(test.folder.name)\n\n\(change)The helper saves the relative folder path and directory identities locally until turned off. It retains times and totals for seven days. A new baseline starts at the next complete check. Other folders and alerts stay in place.")
+        }
         .onChange(of: folder) { subfolder = nil; reset() }
         .task(id: checking) {
             guard checking else { return }
@@ -493,7 +531,7 @@ private struct StorageCoverageTest: View {
                 return
             }
             let work = Task.detached(priority: .utility) { [folder, subfolder, home = workspace.maintenance.home] in
-                try inbox.testCoverage(folder, home: home, ignoring: rules, subfolder: subfolder)
+                try inbox.checkCoverage(folder, home: home, ignoring: rules, subfolder: subfolder)
             }
             let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
@@ -505,9 +543,31 @@ private struct StorageCoverageTest: View {
             }
             disk = Disk()
             switch outcome {
-            case .success(let size): result = "Complete in this app · \(bytes(size)) allocated"
+            case .success(let tested):
+                test = tested
+                result = "Complete in this app · \(bytes(tested.bytes)) allocated"
+                approved = workspace.maintenance.helper.mode == .enabled && BackgroundProtectionView.registrationState() == .approved
             case .failure(let error): issue = error as? SpaceInventory.CoverageIssue ?? .inaccessible
             }
+        }
+    }
+
+    private func monitor(_ tested: AlertInbox.CoverageTest) {
+        let health = metrics.health
+        let helper = workspace.maintenance.helper
+        health.loadInbox(helper)
+        defer { workspace.maintenance.helperStatus = helper.status }
+        do {
+            guard !workspace.locked, helper.mode == .enabled, var next = health.inbox,
+                  workspace.ignored == IgnoreList(defaults: .standard) else { throw CocoaError(.fileWriteNoPermission) }
+            try next.monitor(tested, home: workspace.maintenance.home, ignoring: workspace.ignored, confirmed: true,
+                             approved: BackgroundProtectionView.registrationState() == .approved)
+            health.saveInbox(next)
+            guard health.inbox == next, health.inboxProblem == nil else { throw CocoaError(.fileWriteUnknown) }
+            dismiss()
+        } catch {
+            reset()
+            result = "Couldn’t save monitoring. Check helper approval and folder settings, then retry within five minutes of a fresh test."
         }
     }
 
@@ -516,8 +576,8 @@ private struct StorageCoverageTest: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.resolvesAliases = false
-        panel.directoryURL = folder.location(in: workspace.maintenance.home)
-        panel.message = "Choose a local subfolder of \(folder.name) for this test only."
+        panel.directoryURL = subfolder ?? folder.location(in: workspace.maintenance.home)
+        panel.message = "Choose a local subfolder of \(folder.name). Monitoring requires a separate confirmation."
         if panel.runModal() == .OK, let selected = panel.url {
             subfolder = selected
             reset()
@@ -525,6 +585,8 @@ private struct StorageCoverageTest: View {
     }
 
     private func reset() {
+        test = nil
+        confirming = false
         result = nil
         disk = nil
         issue = nil

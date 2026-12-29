@@ -1,6 +1,16 @@
 import Darwin
 import Foundation
 
+public extension TrackedFolder {
+    /// A narrower scope occupies the same slot as its parent preset.
+    var monitoringPreset: Self {
+        guard case .custom(let path) = self else { return self }
+        if path.hasPrefix("Downloads/") { return .downloads }
+        if path.hasPrefix("Movies/") { return .movies }
+        return self
+    }
+}
+
 /// One redacted summary per category. The original findings and their review state
 /// remain in their own stores, independent of snoozing or clearing the inbox.
 public struct AlertInbox: Codable, Sendable, Equatable {
@@ -81,13 +91,18 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         get { diskHistory == true }
         set {
             diskHistory = newValue ? true : nil
-            if !newValue { folderRoots = nil; resourceFolders = nil }
+            if !newValue { folderRoots = nil; scopeParents = nil; resourceFolders = nil }
         }
     }
-    // Consent is per preset and original directory. Never persist a custom path here.
+    // Explicit subfolder consent pins both the chosen directory and the containing preset.
     public static let folderLimit = 3
     private(set) var folderRoots: [TrackedFolder: Stamp]?
+    private(set) var scopeParents: [TrackedFolder: Stamp]?
     public var measuredFolders: Set<TrackedFolder> { Set((folderRoots ?? [:]).keys) }
+
+    public func measurement(in preset: TrackedFolder) -> TrackedFolder? {
+        measuredFolders.first { $0.monitoringPreset == preset }
+    }
 
     private(set) var resourceFolders: Set<TrackedFolder>?
     public var detailedFolders: Set<TrackedFolder> { resourceFolders ?? [] }
@@ -106,6 +121,10 @@ public struct AlertInbox: Codable, Sendable, Equatable {
                                         home: URL, ignoring rules: IgnoreList) throws {
         if !enabled {
             try setResourceTracking(folder, enabled: false)
+            if folder != folder.monitoringPreset, folderRoots?[folder] != nil {
+                scopeParents?[folder.monitoringPreset] = nil
+                if scopeParents?.isEmpty == true { scopeParents = nil }
+            }
             folderRoots?[folder] = nil
             if folderRoots?.isEmpty == true { folderRoots = nil }
             return
@@ -119,6 +138,51 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         else { throw CocoaError(.fileReadNoPermission) }
         if folderRoots == nil { folderRoots = [:] }
         folderRoots?[folder] = Stamp(root)
+    }
+
+    /// An in-memory result of a complete read. Testing does not authorize future access.
+    public struct CoverageTest: Sendable {
+        public var folder: TrackedFolder { reading.folder }
+        public var bytes: Int64 { reading.bytes }
+        fileprivate let reading: StorageTrend.Measurement
+        fileprivate let parent: Stamp
+        fileprivate let home: URL
+        fileprivate let rules: IgnoreList
+        fileprivate let selection: [TrackedFolder: Stamp]?
+    }
+
+    public func checkCoverage(_ preset: TrackedFolder, home: URL, ignoring rules: IgnoreList,
+                              subfolder: URL? = nil) throws -> CoverageTest {
+        guard TrackedFolder.presets.contains(preset) else { throw SpaceInventory.CoverageIssue.excluded }
+        let before = directoryInfo(preset.location(in: home)).map(Stamp.init)
+        let reading = try sampleFolder(preset, home: home, ignoring: rules, sample: .now, started: .now,
+                                       preflight: true, subfolder: subfolder)
+        guard let before, directoryInfo(preset.location(in: home)).map(Stamp.init) == before
+        else { throw SpaceInventory.CoverageIssue.changed }
+        return CoverageTest(reading: reading, parent: before, home: home, rules: rules, selection: folderRoots)
+    }
+
+    public mutating func monitor(_ test: CoverageTest, home: URL, ignoring rules: IgnoreList,
+                                 confirmed: Bool, approved: Bool, now: Date = .now) throws {
+        guard confirmed else { return }
+        let folder = test.folder
+        let preset = folder.monitoringPreset
+        let location = folder.location(in: home)
+        let previous = measurement(in: preset)
+        guard approved, warnOnDiskLoss, keepDiskHistory, folder != preset, previous != folder,
+              (0..<300).contains(now.timeIntervalSince(test.reading.date)),
+              previous != nil || measuredFolders.count < Self.folderLimit,
+              folderRoots == test.selection, home == test.home, rules == test.rules,
+              TrackedFolder(folder: location, home: home, ignoring: rules) == folder,
+              Scanner(home: home).permitsExplorerFolder(location),
+              directoryInfo(location).map(Stamp.init) == test.reading.root,
+              directoryInfo(preset.location(in: home)).map(Stamp.init) == test.parent
+        else { throw SpaceInventory.CoverageIssue.changed }
+        if let previous { try setMeasurement(previous, enabled: false, home: home, ignoring: rules) }
+        if folderRoots == nil { folderRoots = [:] }
+        if scopeParents == nil { scopeParents = [:] }
+        folderRoots?[folder] = test.reading.root
+        scopeParents?[preset] = test.parent
     }
 
     func acceptsDetails(_ readings: [BackgroundResources], at date: Date) -> Bool {
@@ -137,8 +201,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     /// A user-requested test uses the same limits and any active pin, without writing consent or a baseline.
     public func testCoverage(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList,
                              subfolder: URL? = nil) throws -> Int64 {
-        try sampleFolder(folder, home: home, ignoring: rules, sample: .now, started: .now,
-                         preflight: true, subfolder: subfolder).bytes
+        try checkCoverage(folder, home: home, ignoring: rules, subfolder: subfolder).bytes
     }
 
     func sampleFolder(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
@@ -147,26 +210,34 @@ public struct AlertInbox: Codable, Sendable, Equatable {
                       detail: ((BackgroundResources) -> Void)? = nil) throws -> StorageTrend.Measurement {
         typealias Issue = SpaceInventory.CoverageIssue
         try Task.checkCancellation()
-        let pinned = folderRoots?[folder]
-        guard TrackedFolder.presets.contains(folder), preflight || (keepDiskHistory && pinned != nil)
+        let container = folder.monitoringPreset
+        let active = measurement(in: container)
+        guard TrackedFolder.presets.contains(container),
+              (preflight ? folder == container : (keepDiskHistory && active == folder && subfolder == nil))
         else { throw Issue.excluded }
-        let preset = folder.location(in: home)
-        let url = subfolder ?? preset
-        guard !rules.overlaps(url), !folder.overlaps(measuredFolders.subtracting([folder]), home: home)
+        let preset = container.location(in: home)
+        let url = subfolder ?? folder.location(in: home)
+        guard !rules.overlaps(url), !container.overlaps(measuredFolders.subtracting([active ?? container]), home: home)
         else { throw Issue.excluded }
         let began = Date.now
         guard (0...20).contains(began.timeIntervalSince(started)) else { throw Issue.unaligned }
         let deadline = ContinuousClock.now + budget
         guard let parent = directoryInfo(preset) else { throw errno == ENOENT ? Issue.missing : Issue.inaccessible }
-        if let pinned, !TrashRecovery.sameObject(pinned, parent) { throw Issue.replaced }
+        if let pin = scopeParents?[container] ?? folderRoots?[container], !TrashRecovery.sameObject(pin, parent) {
+            throw Issue.replaced
+        }
         let target: TrackedFolder
-        if subfolder != nil {
-            guard preflight, folder == .downloads || folder == .movies,
+        if subfolder != nil || folder != container {
+            guard container == .downloads || container == .movies,
                   url.pathComponents.starts(with: preset.pathComponents), url.pathComponents.count > preset.pathComponents.count,
-                  let child = TrackedFolder(folder: url, home: home, ignoring: rules) else { throw Issue.excluded }
+                  let child = TrackedFolder(folder: url, home: home, ignoring: rules),
+                  child.monitoringPreset == container, preflight || child == folder,
+                  Scanner(home: home).permitsExplorerFolder(url) else { throw Issue.excluded }
             target = child
         } else { target = folder }
         guard let root = directoryInfo(url), directoryInfo(preset).map(Stamp.init) == Stamp(parent) else { throw Issue.changed }
+        let pinned = folderRoots?[target]
+        if let pinned, !TrashRecovery.sameObject(pinned, root) { throw Issue.replaced }
         guard root.st_uid == getuid(), root.st_dev == directoryInfo(home)?.st_dev,
               root.st_flags & UInt32(SF_DATALESS) == 0 else { throw Issue.unsupported }
         let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: deadline)
@@ -207,7 +278,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     // Keep the legacy layout when reading summaries during migration.
     private enum CodingKeys: String, CodingKey {
         case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss, diskHistory
-        case folderRoots, resourceFolders
+        case folderRoots, resourceFolders, scopeParents
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
@@ -230,9 +301,12 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     public init() {}
 
     var valid: Bool {
-        (!keepDiskHistory || warnOnDiskLoss) &&
+        let presets = Set(measuredFolders.map(\.monitoringPreset))
+        let narrowed = presets.subtracting(measuredFolders)
+        return (!keepDiskHistory || warnOnDiskLoss) &&
             (folderRoots == nil || (keepDiskHistory && (1...Self.folderLimit).contains(measuredFolders.count)
-                && measuredFolders.isSubset(of: TrackedFolder.presets))) &&
+                && measuredFolders.count == presets.count && presets.isSubset(of: TrackedFolder.presets))) &&
+            (narrowed.isEmpty ? scopeParents == nil : Set((scopeParents ?? [:]).keys) == narrowed) &&
             (resourceFolders == nil || (!detailedFolders.isEmpty && detailedFolders.isSubset(of: measuredFolders)
                 && detailedFolders.allSatisfy(\.managed))) &&
             !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&

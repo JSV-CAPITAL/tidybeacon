@@ -245,6 +245,67 @@ final class AppRecoveryTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: receipt.trashed.path))
     }
 
+    func testUninstallPauseAfterBundleResumesOnlyVerifiedRelatedFiles() async throws {
+        let s = try sample()
+        let plan = try XCTUnwrap(AppPlan([s.review], extras: [s.prefs, s.cache]))
+        let selection = try BulkCleanup(groups: CleanupRetry.apps(plan, results: nil), planned: plan.items.count)
+        let history = await ActivityHistory.load(home: s.home)
+        let journal = try history.startBatch(source: "Applications", planned: selection.planned, bulk: selection)
+        let pause = ToolBatch(shouldStop: { journal.count == 1 }, record: { journal.record(.tool($0)) })
+        let results = CleanupJournal.$current.withValue(journal) {
+            s.apps.execute(plan, isRunning: { _ in false }, batch: pause, move: s.move)
+        }
+        XCTAssertEqual(results.map(\.item.url), [s.review.url])
+        XCTAssertNotNil(results.first?.recovery)
+        _ = await history.adding(results.map(ActivityRecord.tool), completing: journal)
+        let reopened = await ActivityHistory.load(home: s.home)
+        XCTAssertEqual(reopened.remaining.first?.completed, 1)
+        let group = try XCTUnwrap(reopened.remaining.first?.groups.first)
+        XCTAssertEqual(Set(group.items.map(\.url)), [s.prefs, s.cache])
+        XCTAssertFalse(reopened.containsRemaining(selection.groups[0]))
+        func review() throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: reopened, applications: s.apps,
+                             isRunning: { _ in false }, isKnown: { _ in false })
+        }
+        guard case .app(let complete) = try review() else { return XCTFail("Expected related file review") }
+        XCTAssertTrue(complete.isLeftovers)
+        XCTAssertEqual(complete.items.count, 2)
+        try Data("new preference".utf8).write(to: s.prefs, options: .atomic)
+        guard case .app(let reduced) = try review() else { return XCTFail("Expected untouched cache only") }
+        XCTAssertEqual(reduced.items.map(\.url), [s.cache])
+        let resume = try reopened.startBatch(source: "Activity", planned: 1, resuming: group)
+        let batch = ToolBatch(record: { resume.record(.tool($0)) })
+        let finished = CleanupJournal.$current.withValue(resume) {
+            s.apps.execute(reduced, isRunning: { _ in false }, batch: batch, move: s.move)
+        }
+        XCTAssertEqual(finished.compactMap(\.failure), [])
+        let final = await reopened.adding(finished.map(ActivityRecord.tool), completing: resume)
+        XCTAssertEqual(final.remaining.first?.completed, 2)
+        XCTAssertEqual(final.remaining.first?.groups.first?.items.map(\.url), [s.prefs])
+        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("new preference".utf8))
+        XCTAssertEqual(final.records.compactMap(\.recovery).count, 2)
+    }
+
+    func testInterruptedFinderOnlyUninstallNeverRequeuesBundleOrItsData() async throws {
+        let s = try sample(signed: false)
+        let plan = try XCTUnwrap(AppPlan([s.review], extras: [s.prefs]))
+        let selection = try BulkCleanup(groups: CleanupRetry.apps(plan, results: nil), planned: plan.items.count)
+        let history = await ActivityHistory.load(home: s.home)
+        let journal = try history.startBatch(source: "Applications", planned: selection.planned, bulk: selection)
+        // Simulate losing the process after the move but before recording its receipt.
+        let bundleOnly = try XCTUnwrap(AppPlan([s.review], extras: []))
+        let results = CleanupJournal.$current.withValue(journal) {
+            s.apps.execute(bundleOnly, isRunning: { _ in false }, move: s.move)
+        }
+        XCTAssertEqual(results.compactMap(\.failure), [])
+        XCTAssertNil(results.first?.recovery)
+        let reopened = await ActivityHistory.load(home: s.home)
+        XCTAssertEqual(reopened.interrupted?.review?.outcome, .uncertain)
+        XCTAssertTrue(reopened.remaining.isEmpty)
+        XCTAssertTrue(reopened.records.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: s.prefs), Data("private setting".utf8))
+    }
+
     func testRetryRelatedItemsRequiresOriginalBundleAndNeverRepeatsUninstall() throws {
         let s = try sample(signed: false)
         let item = try XCTUnwrap(s.review.extras.first { $0.url == s.prefs })

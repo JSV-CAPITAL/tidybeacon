@@ -160,8 +160,10 @@ extension TrashRecovery {
             support = Stamp(folder)
         }
         let tree = item.url == app.url ? owner?.tree : (item.url.hasDirectoryPath ? item.recoveryTree : nil)
-        if let journal = CleanupJournal.current, let owner {
-            try journal.prepare(item.url, before: before, parent: parent, tree: tree, app: owner, support: support)
+        if let journal = CleanupJournal.current, owner != nil || journal.resumable {
+            // Even a Finder-only move must leave a durable intent before a resumable batch can advance.
+            try journal.prepare(item.url, before: before, parent: parent, tree: tree, app: owner, support: support,
+                                finderOnly: owner == nil)
             guard item.isCurrent() else { throw CocoaError(.fileReadUnknown) }
         }
         // A cache walk can take long enough for a relaunch, reinstall or path swap.

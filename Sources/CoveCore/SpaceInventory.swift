@@ -187,7 +187,14 @@ public struct SpaceInventory: Sendable {
     }
 
     public enum CoverageIssue: String, Error, Codable, Sendable {
-        case missing, inaccessible, excluded, replaced, changed, unsupported, entryLimit, timeLimit, unaligned, interrupted, volume
+        case missing, inaccessible, excluded, replaced, changed, unsupported, entryLimit, timeLimit, unaligned, interrupted, volume, approval
+
+        var canNarrow: Bool {
+            switch self {
+            case .inaccessible, .excluded, .changed, .unsupported, .entryLimit, .timeLimit: true
+            default: false
+            }
+        }
 
         public var reason: String {
             switch self {
@@ -202,6 +209,7 @@ public struct SpaceInventory: Sendable {
             case .unaligned: "Outside the 20-second disk comparison window."
             case .interrupted: "Check interrupted before a result was saved."
             case .volume: "No comparable disk reading."
+            case .approval: "Couldn’t verify helper approval. Check Login Items."
             }
         }
     }

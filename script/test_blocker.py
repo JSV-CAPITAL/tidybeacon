@@ -15,7 +15,7 @@ from release import harness, interrupted, preflight, require
 from test_handoff import preferences
 
 
-def exercise(run, home):
+def exercise(run, home, uninstall=False):
     products = run / "build/out/Products/Debug"
     require(products.resolve() == products and (products / "CoveCore.o").is_file(), "Missing debug build")
     cache = run / "cache/blocker"
@@ -48,7 +48,7 @@ def exercise(run, home):
         while not (home / f"ready-{child.pid}").is_file():
             require(child.poll() is None and time.monotonic() < deadline, "Holder did not start")
             time.sleep(0.1)
-        subprocess.run([probe, str(child.pid)], cwd=home, env=dict(env, HOLDER_ID=identifier),
+        subprocess.run([probe, str(child.pid)], cwd=home, env=dict(env, HOLDER_ID=identifier, CHECK_UNINSTALL=str(int(uninstall))),
                        timeout=180, check=True)
         require((home / "sample").read_text() == "keep", "Fixture changed unexpectedly")
     finally:
@@ -70,5 +70,8 @@ if __name__ == "__main__":
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
     preflight()
-    with harness(sys.argv[1]) as run, tempfile.TemporaryDirectory(dir=run / "tmp") as root:
-        exercise(run, Path(root))
+    with harness(sys.argv[1]) as run:
+        for uninstall in (False, True):
+            preflight()
+            with tempfile.TemporaryDirectory(dir=run / "tmp") as root:
+                exercise(run, Path(root), uninstall)

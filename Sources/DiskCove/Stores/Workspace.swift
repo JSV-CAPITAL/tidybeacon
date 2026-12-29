@@ -279,22 +279,31 @@ final class Workspace {
     final class PreviewSelection {
         @ObservationIgnored private(set) var picks: [URL: Int64]
         private(set) var count: Int
+        private(set) var bytes: Int64
 
         init(_ picks: [URL: Int64] = [:]) {
             self.picks = picks
             count = picks.count
+            bytes = picks.values.reduce(0, +)
         }
 
         subscript(_ url: URL) -> Int64? {
-            get {
-                access(keyPath: \.[url])
-                return picks[url]
+            access(keyPath: \.[url])
+            return picks[url]
+        }
+
+        // Invalidate only the changed checkboxes and publish one aggregate per gesture.
+        func set(_ items: [SmartCleanup.Entry], selected: Bool) {
+            var total = bytes
+            for item in items {
+                let url = item.url
+                let old = picks[url]
+                guard selected != (old != nil) else { continue }
+                withMutation(keyPath: \.[url]) { picks[url] = selected ? item.bytes : nil }
+                total += selected ? item.bytes : -(old ?? 0)
             }
-            set {
-                guard picks[url] != newValue else { return }
-                withMutation(keyPath: \.[url]) { picks[url] = newValue }
-                count = picks.count
-            }
+            if count != picks.count { count = picks.count }
+            if bytes != total { bytes = total }
         }
     }
     private(set) var previewSelection = PreviewSelection()
@@ -437,9 +446,19 @@ final class Workspace {
     func interactingWithPreview() { deepControl?.interacting() }
 
     func setPreview(_ entry: SmartCleanup.Entry, selected: Bool) {
+        setPreview([entry], selected: selected)
+    }
+
+    func setPreviewPage(_ index: Int, in group: PreviewGroup, selection: PreviewSelection, selected: Bool) {
+        guard selection === previewSelection, group.expanded,
+              previewGroups.contains(where: { $0 === group }), (0..<group.shown).contains(index) else { return }
+        setPreview(group.pages[index].items, selected: selected)
+    }
+
+    private func setPreview(_ items: [SmartCleanup.Entry], selected: Bool) {
         guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
         interactingWithPreview()
-        previewSelection[entry.url] = selected ? entry.bytes : nil
+        previewSelection.set(items, selected: selected)
     }
 
     func clearPreview() {
@@ -1021,7 +1040,7 @@ final class Workspace {
                 return try history?.startBatch(source: source, planned: total, bulk: bulk, resuming: resume)
             } catch { return nil }
         }.value
-        canPauseCleanup = journal?.resumable == true && (request?.bulkCount ?? total) == total
+        canPauseCleanup = journal?.resumable == true && (request?.retry?.remaining == true || (request?.bulkCount ?? total) == total)
         if journal == nil {
             operationStop = nil
             moving = false

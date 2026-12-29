@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.51.0
+## What’s new in 0.52.0
 
-- **Smart Care** prioritizes the first results and visible pages as you scroll. Cancelling keeps the previous results available once checks stop safely.
-- **Space Explorer** continues folder reviews beyond 50,000 entries. Save a private seven-day draft and review unchanged files separately when other choices become unavailable.
-- **Background Items** compares launch arguments, schedules and executable identities. Optional monitoring includes standalone jobs. Change alerts help you decide what to review.
+- **Smart Care** lets you mark or unmark a displayed page in one step. The selected count and size update as you review.
+- **Storage monitoring** can focus on a tested folder inside Downloads or Movies when the whole folder exceeds the measurement limits.
+- **App Manager** separates apps ready to uninstall from those that need attention. Review the ready apps now and resume untouched removals later.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.51.0
+## Getting around in 0.52.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -51,7 +51,7 @@ Open **Scan Options → Checks** to choose the standard checks for Smart Care. T
 
 By default, **Quick Scan** in Smart Care checks old caches and logs, closed browsers’ caches, startup items, launch agents and running apps locally. You can review the results without scanning personal folders, finding duplicates or going online. **Run Smart Scan** starts the full Deep Scan directly.
 
-During a manual Deep Scan, **Early review** shows eligible items while scanning continues. Open a section to review up to 64 items at a time. Cache and log pages arrive as the scan finds them. Use **Show more** to review later pages without waiting for the folder scan to finish. Browser caches, eligible installers, idle Xcode build outputs and verified extra copies can appear as their checks finish. Check the path of the retained copy before marking an exact duplicate. Similar images stay in their own review.
+During a manual Deep Scan, **Early review** shows eligible items while scanning continues. Open a section to review up to 64 items at a time. Cache and log pages arrive as the scan finds them. Use **Mark Page** or **Unmark Page** to change only that page. Later results stay unmarked. The counter shows the combined size of marked paths before final checks. It does not predict free space. Use **Show more** to review later pages without waiting for the folder scan to finish. Browser caches, eligible installers, idle Xcode build outputs and verified extra copies can appear as their checks finish. Check the path of the retained copy before marking an exact duplicate. Similar images stay in their own review.
 
 These lists are provisional. Resuming and finishing a scan rechecks marked items, busy apps and builds, and any retained copies. Exact copies must still match in contents and metadata. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards the draft.
 
@@ -198,7 +198,7 @@ Recovery still supports earlier verified file receipts. Starting with v0.22.0, e
 
 Open **Activity → Review Remaining** to see what moved, what was blocked, what is uncertain and what is untouched. Expand a group to check saved paths or forget an individual reminder. **Forget Selection** discards that selection without touching files or recovery receipts. **Review** checks at most 100 untouched items in one category. Inspect the fresh list, acknowledge the review and confirm again. Changed files, different parents, missing keepers or exclusions can reduce the list. Forget stale paths and rescan in the original tool. File-use checks run again for each move. No previous consent, idle result or approval to quit an app carries over.
 
-The local review covers supported regular-file and exact-copy selections, browser caches, Xcode outputs, AI Storage, Advanced Cleanup, Mail downloads and eligible Smart Care cleanup. Eligible Space Explorer files also support Review Remaining. Similar images, dependent leftovers, app management, restores, cloud actions, permanent deletion, quarantine and updates retain separate workflows. A blocked attempt may appear in **Retry Skipped Items**. An interrupted move requires reconciliation and stays out of Review Remaining even if it cannot be verified. Check uncertain items in Finder.
+The local review covers supported regular-file and exact-copy selections, browser caches, Xcode outputs, AI Storage, Advanced Cleanup, Mail downloads and eligible Smart Care cleanup. Eligible Space Explorer files also support Review Remaining. Multi-item app uninstalls can also pause. Review one remaining app at a time. App resets, standalone leftovers, similar images, restores, cloud actions, permanent deletion, quarantine and updates retain separate workflows. A blocked attempt may appear in **Retry Skipped Items**. An interrupted move requires reconciliation and stays out of Review Remaining even if it cannot be verified. Check uncertain items in Finder.
 
 TidyBeacon keeps up to 4,096 untouched identities across selections for up to seven days. Paths, metadata and keeper identities stay with your private activity records. If the selection cannot be saved, choose fewer items or finish or forget older selections. Activity prioritizes recovery receipts when storage is tight. Check its warning before quitting. Clear History removes saved selections too.
 
@@ -467,9 +467,9 @@ Open an alert’s **Investigate** action or **Saved drops**. TidyBeacon uses ali
 
 Choose **Test Monitoring Coverage** to try one read-only measurement before enabling the helper. You can also test a smaller local folder within Downloads or Movies. Testing does not register a service, save a baseline or change the folders monitored after quit. For custom folders while the app is open, use **Storage → Add Folder**.
 
-For each enabled folder, check the last attempt and most recent complete reading in the past seven days. Review any access or size limit, then test again. A successful test cannot fill in missing readings from a past alert or confirm that the helper can run unattended.
+Check the last attempt, the most recent complete reading in the past seven days and any reason a measurement failed. Repeated gaps can suggest a smaller scope. For Downloads or Movies, try **Choose Smaller Folder…**. After a complete test, choose **Monitor This Folder…** within five minutes and confirm **Allow Monitoring**. TidyBeacon checks the folder identity and exclusions again. Replacing a selection clears measurements for that scope. The next complete reading starts a new baseline. A successful test cannot fill in missing readings from a past alert or confirm that the helper can run unattended.
 
-To investigate drops while the app is closed, turn on **Measure folders after quit** for up to three non-overlapping preset folders in Alert Inbox. This requires an approved helper, rapid-loss warnings and seven-day history. Selections are separate from live tracking. Each reading stores local folder identifiers, directory identities, times and allocated totals. No filenames, contents or individual file lists are saved by this check. Removing a folder clears its saved totals.
+To investigate drops while the app is closed, turn on **Measure folders after quit** for up to three non-overlapping folders in Alert Inbox. A selected subfolder replaces its Downloads or Movies preset. Its relative folder path stays local until you remove the selection. This requires an approved helper, rapid-loss warnings and seven-day history. Selections are separate from live tracking. Each reading stores local folder identifiers, directory identities, times and allocated totals. These totals contain no filenames, contents or individual file lists. Removing a folder clears its saved totals.
 
 For Docker Desktop, Colima, Lima, Codex runs or worktrees, you can also enable **Track individual changes after quit** for each selected folder. This starts off, independently of live tracking. Each pass keeps local identity fingerprints and allocated sizes for up to 16 of the largest observed resources per folder for seven days. The helper saves no resource names. Turn this switch off and confirm to clear just these details for that folder.
 
@@ -656,7 +656,11 @@ App Manager lists app bundles in `/Applications`, `~/Applications` and one level
 
 Select **App size** to measure bundles or **Total footprint** to include identifiable Library data. Open a row for a fresh breakdown of optional files and protected data such as Application Support, containers, HTTP storage, WebKit and saved state. The list counts only the app bundle for duplicate installations. Individual reviews can still show the same protected data. Cache sizes are subtracted from their parent folder when shown separately. A footprint can be incomplete and is never a promise of recoverable space. Only confirmed selections enter the Trash estimate.
 
-Quit affected apps first. Check apps in the list to review a batch or open one for **Uninstall** or **Reset App**. Review all paths before confirming. Uninstall moves each app first and leaves its related files alone if that move fails. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Before emptying Trash, use [Recovery Center](#recovery-center) for eligible items or review them in Finder.
+Select apps and choose **Review Uninstall**. The review separates Ready, Running, Protected and Unavailable apps. **Review Ready** takes only eligible apps to confirmation. For a verified running app, save your work before choosing **Review Quit…** and **Ask to Quit**. The app can decline. TidyBeacon never forces it to quit. Close unverifiable apps and helpers yourself. Follow the publisher’s instructions for privileged components or vendor uninstallers.
+
+Related files start unchecked. Review every path before confirming. TidyBeacon moves the app first and leaves its related files alone if that move fails. After **Pause Cleanup**, open **Activity → Review Remaining** for a fresh review and confirmation. Completed and uncertain moves stay out of the selection. Remaining related files require evidence of the same app in Trash. Forgetting an untouched app also drops its related choices. Check recovery receipts before emptying Trash.
+
+Open a single app for **Reset App**. Reset keeps the app installed and moves only the selected eligible caches and preferences to Trash. Settings can be lost or recreated by macOS. Before emptying Trash, use [Recovery Center](#recovery-center) for eligible items or review them in Finder.
 
 Related items start unchecked. TidyBeacon checks for exact bundle-ID paths, other copies, related app identifiers and changes to the reviewed data. It withholds cleanup when it cannot establish ownership. Eligible items include caches, logs, preferences and recognized graphics or code caches in Application Support. Whole containers, shared group data, documents and system components remain protected. Use the vendor’s uninstaller for software with privileged helpers or extensions.
 

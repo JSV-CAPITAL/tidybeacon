@@ -23,6 +23,7 @@ struct Uninstaller: View {
     let workspace: Workspace
     @State private var selected = [InstalledApp]()
     @State private var marked = Set<URL>()
+    @State private var reviewVersion = 0
     @State private var search = ""
     @State private var revision = 0
     @State private var order = AppTriage.Order.name
@@ -63,10 +64,10 @@ struct Uninstaller: View {
                 }.keyboardShortcut("[", modifiers: .command).tint(.ocean)
                 Inspection(title: "Checking app files and ownership…", load: {
                     [apps = workspace.applications, ignored = workspace.ignored, selected] in
-                    try selected.map { try apps.managerReview($0, ignoring: ignored) }
+                    try apps.managerReviews(selected, ignoring: ignored)
                 }) { reviews in
-                    AppReview(workspace: workspace, apps: reviews, inventory: result)
-                }
+                    AppReview(workspace: workspace, apps: reviews, inventory: result) { reviewVersion += 1 }
+                }.id(reviewVersion)
             }
         }
         .task(id: request) { await scan(request) }
@@ -331,6 +332,8 @@ struct AppReview: View {
     let workspace: Workspace
     let apps: [InstalledApp]
     var inventory: AppTriage? = nil
+    var didQuit: () -> Void = {}
+    @State private var quitReview: InstalledApp?
     @State private var extras = Set<URL>()
     @State private var reset = false
     @State private var running = Set<String>()
@@ -338,7 +341,9 @@ struct AppReview: View {
     var body: some View {
         let removed = apps.first?.removed != nil
         let restricted = apps.count == 1 && apps.first?.blocked != nil
-        let plan = AppPlan(apps, extras: extras, reset: reset)
+        let uninstall = !reset && !removed
+        let plan = uninstall ? AppPlan.ready(apps, extras: extras, isRunning: running.contains)
+            : AppPlan(apps, extras: extras, reset: reset)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if restricted {
@@ -350,7 +355,7 @@ struct AppReview: View {
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 235)
                         .onChange(of: reset) { extras = [] }
                 } else {
-                    Text(removed ? "Files left after removal" : "Uninstall \(apps.count) apps")
+                    Text(removed ? "Files left after removal" : "Review \(apps.count) apps")
                         .font(.title2.bold())
                 }
                 Spacer()
@@ -364,8 +369,16 @@ struct AppReview: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(apps) { app in
-                        section(app)
+                    if uninstall {
+                        ForEach(InstalledApp.Readiness.allCases, id: \.self) { state in
+                            let matches = apps.filter { $0.readiness(isRunning: running.contains) == state }
+                            if !matches.isEmpty {
+                                Text("\(state.rawValue) · \(matches.count)").font(.headline)
+                                ForEach(matches) { app in section(app) }
+                            }
+                        }
+                    } else {
+                        ForEach(apps) { app in section(app) }
                     }
                 }
             }
@@ -373,24 +386,40 @@ struct AppReview: View {
                 HStack {
                     if let plan, let size = CleanupOutcome.total(plan.items.map(\.bytes)) {
                         Text("\(bytes(size)) to Trash").font(.headline)
-                    } else if apps.contains(where: { $0.blocked != nil }) {
-                        Text("Return to the list and deselect restricted apps.").foregroundStyle(.secondary)
+                    }
+                    if uninstall && (plan?.apps.count ?? 0) < apps.count {
+                        Text("Only ready apps will enter confirmation. Review the rest separately.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Button(removed ? "Review Leftovers…" : reset ? "Review Reset…" : "Review Uninstall…") {
-                        guard let plan else { return }
-                        if apps.count == 1, !reset, !removed, let app = apps.first {
+                    Button(removed ? "Review Leftovers…" : reset ? "Review Reset…" :
+                           "Review Ready (\(plan?.apps.count ?? 0))…") {
+                        guard let plan, workspace.rulesAreCurrent() else { return }
+                        guard !plan.apps.contains(where: { $0.isRunning(appIsRunning) }) else {
+                            workspace.error = "An app started running. Check the ready list again."
+                            return
+                        }
+                        if apps.count == 1, uninstall, let app = apps.first {
                             workspace.toolRequest = ToolRequest(action: .uninstall(app, extras))
                         } else {
                             workspace.toolRequest = ToolRequest(action: .manageApps(plan))
                         }
                     }.buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(workspace.locked || plan == nil || apps.contains { $0.isRunning(running.contains) })
+                        .disabled(workspace.locked || plan == nil || (!uninstall && apps.contains { $0.isRunning(running.contains) }))
                 }
             }
         }
         .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
             running = Set(apps.compactMap(\.bundleIdentifier))
+            for app in self.apps where app.isRunning(running.contains) {
+                extras.subtract(app.extras.map(\.url))
+            }
+        }
+        .sheet(item: $quitReview) { app in
+            AppQuitReview(workspace: workspace, app: app) {
+                quitReview = nil
+                didQuit()
+            }
         }
     }
 
@@ -424,8 +453,13 @@ struct AppReview: View {
                 Label(blocked, systemImage: "lock").foregroundStyle(.secondary)
             } else {
                 if app.isRunning(running.contains) {
-                    Label("Quit \(app.name) and its helpers before continuing.", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                    HStack {
+                        Label("Quit \(app.name) and its helpers before continuing.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                        if !reset, app.removed == nil {
+                            Button("Review Quit…") { quitReview = app }.disabled(workspace.locked)
+                        }
+                    }
                 }
                 if app.removed != nil {
                     Text("Restore the original app before putting back its eligible files.").font(.callout)
@@ -452,7 +486,7 @@ struct AppReview: View {
                     Text("Optional related files · \(bytes(size))").font(.headline)
                 }
                 ForEach(choices) { item in
-                    row(item, app: app, locked: false)
+                    row(item, app: app, locked: false).disabled(app.isRunning(running.contains))
                 }
             }
             if !app.protectedData.isEmpty {
@@ -569,5 +603,48 @@ private struct AppInformation: View {
                 }
             }
         }
+    }
+}
+
+private struct AppQuitReview: View {
+    let workspace: Workspace
+    let app: InstalledApp
+    let didQuit: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var waiting = false
+    @State private var declined = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Ask \(app.name) to quit?").font(.title2.bold())
+            Text(verbatim: app.url.path).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Inspection(title: "Verifying the running copy…", load: { [app, ignored = workspace.ignored] in
+                CleanupBlocker.uninstallTarget(for: app, ignoring: ignored)
+            }) { target in
+                if let target, !declined {
+                    Text("Process \(target.pid) · \(target.bundleID)").font(.callout)
+                    Text("Save your work first. A normal quit won’t uninstall the app. After it quits, TidyBeacon will check the selection again and clear optional file choices.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button(waiting ? "Waiting…" : "Ask to Quit") {
+                            guard !waiting, !workspace.locked, workspace.rulesAreCurrent() else { return }
+                            waiting = true
+                            Task {
+                                let quit = await target.quitForUninstall(app, ignoring: workspace.ignored, approved: true)
+                                waiting = false
+                                if quit { didQuit() } else { declined = true }
+                            }
+                        }.buttonStyle(.borderedProminent).disabled(workspace.locked)
+                    }.disabled(waiting)
+                } else {
+                    Text(declined ? "Couldn’t confirm that the app quit. Check for unsaved work and close it manually." :
+                         "Couldn’t verify a single signed foreground copy at this path. Quit the app and helpers manually.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+        }.frame(width: 410).padding(22).interactiveDismissDisabled(waiting)
     }
 }

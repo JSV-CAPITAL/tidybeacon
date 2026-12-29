@@ -1,5 +1,5 @@
 import AppKit
-import CoveCore
+@testable import CoveCore
 
 /// A no-window foreground app holding one harmless file, and a separate probe.
 @main @MainActor
@@ -37,7 +37,11 @@ final class Holder: NSObject, NSApplicationDelegate {
             app.setActivationPolicy(.accessory)
             Task {
                 do {
-                    try await exercise(directory, id: id, pid: pid)
+                    if env["CHECK_UNINSTALL"] == "1" {
+                        try await checkUninstall(directory, id: id, pid: pid)
+                    } else {
+                        try await exercise(directory, id: id, pid: pid)
+                    }
                     exit(0)
                 } catch {
                     print("Blocker check failed", error)
@@ -79,6 +83,28 @@ final class Holder: NSObject, NSApplicationDelegate {
             return .terminateCancel
         }
         return .terminateNow
+    }
+
+    nonisolated static func checkUninstall(_ home: URL, id: String, pid: pid_t) async throws {
+        let apps = Applications(home: home, applications: home.appending(path: "Shared"))
+        let bundle = home.appending(path: "Applications/FixtureHolder.app", directoryHint: .isDirectory)
+        let refusal = home.appending(path: "refused")
+        let fm = FileManager.default
+        guard let copy = try apps.scan().apps.first(where: { $0.url == bundle && $0.bundleID == id }),
+              let reviewed = try apps.managerReviews([copy], ignoring: .init()).first,
+              reviewed.readiness(isRunning: { $0 == id }) == .running,
+              let target = CleanupBlocker.uninstallTarget(for: reviewed, ignoring: .init()),
+              target.pid == pid, target.url == bundle, target.bundleID == id else { throw Failure.holder }
+        guard await !target.quitForUninstall(reviewed, ignoring: .init(), approved: false),
+              !fm.fileExists(atPath: refusal.path) else { throw Failure.approval }
+        guard await !target.quitForUninstall(reviewed, ignoring: .init(), approved: true),
+              fm.fileExists(atPath: refusal.path) else { throw Failure.refusal }
+        try fm.removeItem(at: home.appending(path: "refuse"))
+        guard let fresh = CleanupBlocker.uninstallTarget(for: reviewed, ignoring: .init()),
+              fresh.matches(target), await fresh.quitForUninstall(reviewed, ignoring: .init(), approved: true),
+              await !target.quitForUninstall(reviewed, ignoring: .init(), approved: true),
+              apps.stillInstalled(reviewed) else { throw Failure.quit }
+        print("Uninstall quit required consent, respected refusal, quit normally and left the reviewed app in place.")
     }
 
     nonisolated static func exercise(_ home: URL, id: String, pid: pid_t) async throws {

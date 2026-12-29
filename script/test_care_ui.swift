@@ -11,7 +11,8 @@ import Vision
     static let large = CommandLine.arguments.contains("--large")
     static let projects = large ? 200 : 100
     static let logCount = large ? 4_096 : 1_024
-    static let marks = large ? 96 : 32
+    static let clicks = CommandLine.arguments.contains("--clicks")
+    static let marks = clicks ? 128 : large ? 96 : 32
 
     static func main() {
         let app = NSApplication.shared
@@ -89,7 +90,10 @@ import Vision
     static func clickLogs(_ window: NSWindow, in list: NSScrollView, at target: NSPoint? = nil) throws {
         guard let document = list.documentView, document.window === window, document.bounds.height >= 40
         else { throw Failure.missingControl }
-        let point = document.convert(target ?? NSPoint(x: document.bounds.midX, y: 22), to: nil)
+        try click(window, at: document.convert(target ?? NSPoint(x: document.bounds.midX, y: 22), to: nil))
+    }
+
+    static func click(_ window: NSWindow, at point: NSPoint) throws {
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -102,6 +106,70 @@ import Vision
         window.sendEvent(down)
     }
 
+    // Search only the visible page header or fixed footer, before starting the
+    // click timer. No recognition or global input runs during a measured click.
+    static func button(_ title: String, in host: NSView) throws -> NSRect {
+        guard let list = reviewList(host) else { throw Failure.missingControl }
+        let clip = list.contentView
+        let area = title.hasSuffix("Page")
+            ? host.convert(NSRect(x: clip.bounds.maxX - 245, y: clip.bounds.minY, width: 245, height: 228), from: clip)
+            : NSRect(x: host.bounds.midX - 200, y: host.isFlipped ? host.bounds.maxY - 64 : 0, width: 400, height: 64)
+        let pixels = try render(host, in: area)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(data: pixels).perform([request])
+        for result in request.results ?? [] {
+            guard let text = result.topCandidates(1).first,
+                  let range = text.string.range(of: "\\b\(title)\\b", options: [.regularExpression, .caseInsensitive]),
+                  let frame = try text.boundingBox(for: range)?.boundingBox else { continue }
+            return NSRect(x: area.minX + area.width * frame.minX,
+                          y: area.minY + area.height * (host.isFlipped ? 1 - frame.maxY : frame.minY),
+                          width: area.width * frame.width, height: area.height * frame.height)
+        }
+        print("Missing button", title, area, request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])
+        throw Failure.missingControl
+    }
+
+    static func click(_ host: NSView, in area: NSRect) throws {
+        guard let window = host.window else { throw Failure.missingControl }
+        try click(window, at: host.convert(NSPoint(x: area.midX, y: area.midY), to: nil))
+    }
+
+    #if PAGE_CONTROLS
+    static func pageClicks(_ w: Workspace, host: NSView, counter: NSRect, index: Int) async throws -> Set<URL> {
+        guard let logs = w.previewGroups.first(where: { $0.id == .logs }),
+              logs.shown == index + 1, logs.pages[index].items.count == SmartCleanup.Section.pageSize
+        else { throw Failure.incorrectResult }
+        let prior = w.previewPicks
+        var both = prior
+        for item in logs.pages[index].items { both[item.url] = item.bytes }
+        guard both.count == prior.count + SmartCleanup.Section.pageSize else { throw Failure.incorrectResult }
+        for select in [true, false, true] {
+            let expected = select ? both : prior
+            let amount = expected.values.reduce(0, +)
+            let name = "preview.\(select ? "mark" : "unmark").\(index)"
+            let area = try button(select ? "Mark Page" : "Unmark Page", in: host)
+            let before = try render(host, in: counter)
+            let start = ContinuousClock.now
+            try click(host, in: area)
+            while true {
+                guard w.busy == .overview, ContinuousClock.now - start < .seconds(2) else {
+                    print("Page click failed", name, area, w.previewSelection.count, w.previewSelection.bytes)
+                    throw Failure.incorrectResult
+                }
+                try await Task.sleep(for: .milliseconds(2))
+                guard w.previewPicks == expected, w.previewSelection.count == expected.count,
+                      w.previewSelection.bytes == amount, try render(host, in: counter) != before else { continue }
+                break
+            }
+            let elapsed = ContinuousClock.now - start
+            print("Click control=\(name) feedback=\(elapsed) count=\(expected.count) bytes=\(amount)")
+        }
+        return Set(both.keys)
+    }
+    #endif
+
     static func reviewList(_ view: NSView) -> NSScrollView? {
         if let scroll = view as? NSScrollView, scroll.contentView.bounds.height > 100 { return scroll }
         for child in view.subviews {
@@ -112,7 +180,7 @@ import Vision
 
     // Include cancellation propagation and final cleanup on the main actor. The
     // previous report and choice must survive both active and paused cancellation.
-    static func cancellation(_ w: Workspace, paused: Bool) async throws -> (cancel: Duration, pause: Duration) {
+    static func cancellation(_ w: Workspace, host: NSView, paused: Bool) async throws -> (cancel: Duration, pause: Duration) {
         let prior = w.care?.date
         let picks = w.picks[.overview]
         let target = paused ? "Reading Downloads" : "Comparing file contents"
@@ -121,23 +189,53 @@ import Vision
             try await Task.sleep(for: .milliseconds(2))
         }
         guard w.busy == .overview else { throw Failure.scanBlocked }
+        let pause = clicks && paused ? try button("Pause Deep Scan", in: host) : nil
         let pauseStart = ContinuousClock.now
         if paused {
-            w.toggleDeepPause()
-            while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
+            if let pause { try click(host, in: pause) }
+            else { w.toggleDeepPause() }
+            while w.busy == .overview && !w.deepWaiting && ContinuousClock.now - pauseStart < .seconds(10) {
+                try await Task.sleep(for: .milliseconds(2))
+            }
             guard w.deepWaiting else { throw Failure.scanBlocked }
         }
+        let pauseTime = ContinuousClock.now - pauseStart
+        let cancel = clicks ? try button("Cancel Scan", in: host) : nil
+        let before = try cancel.map { try render(host, in: $0) }
         let request = ContinuousClock.now
-        w.cancel()
-        let acknowledged = ContinuousClock.now
-        guard w.stoppingSmartScan, w.locked, w.busy == .overview else { throw Failure.incorrectResult }
-        while w.busy != nil { try await Task.sleep(for: .milliseconds(1)) }
+        if let cancel { try click(host, in: cancel) }
+        else { w.cancel() }
+        var acknowledged: ContinuousClock.Instant?
+        var visible: ContinuousClock.Instant?
+        while w.busy == .overview {
+            guard w.locked, ContinuousClock.now - request < .seconds(30) else { throw Failure.incorrectResult }
+            if w.stoppingSmartScan {
+                if acknowledged == nil { acknowledged = .now }
+                if let cancel, visible == nil, try render(host, in: cancel) != before { visible = .now }
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
         let stopped = ContinuousClock.now
-        print("Cancel paused=\(paused) modelAck=\(acknowledged-request) unwind=\(stopped-acknowledged)")
+        if let cancel {
+            // A fast worker can finish before a Stopping frame. Observe the
+            // disappearance of the progress controls in that case.
+            if let visible {
+                print("Click cancel paused=\(paused) stopping=\(visible-request) unlock=\(stopped-request)")
+            } else {
+                while try render(host, in: cancel) == before {
+                    guard ContinuousClock.now - stopped < .seconds(2) else { throw Failure.missingControl }
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                print("Click cancel paused=\(paused) terminal=\(ContinuousClock.now-request) unlock=\(stopped-request)")
+            }
+        } else {
+            guard let acknowledged else { throw Failure.incorrectResult }
+            print("Cancel paused=\(paused) modelAck=\(acknowledged-request) unwind=\(stopped-acknowledged)")
+        }
         guard w.scanNotice?.cancelled == true, w.error == nil, w.care?.date == prior, w.picks[.overview] == picks,
               w.previewPicks.isEmpty, w.previewSections.isEmpty, w.toolRequest == nil, !w.locked
         else { throw Failure.incorrectResult }
-        return (stopped - request, paused ? request - pauseStart : .zero)
+        return (stopped - request, paused ? pauseTime : .zero)
     }
 
     static func cancelDuringResume(_ w: Workspace) async throws {
@@ -216,7 +314,8 @@ import Vision
 
         let start = ContinuousClock.now
         // Measure the stable marked count and Clear button independently of live progress labels.
-        let counter = NSRect(x: 700, y: host.isFlipped ? 84 : host.bounds.height - 122, width: 178, height: 38)
+        let counter = NSRect(x: clicks ? 560 : 700, y: host.isFlipped ? 84 : host.bounds.height - 122,
+                             width: clicks ? 240 : 178, height: 38)
         var section, selectionStart, marked: ContinuousClock.Instant?
         var selected = Set<URL>()
         var nextPage, expandedPage, multiStart, multiEnd: ContinuousClock.Instant?
@@ -248,7 +347,7 @@ import Vision
             if section != nil {
                 if multiEnd != nil {
                     // Keep changing one choice while later phases are live. Wait for each redraw.
-                    guard large, redraws.count < 16, let item = toggleItem else { continue }
+                    guard !clicks, large, redraws.count < 16, let item = toggleItem else { continue }
                     let current = try render(host, in: counter)
                     if let requested = toggleStart {
                         guard current != before else { continue }
@@ -264,6 +363,14 @@ import Vision
                 guard let list = reviewList(host), let document = list.documentView,
                       document.bounds.height > list.contentView.bounds.height + 800 else { continue }
                 if marked == nil {
+                    #if PAGE_CONTROLS
+                    if clicks {
+                        selectionStart = .now
+                        selected = try await pageClicks(w, host: host, counter: counter, index: 0)
+                        marked = .now
+                        continue
+                    }
+                    #endif
                     let pixels = try render(host, in: counter)
                     if selectionStart == nil, let item = w.previewSections.first?.items.first {
                         before = pixels
@@ -311,6 +418,19 @@ import Vision
                         guard pagesShown == 2, document.bounds.height > firstHeight + 1_000 else { continue }
                         _ = try render(host, in: host.convert(clip.bounds, from: clip))
                         expandedPage = .now
+                        #if PAGE_CONTROLS
+                        if clicks {
+                            guard clip.bounds.minY > 800, Set(w.previewPicks.keys) == selected else { throw Failure.missingScroll }
+                            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: firstHeight - 120))
+                            list.reflectScrolledClipView(clip)
+                            try await Task.sleep(for: .milliseconds(30))
+                            multiStart = .now
+                            selected = try await pageClicks(w, host: host, counter: counter, index: 1)
+                            multiEnd = .now
+                            reviewTicks = gaps.count
+                            continue
+                        }
+                        #endif
                         let later = w.previewSections.filter { $0.id == .logs }.flatMap(\.items).dropFirst(large ? 1 : 64).prefix(marks - 1)
                         guard later.count == marks - 1, clip.bounds.minY > 800 else { throw Failure.missingScroll }
                         before = try render(host, in: counter)
@@ -362,7 +482,7 @@ import Vision
                   end-start, w.care?.cleanup.count as Any)
             throw Failure.missingControl
         }
-        guard scrollTimes.count == 8, redraws.count == (large ? 16 : 0) else {
+        guard scrollTimes.count == 8, redraws.count == (large && !clicks ? 16 : 0) else {
             print("Completed scroll steps", scrollTimes.count, scrollTarget, reviewList(host)?.contentView.bounds as Any)
             throw Failure.missingScroll
         }
@@ -379,11 +499,11 @@ import Vision
               let final = w.picks[.overview], Set(final.keys) == selected,
               w.toolRequest == nil
         else { throw Failure.incorrectResult }
-        let active = try await cancellation(w, paused: false)
-        let paused = try await cancellation(w, paused: true)
+        let active = try await cancellation(w, host: host, paused: false)
+        let paused = try await cancellation(w, host: host, paused: true)
         worker?.cancel()
         let reads = try await worker?.value ?? 0
-        #if CANCEL_RESUME_CHECK
+        #if PAGE_CONTROLS
         try await cancelDuringResume(w)
         #endif
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }

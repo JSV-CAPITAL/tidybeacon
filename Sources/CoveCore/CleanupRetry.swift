@@ -31,6 +31,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         let bundle: Data?
         let owner: AppRecovery?
         let reset: Bool
+        var executable: Stamp? = nil
     }
 
     private enum Source: Sendable, Codable {
@@ -65,6 +66,8 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         switch source {
         case .files(let tool): tool.rawValue
         case .trash(let category, _): category.rawValue
+        case .app(let app) where isUnattempted:
+            (items.contains { $0.url == app.url } ? "Uninstall " : "Related files for ") + app.url.deletingPathExtension().lastPathComponent
         case .app(let app): app.url.deletingPathExtension().lastPathComponent
         case .restore: "Put Back"
         }
@@ -93,13 +96,21 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return kept.items.isEmpty ? nil : kept
     }
 
+    var uninstallBundle: URL? {
+        if case .app(let app) = source, !app.reset { return app.url }
+        return nil
+    }
+
     var isUnattempted: Bool {
         guard !items.isEmpty, items.allSatisfy({ $0.reason == nil }) else { return false }
         switch source {
         case .files: return items.allSatisfy { $0.identity?.count == 32 }
         case .trash(let category, _):
             return items.allSatisfy { $0.regular?.file.url == $0.url && ($0.regular?.keeper != nil) == (category == .copies) }
-        case .app, .restore: return false
+        case .app(let saved):
+            return !saved.reset && saved.executable != nil && saved.bundle?.count == 32
+                && items.allSatisfy { $0.identity?.count == 32 }
+        case .restore: return false
         }
     }
 
@@ -181,13 +192,14 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return tools + plan.filePlans.flatMap { trash($0, smart: true, results: results) }
     }
 
-    public static func apps(_ plan: AppPlan, results: [ActivityRecord]) -> [Self] {
-        let failures = skipped(results, kind: .trash)
+    public static func apps(_ plan: AppPlan, results: [ActivityRecord]?) -> [Self] {
+        guard results != nil || (!plan.isReset && !plan.isLeftovers) else { return [] }
+        let failures = results.map { skipped($0, kind: .trash) }
         let selected = Set(plan.items)
         return plan.apps.compactMap { app in
             let reference = Installation(url: app.url, bundleID: app.bundleID, directory: app.directoryStamp,
                                          plist: app.plistStamp, bundle: app.bundle?.retryIdentity,
-                                         owner: app.recoveryOwner, reset: plan.isReset)
+                                         owner: app.recoveryOwner, reset: plan.isReset, executable: app.executableStamp)
             let items = ([app.bundle].compactMap { $0 } + app.extras).filter(selected.contains)
             return Self(source: .app(reference), failures: failures, selection: items, app: app)
         }
@@ -308,11 +320,14 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
     private func reviewApp(_ saved: Installation, ignoring ignored: IgnoreList, in apps: Applications,
                            isRunning: (String) -> Bool) throws -> Review? {
         let url = saved.url
+        let bundleOnly = isUnattempted && items.count == 1 && items[0].url == url
         guard url.isFileURL, url.pathExtension.lowercased() == "app", !url.lastPathComponent.hasPrefix("."),
               apps.roots.contains(where: { $0.appending(component: url.lastPathComponent, directoryHint: .isDirectory) == url }),
-              Leftovers(apps: apps).permitted(saved.bundleID) || CleanupRules.desktopApp(saved.bundleID) != nil,
+              !Applications.isReserved(saved.bundleID),
+              bundleOnly || Leftovers(apps: apps).permitted(saved.bundleID) || CleanupRules.desktopApp(saved.bundleID) != nil,
               !ignored.overlaps(url) else { return nil }
-        let app = InstalledApp.retryReference(url: url, bundleID: saved.bundleID, directory: saved.directory, plist: saved.plist)
+        let app = InstalledApp.retryReference(url: url, bundleID: saved.bundleID, directory: saved.directory,
+                                              plist: saved.plist, executable: saved.executable)
         guard !app.isRunning(isRunning) else { return nil }
         let fresh: InstalledApp
         if saved.reset || items.contains(where: { $0.url == url }) {
@@ -327,7 +342,9 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                   try saved.owner?.matches(removal.url, home: apps.home) != false else { return nil }
             fresh = try apps.prepare(removal, ignoring: ignored)
         }
-        guard fresh.blocked == nil, !fresh.sharedData, !fresh.isRunning(isRunning) else { return nil }
+        guard fresh.blocked == nil, !fresh.isRunning(isRunning),
+              !fresh.sharedData || bundleOnly
+        else { return nil }
         let extras = (saved.reset ? fresh.resettable : fresh.extras).filter { item in
             guard let previous = items.first(where: { $0.matches(item) }) else { return false }
             guard apps.inCacheRoot(item.url) else { return true }

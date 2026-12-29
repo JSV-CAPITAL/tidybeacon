@@ -277,6 +277,86 @@ final class ApplicationsTests: XCTestCase {
         for kept in [log, url, prefs] { XCTAssertTrue(fm.fileExists(atPath: kept.path)) }
     }
 
+    func testUninstallReviewSeparatesReadinessAndLimitsOptionalDataToReadyApps() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let ready = try install(root)
+        let running = try install(root, name: "Running", identifier: "org.example.Running")
+        let protected = try install(root, name: "Ignored", identifier: "org.example.Ignored")
+        let missing = try install(root, name: "Missing", identifier: "org.example.Missing")
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let kept = try write(home, "Library/Preferences/org.example.Running.plist")
+        let selected = try apps.scan().apps
+        try fm.moveItem(at: missing, to: home.appending(path: "Moved.app"))
+        let ignored = IgnoreList(paths: [protected.path])
+        let reviews = try apps.managerReviews(selected, ignoring: ignored)
+        let states = Dictionary(uniqueKeysWithValues: reviews.map { app in
+            (app.url, app.readiness { $0 == "org.example.Running" })
+        })
+        XCTAssertEqual(states, [ready: .ready, running: .running, protected: .protected, missing: .unavailable])
+        let plan = try XCTUnwrap(AppPlan.ready(reviews, extras: [prefs, kept]) { $0 == "org.example.Running" })
+        XCTAssertEqual(plan.apps.map(\.url), [ready])
+        XCTAssertEqual(plan.items.map(\.url), [ready, prefs])
+        XCTAssertNil(AppPlan.ready(reviews, extras: [prefs, kept]) { _ in true })
+        XCTAssertTrue(fm.fileExists(atPath: kept.path))
+    }
+
+    func testPublisherUninstallersAndPrivilegedHelpersRequireManualRemoval() throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        let vendor = try install(home)
+        try write(vendor, "Contents/Resources/Uninstall Sample.app/Contents/Info.plist")
+        let privileged = try install(home, name: "Privileged", identifier: "org.example.Privileged")
+        let url = privileged.appending(path: "Contents/Info.plist")
+        var info = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: url)) as [String: Any]
+        info["SMPrivilegedExecutables"] = ["org.example.Privileged.helper": "fixture"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0).write(to: url)
+        let script = try install(home, name: "Vendor", identifier: "org.example.Vendor")
+        try write(script, "Contents/Resources/Uninstall Vendor.command")
+        let daemon = try install(home, name: "Daemon", identifier: "org.example.Daemon")
+        try write(daemon, "Contents/Library/LaunchDaemons/org.example.Daemon.plist")
+        let review = try apps.managerReviews(apps.scan().apps, ignoring: .init())
+        XCTAssertEqual(review.count, 4)
+        for app in review {
+            XCTAssertEqual(app.readiness { _ in true }, .protected)
+            XCTAssertNil(AppPlan([app], extras: []))
+            XCTAssertTrue(app.extras.isEmpty)
+        }
+    }
+
+    func testUninstallBatchRetiresBlockedOrForgottenAppAndRevalidatesOtherInstallation() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Shared", directoryHint: .isDirectory)
+        let apps = Applications(home: home, applications: root)
+        let first = try install(root, name: "First")
+        let second = try install(root, name: "Second", identifier: "org.Second")
+        let prefs = try write(home, "Library/Preferences/\(id).plist")
+        let reviews = try apps.managerReviews(apps.scan().apps, ignoring: .init())
+        let plan = try XCTUnwrap(AppPlan(reviews, extras: [prefs]))
+        let bulk = try BulkCleanup(groups: CleanupRetry.apps(plan, results: nil), planned: 3)
+        let selection = try XCTUnwrap(bulk.groups.first?.items.first)
+        XCTAssertEqual(selection.url, first)
+        let forgotten = try XCTUnwrap(bulk.dismissing(selection.id))
+        XCTAssertEqual(forgotten.dismissed, 2)
+        XCTAssertEqual(forgotten.remaining, 1)
+        let failed = ActivityRecord.tool(.held(plan.items[0], .inUse))
+        let next = try XCTUnwrap(bulk.advancing([failed], pending: nil))
+        XCTAssertEqual(next.blocked, 2)
+        XCTAssertEqual(next.remaining, 1)
+        let group = try XCTUnwrap(next.groups.first)
+        func review(running: Bool = false) throws -> CleanupRetry.Review? {
+            try group.review(ignoring: .init(), history: nil, applications: apps,
+                             isRunning: { _ in running }, isKnown: { _ in false })
+        }
+        XCTAssertNil(try review(running: true))
+        guard case .app(let approved) = try review() else { return XCTFail("Expected a fresh review") }
+        XCTAssertEqual(approved.items.map(\.url), [second])
+        try write(second, "Contents/MacOS/Sample", Data("replacement".utf8))
+        XCTAssertNil(try review())
+        XCTAssertTrue(fm.fileExists(atPath: prefs.path))
+    }
+
     func testBatchSkipsRunningAppAndDoesNotTouchItsExtras() throws {
         let home = try fixture()
         let root = home.appending(path: "Shared", directoryHint: .isDirectory)

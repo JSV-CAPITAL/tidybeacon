@@ -1,7 +1,7 @@
 import AppKit
 import Security
 
-/// Session-only. The file check supplies a PID, never an app name or bundle ID to quit by.
+/// Session-only. Pin the exact process and app, never quit by name or identifier.
 public struct CleanupBlocker: Identifiable, Sendable {
     public let id: String
     public let pid: pid_t
@@ -77,6 +77,21 @@ public struct CleanupBlocker: Identifiable, Sendable {
               SecCodeCheckValidity(guest, .noNetworkAccess, nil) == errSecSuccess,
               SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess, let code else { return nil }
         return signature(code)
+    }
+
+    /// A normal quit only. Removing this app requires a separate review and confirmation.
+    public static func uninstallTarget(for app: InstalledApp, ignoring ignored: IgnoreList) -> Self? {
+        guard app.removed == nil, app.blocked == nil, !ignored.overlaps(app.url),
+              let candidate = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first,
+              candidate.bundleURL == app.url, let target = capture(pid: candidate.processIdentifier, checked: .now),
+              target.app.sameInstallation(as: app), app.bundle?.isCurrent() == true else { return nil }
+        return target
+    }
+
+    public func quitForUninstall(_ reviewed: InstalledApp, ignoring ignored: IgnoreList, approved: Bool) async -> Bool {
+        guard approved, reviewed.removed == nil, reviewed.blocked == nil, !ignored.overlaps(reviewed.url),
+              app.sameInstallation(as: reviewed), reviewed.bundle?.isCurrent() == true else { return false }
+        return await quit(approved: approved) != nil
     }
 
     /// The caller must first re-probe the reviewed item and match its sole holder.

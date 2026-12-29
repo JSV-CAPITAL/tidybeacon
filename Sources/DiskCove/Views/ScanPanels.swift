@@ -280,7 +280,8 @@ private struct ReviewCounter: View {
         HStack {
             Text("Early review").font(.title3.bold())
             Spacer()
-            Text("\(workspace.previewSelection.count.formatted()) marked").monospacedDigit()
+            let selection = workspace.previewSelection
+            Text("\(selection.count.formatted()) marked · \(bytes(selection.bytes))").monospacedDigit()
             Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewSelection.count == 0 || workspace.recheckingPreview || workspace.stoppingSmartScan)
         }
     }
@@ -330,11 +331,42 @@ private struct PreviewRows: View {
         LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(0..<group.shown, id: \.self) { index in
                 let page = group.pages[index]
+                PreviewPageControls(workspace: workspace, group: group, index: index)
                 ForEach(page.items) { item in
                     EarlyChoice(workspace: workspace, section: page, item: item)
                 }
             }
         }
+    }
+}
+
+private struct PreviewPageControls: View {
+    let workspace: Workspace
+    let group: Workspace.PreviewGroup
+    let index: Int
+
+    var body: some View {
+        let items = group.pages[index].items
+        let selection = workspace.previewSelection
+        let marked = items.count { selection[$0.url] != nil }
+        HStack {
+            Text("Page \(index + 1) · \(marked) of \(items.count) marked")
+                .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Spacer()
+            Button("Mark Page") {
+                workspace.setPreviewPage(index, in: group, selection: selection, selected: true)
+            }
+            .disabled(marked == items.count)
+            .accessibilityIdentifier("preview.mark.\(index)")
+            .accessibilityLabel("Mark page \(index + 1) of \(group.id.rawValue)")
+            Button("Unmark Page") {
+                workspace.setPreviewPage(index, in: group, selection: selection, selected: false)
+            }
+            .disabled(marked == 0)
+            .accessibilityIdentifier("preview.unmark.\(index)")
+            .accessibilityLabel("Unmark page \(index + 1) of \(group.id.rawValue)")
+        }
+        .padding(.horizontal, 12)
     }
 }
 

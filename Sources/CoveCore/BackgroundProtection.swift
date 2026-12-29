@@ -7,7 +7,7 @@ import Foundation
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 8
+    private static let revision = 9
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -95,6 +95,8 @@ public struct BackgroundProtection: Sendable {
         fileprivate var resourceBaseline: [BackgroundResources]?
         public var measuredFolders: Set<TrackedFolder> { Set((baseline ?? []).map(\.folder)) }
         public fileprivate(set) var folderIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
+        // Two consecutive incomplete attempts can justify suggesting a narrower test.
+        public fileprivate(set) var repeatedGaps: Set<TrackedFolder>?
         // Keep the time of a complete check for guidance only. Never use it to fill a missing baseline.
         fileprivate var lastComplete: [TrackedFolder: Date]?
         public func lastMeasurement(_ folder: TrackedFolder, at now: Date = .now) -> Date? {
@@ -298,6 +300,7 @@ public struct BackgroundProtection: Sendable {
                 record.status?.baseline = nil
                 record.status?.resourceBaseline = nil
                 record.status?.folderIssues = nil
+                record.status?.repeatedGaps = nil
             }
         }
     }
@@ -346,6 +349,7 @@ public struct BackgroundProtection: Sendable {
             record.status?.baseline = nil
             record.status?.resourceBaseline = nil
             record.status?.folderIssues = nil
+            record.status?.repeatedGaps = nil
             record.status?.lastComplete = nil
         }
     }
@@ -363,15 +367,20 @@ public struct BackgroundProtection: Sendable {
                 record.status?.uptime = nil
             }
             if value?.keepDiskHistory != true { record.status?.losses = nil }
-            if old?.folderRoots != value?.folderRoots {
-                let unchanged = (value?.measuredFolders ?? []).filter { old?.folderRoots?[$0] == value?.folderRoots?[$0] }
+            if old?.folderRoots != value?.folderRoots || old?.scopeParents != value?.scopeParents {
+                let unchanged = (value?.measuredFolders ?? []).filter {
+                    old?.folderRoots?[$0] == value?.folderRoots?[$0] &&
+                    old?.scopeParents?[$0.monitoringPreset] == value?.scopeParents?[$0.monitoringPreset]
+                }
                 guard record.mode == .enabled || unchanged == (value?.measuredFolders ?? []) else {
                     throw CocoaError(.fileWriteNoPermission)
                 }
                 let prior = record.status
-                record.status?.baseline = nil
+                record.status?.baseline = unchanged.isEmpty ? nil : prior?.baseline?.filter { unchanged.contains($0.folder) }
                 record.status?.lastComplete = unchanged.isEmpty ? nil : prior?.lastComplete?.filter { unchanged.contains($0.key) }
                 record.status?.folderIssues = unchanged.isEmpty ? nil : prior?.folderIssues?.filter { unchanged.contains($0.key) }
+                record.status?.repeatedGaps = prior?.repeatedGaps?.intersection(unchanged)
+                if record.status?.repeatedGaps?.isEmpty == true { record.status?.repeatedGaps = nil }
                 if var drops = record.status?.losses {
                     for i in drops.indices { drops[i].retainFolders(unchanged) }
                     record.status?.losses = drops
@@ -416,6 +425,14 @@ public struct BackgroundProtection: Sendable {
         }
         if envelope.revision < 8 && (record.startup != nil || record.inbox?.entries.contains { $0.kind == .startup } == true) {
             throw ProtocolError.incompatible
+        }
+        if envelope.revision < 9 && (record.inbox?.scopeParents != nil || record.status?.repeatedGaps != nil) {
+            throw ProtocolError.incompatible
+        }
+        if let gaps = record.status?.repeatedGaps {
+            guard !gaps.isEmpty, gaps.allSatisfy({ key in
+                [.movies, .downloads].contains(key.monitoringPreset) && record.status?.folderIssues?[key]?.canNarrow == true
+            }) else { throw CocoaError(.fileReadCorruptFile) }
         }
         if record.startup?.valid == false || (record.startup?.afterQuit == true && record.mode == .off) {
             throw CocoaError(.fileReadCorruptFile)
@@ -732,17 +749,26 @@ public struct BackgroundProtection: Sendable {
         if let inbox = record.inbox, !inbox.measuredFolders.isEmpty, result.disk != nil {
             var readings = [StorageTrend.Measurement]()
             var details = [BackgroundResources]()
-            for folder in TrackedFolder.presets where inbox.measuredFolders.contains(folder) {
+            for preset in TrackedFolder.presets {
+                guard let folder = inbox.measurement(in: preset) else { continue }
                 try mayContinue()
                 do {
+                    if folder != preset && !approved() { throw SpaceInventory.CoverageIssue.approval }
                     let total = try inbox.sampleFolder(folder, home: home, ignoring: rules, sample: now, started: started) {
                         details.append($0)
                     }
+                    if folder != preset && !approved() { throw SpaceInventory.CoverageIssue.approval }
                     readings.append(total)
                     result.folderIssues?[folder] = nil
                     result.lastComplete?[folder] = now
                 } catch let issue as SpaceInventory.CoverageIssue {
                     result.folderIssues?[folder] = issue
+                    if (preset == .downloads || preset == .movies), issue.canNarrow,
+                       let previous, previous.folderIssues?[folder]?.canNarrow == true,
+                       previous.date < now, now.timeIntervalSince(previous.date) < 604_800 {
+                        if result.repeatedGaps == nil { result.repeatedGaps = [] }
+                        result.repeatedGaps?.insert(folder)
+                    }
                 }
             }
             result.baseline = readings

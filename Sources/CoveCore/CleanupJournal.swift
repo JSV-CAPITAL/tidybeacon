@@ -24,6 +24,7 @@ struct PendingMove: Codable {
     let nanos: Int
     let mode: mode_t
     let flags: UInt32
+    var finderOnly: Bool? = nil
 
     // A rename changes ctime and can change the filename. Match the object first,
     // then bind the normal recovery ticket to its new name and current stamp.
@@ -31,7 +32,7 @@ struct PendingMove: Codable {
                    entries: inout [ActivityRecord]) -> InterruptedCleanup.Outcome {
         // Some folder moves have no recoverable tree. Keep them out of both queues
         // after interruption, but never infer a restore ticket from a path.
-        if mode & S_IFMT == S_IFDIR && moving.tree == nil { return .uncertain }
+        if finderOnly == true || (mode & S_IFMT == S_IFDIR && moving.tree == nil) { return .uncertain }
         guard let prior = TrashRecovery.reopen(moving, path: path, home: home),
               prior.original.lastPathComponent == moving.name, !prior.isIgnored(by: ignored),
               let parent = directoryInfo(prior.original.deletingLastPathComponent()),
@@ -106,13 +107,13 @@ public final class CleanupJournal: Sendable {
     }
 
     func prepare(_ source: URL, before: stat, parent: stat, tree: Data? = nil, app: AppRecovery? = nil,
-                 support: Stamp? = nil) throws {
+                 support: Stamp? = nil, finderOnly: Bool = false) throws {
         let bin = file.home.appending(path: ".Trash", directoryHint: .isDirectory)
         let ticket = TrashRecovery.Ticket(id: UUID(), name: source.lastPathComponent, parent: Stamp(parent),
                                          file: Stamp(before), size: before.st_size, tree: tree, app: app, support: support)
         let pending = PendingMove(path: source.path, moving: ticket, bin: directoryInfo(bin).map(Stamp.init),
                                   modified: before.st_mtimespec.tv_sec, nanos: before.st_mtimespec.tv_nsec,
-                                  mode: before.st_mode, flags: before.st_flags)
+                                  mode: before.st_mode, flags: before.st_flags, finderOnly: finderOnly ? true : nil)
         try state.withLock { state in
             guard let old = state.stamp, state.count < header.planned else { throw SupportFile.Failure.stale }
             state.stamp = try? file.append(Self.line(pending), after: old, synchronize: true)

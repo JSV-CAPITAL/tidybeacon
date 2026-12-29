@@ -225,7 +225,8 @@ struct ToolConfirmation: View {
                     Text("Reset selected app data?").font(.title.bold())
                     Text("The app stays installed. Only checked items move to Trash. Settings may be lost and macOS can recreate preferences. Quit the app first.")
                 } else {
-                    Text("Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
+                    Text(plan.apps.count == 1 ? "Uninstall \(plan.apps[0].name)?" :
+                         "Uninstall \(plan.apps.count.formatted()) apps?").font(.title.bold())
                     Text("Quit the selected apps first. Each app moves to Trash before its checked files. If the app can’t move, its related files stay in place.")
                 }
                 trash(plan.items, recovery: plan.apps)
