@@ -100,6 +100,7 @@ struct BackgroundProtectionView: View {
     @State private var disabling = false
     @State private var repairing = false
     @State private var confirmRefresh = false
+    @State private var confirmStartup = false
     @State private var schedule: SignatureRefresh?
     @State private var changing = false
     @State private var issue: String?
@@ -152,6 +153,15 @@ struct BackgroundProtectionView: View {
             } else if state == .missing {
                 Text("The packaged helper couldn’t be verified. Use a complete copy of TidyBeacon.").foregroundStyle(.orange)
             }
+            if let startup = maintenance.startupMonitor {
+                Toggle("Check launch jobs after quit", isOn: Binding(get: { startup.afterQuit }, set: { on in
+                    if on { confirmStartup = true }
+                    else { apply { try control.monitorStartupAfterQuit(false, confirmed: true) } }
+                })).disabled(changing || (!startup.afterQuit && (state != .approved || mode != .enabled)))
+                if startup.afterQuit && (state != .approved || mode != .enabled) {
+                    Text("Launch checks after quit are inactive. Verify helper approval and status.").foregroundStyle(.orange)
+                }
+            }
             if state == .approved && mode == .enabled || schedule != nil { signatureControl }
             if let last = maintenance.helperStatus { summary(last) }
             if let issue { Text(issue).foregroundStyle(.orange) }
@@ -178,6 +188,12 @@ struct BackgroundProtectionView: View {
         .padding(14).panel()
         .onAppear { refresh() }
         .onChange(of: phase) { if phase == .active { refresh() } }
+        .alert("Check launch jobs after quit?", isPresented: $confirmStartup) {
+            Button("Cancel", role: .cancel) {}
+            Button("Allow Launch Checks") { apply { try control.monitorStartupAfterQuit(true, confirmed: true) } }
+        } message: {
+            Text("The approved helper can compare launch settings and executable identities while TidyBeacon is closed. It uses the same local fingerprints as Background Items. No service will be changed.")
+        }
         .alert("Refresh signatures after quit?", isPresented: $confirmRefresh) {
             Button("Cancel", role: .cancel) {}
             Button("Allow Signature Updates") {
@@ -199,7 +215,7 @@ struct BackgroundProtectionView: View {
             Button("Cancel", role: .cancel) {}
             Button("Disable Helper", role: .destructive) { apply { try await control.disable() } }
         } message: {
-            Text("Stops after-quit checks, signature updates and notifications. Clears background disk-loss history and checkpoints. Alert summaries stay in place.")
+            Text("Stops after-quit checks, signature updates and notifications. Launch checks while open keep their own setting. Clears background disk-loss history and checkpoints. Alert summaries stay in place.")
         }
         .alert("Allow checks after quitting TidyBeacon?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
@@ -258,6 +274,7 @@ struct BackgroundProtectionView: View {
     private func refresh() {
         state = Self.registrationState()
         mode = maintenance.helper.mode
+        maintenance.loadStartup()
         schedule = maintenance.helper.signatureRefresh
         maintenance.protection.mergeRefresh(schedule)
         maintenance.helperStatus = maintenance.helper.status

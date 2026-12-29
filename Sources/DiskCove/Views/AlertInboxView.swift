@@ -308,6 +308,7 @@ struct AlertInboxView: View {
         case .thermal: "High thermal pressure"
         case .malware: "ClamAV flagged files · Review before opening"
         case .integrity: "App or helper changed · Signature check only"
+        case .startup: "Review launch jobs"
         case .coverage: "Protection check incomplete"
         case .updates: "Scheduled update check · Review offers or gaps"
         }
@@ -322,6 +323,15 @@ struct AlertInboxView: View {
             }
             Text("\(entry.fromHelper ? "Background helper" : "TidyBeacon") · \(entry.date.formatted(date: .abbreviated, time: .standard))")
                 .foregroundStyle(.secondary)
+            if entry.kind == .startup {
+                if let event = workspace.maintenance.startupMonitor?.event, event.date == entry.date {
+                    Text(event.explanation)
+                } else {
+                    Text("Details unavailable. Open Background Items for a fresh check.")
+                }
+                Text("First verified means earlier coverage was missing. A change alone cannot identify malware.")
+                    .foregroundStyle(.secondary)
+            }
             if let urgentAt = entry.urgentAt, urgentAt > entry.date {
                 Text("Escalated · \(urgentAt.formatted())")
             }
@@ -367,6 +377,10 @@ struct AlertInboxView: View {
                     Button("Review and Rescan…") { workspace.page = .malware }
                 case .updates:
                     Button("Review App Updates…") { workspace.page = .updates }
+                case .startup:
+                    Button("Review Background Items…") {
+                        workspace.maintenance.reviewStartup(workspace)
+                    }
                 case .integrity:
                     Button("Review Signatures…") { workspace.page = .integrity }
                 }

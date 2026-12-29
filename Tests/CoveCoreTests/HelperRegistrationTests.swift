@@ -34,6 +34,28 @@ final class HelperRegistrationTests: XCTestCase {
     }
 
     @MainActor
+    func testLaunchMonitorDoesNotRegisterOrApproveItself() async throws {
+        let worker = try helper()
+        let simulator = Simulator()
+        let control = simulator.service(worker)
+        try worker.setStartupMonitoring(true)
+        XCTAssertThrowsError(try control.monitorStartupAfterQuit(true, confirmed: true))
+        try worker.setMode(.enabled)
+        simulator.state = .pending
+        XCTAssertThrowsError(try control.monitorStartupAfterQuit(true, confirmed: true))
+        simulator.state = .approved
+        try control.monitorStartupAfterQuit(true, confirmed: false)
+        XCTAssertEqual(try worker.startupMonitor()?.afterQuit, false)
+        try control.monitorStartupAfterQuit(true, confirmed: true)
+        XCTAssertEqual(try worker.startupMonitor()?.afterQuit, true)
+        simulator.state = .unregistered
+        try control.monitorStartupAfterQuit(false, confirmed: true)
+        XCTAssertEqual(try worker.startupMonitor()?.afterQuit, false)
+        XCTAssertEqual(simulator.registrations, 0)
+        XCTAssertEqual(simulator.removals, 0)
+    }
+
+    @MainActor
     func testConfirmationApprovalPauseAndDisable() async throws {
         let worker = try helper()
         let simulator = Simulator()

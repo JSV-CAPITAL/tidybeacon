@@ -57,6 +57,14 @@ public final class CarePacing: @unchecked Sendable {
         return true
     }
 
+    public func previewBudget(at now: ContinuousClock.Instant = .now) -> (pages: Int, delayMS: Int) {
+        condition.lock()
+        defer { condition.unlock() }
+        // Longer waits stack up across hundreds of pages. Limit time per turn in the consumer.
+        if now < interactingUntil || now < slowUntil { return (8, 8) }
+        return limited ? (12, 6) : (16, 4)
+    }
+
     func observeLatency(_ duration: Duration) {
         guard duration >= .milliseconds(25) else { return }
         condition.lock()
@@ -104,5 +112,55 @@ public final class CarePacing: @unchecked Sendable {
             _ = condition.wait(until: Date(timeIntervalSinceNow: delay))
             try Task.checkCancellation()
         }
+    }
+}
+
+/// First pages and completed checks bypass the backlog. Preserve order within each category.
+public struct CarePreviews: Sendable {
+    private var first = ArraySlice<ScanPreview>()
+    private var categories = [SmartCleanup.Category]()
+    private var pages = [SmartCleanup.Category: ArraySlice<SmartCleanup.Section>]()
+    private var space: SpaceProgress?
+    private var scheduled = false
+
+    public init() {}
+
+    /// Only the first producer schedules a drain. The consumer holds that claim until empty.
+    public mutating func enqueue(_ event: ScanPreview) -> Bool {
+        switch event {
+        case .review(let page) where categories.contains(page.id):
+            pages[page.id, default: []].append(page)
+        case .review(let page):
+            categories.append(page.id)
+            first.append(event)
+        case .check: first.append(event)
+        case .space(let value):
+            if value.files > (space?.files ?? 0) { space = value }
+        }
+        defer { scheduled = true }
+        return !scheduled
+    }
+
+    public mutating func next(visible: Set<SmartCleanup.Category>) -> ScanPreview? {
+        if let event = first.popFirst() { return event }
+        if let space {
+            self.space = nil
+            return .space(space)
+        }
+        guard let key = categories.first(where: { visible.contains($0) && pages[$0] != nil })
+                ?? categories.first(where: { pages[$0] != nil }),
+              let page = pages[key]?.popFirst() else { return nil }
+        if pages[key]?.isEmpty == true { pages[key] = nil }
+        // Share the next batch among equally visible categories.
+        if categories.count > 1 {
+            categories.removeAll { $0 == key }
+            categories.append(key)
+        }
+        return .review(page)
+    }
+
+    public mutating func needsDelivery() -> Bool {
+        scheduled = !first.isEmpty || !pages.isEmpty || space != nil
+        return scheduled
     }
 }

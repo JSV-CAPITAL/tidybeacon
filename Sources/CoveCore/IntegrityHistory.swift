@@ -52,7 +52,7 @@ public struct IntegrityHistory: Codable, Sendable {
 
     public func refreshing(applications: Applications, startup: StartupItems, verifier: AppIntegrity,
                            ignoring rules: IgnoreList, changes: MalwareChanges, full: Bool) throws -> Self {
-        let inventory = try BackgroundItems(startup: startup, applications: applications, ignoring: rules)
+        let inventory = try BackgroundItems(startup: startup, applications: applications, ignoring: rules, integrityOnly: true)
         var next = self
         let now = Date.now
         func record(_ name: String, _ detail: String) {
@@ -129,12 +129,15 @@ public struct IntegrityHistory: Codable, Sendable {
                 for entry in inventory.entries {
                     guard let owner = entry.owner, !rules.overlaps(entry.id),
                           let change = entry.change(from: helpers), change != .firstVerified else { continue }
+                    let detail = "\(change.rawValue) · \(entry.kind)"
                     record(owner.deletingPathExtension().lastPathComponent,
-                           "\(change.rawValue) · \(entry.kind) · \(entry.label)")
+                           entry.agent == nil ? "\(detail) · \(entry.label)" : detail)
                 }
             }
             next.helpers = snapshot
         }
+        // Partial checks can retain a previous comparison. Never retain standalone or excluded jobs in either case.
+        next.helpers?.retainLaunchJobs(Set(inventory.entries.compactMap { $0.agent?.pathKey }))
         next.date = now
         if sweep { next.fullCheck = now }
         try Task.checkCancellation()

@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import CoveCore
 
@@ -277,5 +278,153 @@ final class ExplorerSelectionTests: XCTestCase {
             _ = try await review.adding([file], to: .init(), using: scanner)
             XCTFail("A changed root cannot be adopted by an old review")
         } catch SpaceInventory.Failure.selection {}
+    }
+
+    func testFlatDirectoryContinuesPastFiftyThousandWithoutLosingTheLastFile() async throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        let parent = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard parent >= 0 else { return XCTFail("Cannot create fixtures") }
+        defer { close(parent) }
+        for index in 0...50_000 {
+            let fd = openat(parent, "\(index).txt", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return XCTFail("Cannot create fixture \(index)") }
+            close(fd)
+        }
+        let info = try XCTUnwrap(directoryInfo(root))
+        let stream = try XCTUnwrap(WatchDirectory(root, expected: info, moved: false))
+        var tail: String?
+        while let name = try stream.nextName() { tail = name }
+        let target = root.appending(component: try XCTUnwrap(tail), directoryHint: .notDirectory)
+        try Data([7]).write(to: target)
+        let first = try scanner.explore(root).reviewFolder(root)
+        XCTAssertEqual(first.examined, 50_000)
+        XCTAssertTrue(first.limited)
+        let last = try await first.continuing(using: scanner)
+        XCTAssertFalse(last.limited)
+        XCTAssertEqual(last.examined, 50_001)
+        XCTAssertEqual(last.eligible, 1)
+        XCTAssertEqual(last.excludedCount, 50_000)
+        XCTAssertEqual(last.report.files.map(\.url), [target])
+    }
+
+    func testNestedDiscoveryBoundariesPreserveMarksAndTotals() async throws {
+        let home = try fixture()
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        var scanner = CoveCore.Scanner(home: home)
+        let expected = try Set((0..<12).map { try write(root, "Album\($0 / 4)/Set/\($0).jpg") })
+        scanner.ignored.insert(try write(root, "Ignored.pdf"))
+        try write(root, "Excluded.zip")
+        let report = try scanner.explore(root)
+        var batch = try report.reviewFolder(root, limit: 1)
+        var marked = ExplorerSelection()
+        var steps = 0
+        while true {
+            steps += 1
+            XCTAssertEqual(batch.batch, steps)
+            for item in batch.report.files { XCTAssertTrue(batch.mark(item, in: &marked)) }
+            if !batch.limited { break }
+            guard steps < 21 else { return XCTFail("Cursor stuck") }
+            batch = try await batch.continuing(using: scanner)
+        }
+        XCTAssertEqual(steps, 20)
+        XCTAssertEqual(batch.examined, 20)
+        XCTAssertEqual(batch.eligible, 12)
+        XCTAssertEqual(batch.totalBytes, marked.bytes)
+        XCTAssertEqual(batch.excludedCount, 1)
+        XCTAssertEqual(batch.ignoredCount, 1)
+        XCTAssertEqual(marked.urls, expected)
+        XCTAssertEqual(try marked.plan(using: scanner).files.count, 12)
+    }
+
+    func testDraftResumeRechecksMarksRestartAfterChangeAndExplicitSubset() async throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        var scanner = CoveCore.Scanner(home: home)
+        for i in 0..<8 { try write(root, "Note\(i).txt") }
+        let first = try scanner.explore(root).reviewFolder(root, limit: 4)
+        let marked = try await first.adding(Set(first.report.files.map(\.url)), to: .init(), using: scanner)
+        let second = try await first.continuing(using: scanner)
+        var query = FileQuery()
+        query.search = "Note"
+        query.filter = .all
+        query.filter.requireBoth = true
+        try await scanner.saveExplorerDraft(second, marks: marked, query: query, category: .documents)
+        let other = CoveCore.Scanner(home: home)
+        let saved = try await other.explorerDraft()
+        let draft = try XCTUnwrap(saved)
+        XCTAssertEqual(draft.query, query)
+        XCTAssertEqual(draft.category, .documents)
+        let (current, assessment, restarted) = try draft.resume(using: other)
+        XCTAssertFalse(restarted)
+        XCTAssertEqual(current.batch, 2)
+        XCTAssertEqual(current.eligible, 8)
+        XCTAssertEqual(assessment?.current.urls, marked.urls)
+        XCTAssertTrue(assessment?.issues.isEmpty == true)
+        let removed = marked.selected[0].url
+        try Data([1]).write(to: removed, options: .atomic)
+        scanner.ignored.insert(marked.selected[1].url)
+        do {
+            _ = try await first.continuing(using: scanner)
+            XCTFail("Rules or contents changed")
+        } catch SpaceInventory.Failure.changed {}
+        let restartedCheck = try await first.restarting(using: scanner)
+        XCTAssertEqual(restartedCheck.batch, 1)
+        XCTAssertNotEqual(restartedCheck.id, first.id)
+        XCTAssertEqual(restartedCheck.examined, 4)
+        let (fresh, checked, reset) = try draft.resume(using: scanner)
+        XCTAssertTrue(reset)
+        XCTAssertEqual(fresh.batch, 1)
+        let result = try XCTUnwrap(checked)
+        XCTAssertEqual(Set(result.issues.map(\.reason)), ["Ignored", "Changed or missing"])
+        XCTAssertEqual(result.current.count, 2)
+        XCTAssertThrowsError(try marked.plan(using: scanner))
+        XCTAssertEqual(try result.current.plan(using: scanner).files.count, 2)
+        try await scanner.saveExplorerDraft(fresh, marks: result.current, query: query, category: .documents, replacing: draft)
+        let refreshed = try await scanner.explorerDraft()
+        XCTAssertEqual(refreshed?.count, 2)
+        XCTAssertEqual(try Data(contentsOf: removed), Data([1]))
+    }
+
+    func testDraftExpiryStaleWriteAndForgetEvenWithoutRoot() async throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        let file = try write(root, "Important.txt")
+        let scanner = CoveCore.Scanner(home: home)
+        let review = try scanner.explore(root).reviewFolder(root)
+        let marks = try await review.adding([file], to: .init(), using: scanner)
+        let date = Date.now
+        try await scanner.saveExplorerDraft(review, marks: marks, query: .init(), category: .all, now: date)
+        let location = home.appending(path: "Library/Application Support/DiskCove/ExplorerDraft.json")
+        let info = try XCTUnwrap(metadata(location))
+        XCTAssertEqual(info.st_mode & 0o777, 0o600)
+        let initial = try await scanner.explorerDraft()
+        let first = try XCTUnwrap(initial)
+        try await scanner.saveExplorerDraft(review, marks: marks, query: .init(), category: .all, replacing: first)
+        do {
+            try await scanner.saveExplorerDraft(review, marks: .init(), query: .init(), category: .all, replacing: first)
+            XCTFail("Stale replacement")
+        } catch SupportFile.Failure.stale {}
+        XCTAssertThrowsError(try first.resume(using: scanner))
+        let current = try await scanner.explorerDraft()
+        let replacement = try XCTUnwrap(current)
+        XCTAssertNotEqual(replacement.id, first.id)
+        let expired = try await scanner.explorerDraft(now: replacement.expires)
+        XCTAssertNil(expired)
+        XCTAssertFalse(fm.fileExists(atPath: location.path))
+        try await scanner.saveExplorerDraft(review, marks: marks, query: .init(), category: .all)
+        let last = try await scanner.explorerDraft()
+        let lost = try XCTUnwrap(last)
+        try fm.moveItem(at: root, to: home.appending(path: "Moved"))
+        XCTAssertThrowsError(try lost.resume(using: scanner))
+        let orphan = try await scanner.explorerDraft()
+        XCTAssertEqual(orphan?.id, lost.id)
+        try await scanner.forgetExplorerDraft(lost)
+        XCTAssertFalse(fm.fileExists(atPath: location.path))
+        XCTAssertTrue(fm.fileExists(atPath: home.appending(path: "Moved/Important.txt").path))
     }
 }

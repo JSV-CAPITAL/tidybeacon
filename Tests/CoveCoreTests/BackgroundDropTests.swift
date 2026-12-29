@@ -525,6 +525,37 @@ final class BackgroundDropTests: XCTestCase {
         XCTAssertEqual(helper.mode, .off)
     }
 
+    func testRevisionSevenRetainsPriorOptInsWithoutEnablingLaunchChecks() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        try helper.setSignatureRefresh(true)
+        try sample(home, 0, 90)
+        let inbox = try helper.inbox()
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        let current = try file.read()
+        var prior = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(current.data)) as? [String: Any])
+        var previousState = try XCTUnwrap(prior["state"] as? [String: Any])
+        var previousStatus = try XCTUnwrap(previousState["status"] as? [String: Any])
+        previousStatus["writerRevision"] = 7
+        previousState["status"] = previousStatus
+        prior["state"] = previousState
+        prior["revision"] = 7
+        _ = try file.write(JSONSerialization.data(withJSONObject: prior), replacing: current.stamp)
+        try helper.prepareForApp(now: start + 10)
+        XCTAssertEqual(helper.mode, .enabled)
+        XCTAssertNotNil(helper.signatureRefresh)
+        XCTAssertEqual(helper.status?.compatible, false)
+        XCTAssertEqual(try helper.inbox(), inbox)
+        XCTAssertNil(try helper.startupMonitor())
+        try helper.setStartupMonitoring(true)
+        let migrated = try file.read()
+        var stale = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(migrated.data)) as? [String: Any])
+        stale["revision"] = 7
+        _ = try file.write(JSONSerialization.data(withJSONObject: stale), replacing: migrated.stamp)
+        XCTAssertThrowsError(try helper.prepareForApp())
+        XCTAssertEqual(helper.mode, .off)
+    }
+
     func testBoundedHistoryAndUpgradeFromPriorEnvelope() throws {
         let home = try prepare(history: false)
         let helper = BackgroundProtection(home: home)
@@ -541,7 +572,7 @@ final class BackgroundDropTests: XCTestCase {
         try helper.prepareForApp()
         XCTAssertEqual(try helper.inbox(), box)
         let next = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(file.read().data)) as? [String: Any])
-        XCTAssertEqual(next["revision"] as? Int, 7)
+        XCTAssertEqual(next["revision"] as? Int, 8)
         box.keepDiskHistory = true
         try helper.saveInbox(box, replacing: helper.inbox())
         for step in 2...69 { try sample(home, step, step.isMultiple(of: 2) ? 90 : 80) }

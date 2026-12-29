@@ -33,7 +33,7 @@ struct ContentView: View {
                     case .leftovers: LeftoverReview(workspace: workspace)
                     case .updates: AppUpdates(workspace: workspace)
                     case .browser: BrowserReview(workspace: workspace)
-                    case .startup: StartupReview(workspace: workspace, metrics: metrics)
+                    case .startup: StartupReview(workspace: workspace, metrics: metrics).id(workspace.maintenance.startupReviewID)
                     case .cloud: CloudReview(workspace: workspace)
                     case .photos: LibraryReview(workspace: workspace)
                     case .ai: AIReview(workspace: workspace)
@@ -89,6 +89,11 @@ struct ContentView: View {
         }
         .sheet(isPresented: $workspace.showingGuide) {
             WelcomeGuide(workspace: workspace)
+        }
+        .sheet(item: $workspace.changedExplorerFiles) { result in
+            ExplorerSubsetSheet(review: result, action: "Keep Eligible Selection") {
+                workspace.explorerSelection = result.current
+            }
         }
         .sheet(item: $workspace.plan) { plan in
             Confirmation(plan: plan) { workspace.confirm(plan) }

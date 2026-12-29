@@ -25,7 +25,7 @@ public struct WatchBatch: Codable, Sendable {
     fileprivate var prioritized = Set<Stamp>()
     fileprivate var priorityThrough: UInt64 = 0
 
-    fileprivate struct Position: Codable, Sendable {
+    struct Position: Codable, Sendable {
         let directory: Stamp
         let moved: Bool
         let count: Int
@@ -77,7 +77,7 @@ final class WatchDirectory {
         }
     }
 
-    fileprivate var position: WatchBatch.Position {
+    var position: WatchBatch.Position {
         .init(directory: stamp, moved: moved, count: count, prefix: Data(prefix.finalize()))
     }
 }

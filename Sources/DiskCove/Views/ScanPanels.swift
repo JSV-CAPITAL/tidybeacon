@@ -225,6 +225,11 @@ private struct DeepProgress: View {
                         PreviewCategory(workspace: workspace, group: group)
                     }
                 }.padding(1)
+                .onGeometryChange(for: Int.self) { proxy in
+                    Int(proxy.frame(in: .scrollView).minY / 24)
+                } action: { offset in
+                    if offset != 0 { workspace.interactingWithPreview() }
+                }
             }.disabled(workspace.recheckingPreview || workspace.stoppingSmartScan)
         }.frame(maxWidth: 780)
     }
@@ -276,7 +281,7 @@ private struct ReviewCounter: View {
             Text("Early review").font(.title3.bold())
             Spacer()
             Text("\(workspace.previewSelection.count.formatted()) marked").monospacedDigit()
-            Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewSelection.count == 0 || workspace.recheckingPreview)
+            Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewSelection.count == 0 || workspace.recheckingPreview || workspace.stoppingSmartScan)
         }
     }
 }
@@ -300,6 +305,10 @@ private struct PreviewCategory: View {
         if group.expanded {
             Text(group.id.reason).font(.callout).foregroundStyle(.secondary)
             PreviewRows(workspace: workspace, group: group)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                    return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+                } action: { group.onScreen = $0 }
             if group.count > group.visibleCount {
                 let page = group.shown
                 let next = group.pages[page].items.count
@@ -393,6 +402,7 @@ struct ProgressPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var scanGuidance: String {
+        if workspace.stoppingSmartScan { return "Stopping safely… Your previous results and selections will stay in place." }
         if workspace.deepPaused {
             if workspace.recheckingPreview { return "Rechecking marked files before resuming…" }
             return workspace.deepWaiting ? "Paused. Keep TidyBeacon open to resume with these choices."
@@ -428,7 +438,11 @@ struct ProgressPanel: View {
                     .background(Color.ink, in: RoundedRectangle(cornerRadius: 20))
                     .clipShape(RoundedRectangle(cornerRadius: 20))
             }
-            ScanCount(workspace: workspace)
+            if workspace.stoppingSmartScan {
+                Label("Stopping scan…", systemImage: "stop.circle").font(.headline).accessibilityAddTraits(.updatesFrequently)
+            } else {
+                ScanCount(workspace: workspace)
+            }
             if let activeStep, workspace.deepChecks.isEmpty {
                 HStack(spacing: 16) {
                     ForEach(CareCategory.allCases) { step in

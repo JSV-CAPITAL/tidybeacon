@@ -5,7 +5,7 @@ import Foundation
 /// remain in their own stores, independent of snoozing or clearing the inbox.
 public struct AlertInbox: Codable, Sendable, Equatable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
-        case malware, storage, thermal, integrity, coverage, updates, backgroundLoss
+        case malware, storage, thermal, integrity, startup, coverage, updates, backgroundLoss
         case rapidStorage, growth, cpu, memory, appLoad, unresponsive
 
         public init(_ signal: HealthSignal) {
@@ -34,7 +34,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         fileprivate var liveOnly: Bool {
             switch self {
             case .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: true
-            case .malware, .storage, .thermal, .integrity, .coverage, .updates, .backgroundLoss: false
+            case .malware, .storage, .thermal, .integrity, .startup, .coverage, .updates, .backgroundLoss: false
             }
         }
     }
@@ -254,7 +254,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
             return
         }
         // Escalation reopens review once, preserving the snooze and one notice per episode.
-        let replacement = newOffer && (kind == .updates || kind == .backgroundLoss)
+        let replacement = newOffer && (kind == .updates || kind == .backgroundLoss || kind == .startup)
         if var old, old.active, kind != .malware && kind != .integrity && !replacement {
             if urgent, old.urgentAt == nil, let index = entries.firstIndex(of: old) {
                 old.urgentAt = now

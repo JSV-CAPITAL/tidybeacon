@@ -129,12 +129,37 @@ import Vision
         }
         let request = ContinuousClock.now
         w.cancel()
+        let acknowledged = ContinuousClock.now
+        guard w.stoppingSmartScan, w.locked, w.busy == .overview else { throw Failure.incorrectResult }
         while w.busy != nil { try await Task.sleep(for: .milliseconds(1)) }
         let stopped = ContinuousClock.now
+        print("Cancel paused=\(paused) modelAck=\(acknowledged-request) unwind=\(stopped-acknowledged)")
         guard w.scanNotice?.cancelled == true, w.error == nil, w.care?.date == prior, w.picks[.overview] == picks,
               w.previewPicks.isEmpty, w.previewSections.isEmpty, w.toolRequest == nil, !w.locked
         else { throw Failure.incorrectResult }
         return (stopped - request, paused ? request - pauseStart : .zero)
+    }
+
+    static func cancelDuringResume(_ w: Workspace) async throws {
+        let prior = w.care?.date
+        let picks = w.picks[.overview]
+        w.startSmartScan(replacingSelection: true)
+        while w.busy == .overview && w.previewSections.isEmpty {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        guard w.busy == .overview, let page = w.previewSections.first else { throw Failure.scanBlocked }
+        w.toggleDeepPause()
+        while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
+        for entry in page.items { w.setPreview(entry, selected: true) }
+        guard !w.previewPicks.isEmpty else { throw Failure.incorrectResult }
+        w.toggleDeepPause()
+        guard w.recheckingPreview else { throw Failure.incorrectResult }
+        w.cancel()
+        guard w.stoppingSmartScan, w.locked else { throw Failure.incorrectResult }
+        while w.busy != nil { try await Task.sleep(for: .milliseconds(2)) }
+        guard w.scanNotice?.cancelled == true, w.care?.date == prior, w.picks[.overview] == picks,
+              w.previewPicks.isEmpty, !w.locked, !w.recheckingPreview, w.error == nil else { throw Failure.incorrectResult }
+        print("Cancelled during resume validation with previous results preserved")
     }
 
     static func checkPairs(_ report: Report?, in home: URL) throws {
@@ -330,6 +355,8 @@ import Vision
         }
         let end = ContinuousClock.now
         guard let section, let selectionStart, let marked, let nextPage, let expandedPage, let multiStart, let multiEnd else {
+            print("Scroll steps", scrollTimes.count, "target", scrollTarget, "counter changed", marked != nil,
+                  "footer captured", footer != nil, "locating", locating)
             print("Later page", firstHeight, "pages shown", pagesShown, "button", target as Any, nextPage as Any, expandedPage as Any, selected.count)
             print("Incomplete control sequence", section as Any, selectionStart as Any, w.error as Any,
                   end-start, w.care?.cleanup.count as Any)
@@ -356,6 +383,9 @@ import Vision
         let paused = try await cancellation(w, paused: true)
         worker?.cancel()
         let reads = try await worker?.value ?? 0
+        #if CANCEL_RESUME_CHECK
+        try await cancelDuringResume(w)
+        #endif
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         for (i, phase) in phases.enumerated() {
             let until = i+1 < phases.count ? phases[i+1].start : end

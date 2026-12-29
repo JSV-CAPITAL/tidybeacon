@@ -24,6 +24,11 @@ struct Explorer: View {
     let workspace: Workspace
     @State private var drives = [URL]()
     @State private var revision = 0
+    @State private var draft: ExplorerDraft?
+    @State private var draftFailure = false
+    @State private var draftRevision = 0
+    @State private var resume: ExplorerDraft?
+    @State private var forgetting = false
 
     var body: some View {
         Group {
@@ -39,7 +44,7 @@ struct Explorer: View {
                         Button { workspace.explore(report.root, investigating: report.incident) } label: { Label("Rescan", systemImage: "arrow.clockwise") }
                             .disabled(workspace.locked)
                     }
-                    SpaceResults(workspace: workspace, report: report).id(report.date)
+                    SpaceResults(workspace: workspace, report: report, saved: { draftRevision += 1 }).id(report.date)
                 }
             } else {
                 VStack(spacing: 16) {
@@ -62,12 +67,70 @@ struct Explorer: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                if workspace.exploration == nil && workspace.explorerSelection.count > 0 {
+                    ExplorerFooter(workspace: workspace)
+                }
+                if draft != nil || draftFailure { draftBar }
+            }
+        }
+        .task(id: draftRevision) {
+            do {
+                let saved = try await workspace.scanner.explorerDraft()
+                guard !Task.isCancelled else { return }
+                draft = saved
+                draftFailure = false
+                if let saved {
+                    try await Task.sleep(for: .seconds(max(1, saved.expires.timeIntervalSinceNow)))
+                    if !Task.isCancelled { draftRevision += 1 }
+                }
+            } catch is CancellationError { }
+            catch {
+                if !Task.isCancelled { draft = nil; draftFailure = true }
+            }
+        }
+        .sheet(item: $resume) { saved in
+            ExplorerFolderSheet(workspace: workspace, inventory: nil, folder: saved.folder, draft: saved,
+                                saved: { draftRevision += 1 })
+        }
         .task(id: revision) {
             let mounted = await SpaceInventory.mountedDrives()
             if !Task.isCancelled { drives = mounted }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in revision += 1 }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in revision += 1 }
+    }
+
+    private var draftBar: some View {
+        HStack {
+            if let draft {
+                Label("Draft · \(shortPath(draft.folder)) · \(draft.count) marked", systemImage: "bookmark")
+                    .lineLimit(1).truncationMode(.middle).help(draft.folder.path)
+                Spacer()
+                Text("Expires \(draft.expires.formatted())").foregroundStyle(.secondary)
+                Button("Resume Draft…") { resume = draft }
+                    .disabled(workspace.exploration?.incident != nil || workspace.explorerSelection.count > 0)
+                    .help("Finish or clear existing choices and close any storage investigation before resuming.")
+            } else {
+                Text("Couldn’t read the saved folder review.").foregroundStyle(.orange)
+                Spacer()
+                Button("Recheck") { draftRevision += 1 }
+            }
+            Button("Forget Draft…") { forgetting = true }
+        }.font(.callout).disabled(workspace.locked)
+        .alert("Forget this folder draft?", isPresented: $forgetting) {
+            Button("Forget Draft", role: .destructive) {
+                Task {
+                    do {
+                        if let draft { try await workspace.scanner.forgetExplorerDraft(draft) }
+                        else { try await workspace.scanner.forgetDamagedExplorerDraft() }
+                    } catch { workspace.error = "Couldn’t forget the draft. Recheck its status." }
+                    draftRevision += 1
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This clears the saved review only. Your files stay in place.") }
     }
 
     private var diagnostics: some View {
@@ -97,6 +160,7 @@ private struct SpaceResults: View {
     private struct ReviewFolder: Identifiable { let id: URL }
     let workspace: Workspace
     let report: SpaceInventory
+    let saved: () -> Void
     @State private var trail: [URL] = []
     @State private var details = false
     @State private var eligibleFolder: URL?
@@ -195,7 +259,7 @@ private struct SpaceResults: View {
             if !Task.isCancelled { eligibleFolder = allowed ? candidate : nil }
         }
         .sheet(item: $reviewFolder) { scope in
-            ExplorerFolderSheet(workspace: workspace, inventory: report, folder: scope.id)
+            ExplorerFolderSheet(workspace: workspace, inventory: report, folder: scope.id, saved: saved)
         }
     }
 
@@ -418,6 +482,21 @@ struct ExplorerPick: View {
     }
 }
 
+extension Workspace {
+    func reviewExplorerSelection() {
+        guard rulesAreCurrent() else { return }
+        runScan(.space) { [picked = explorerSelection] scanner, progress -> (TrashPlan?, ExplorerSelection.Review?) in
+            progress("Rechecking selected files", 0)
+            do { return (try picked.plan(using: scanner), nil) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return (nil, try await picked.recheck(using: scanner)) }
+        } receive: { [self] result in
+            if let plan = result.0 { self.plan = plan }
+            else { changedExplorerFiles = result.1 }
+        }
+    }
+}
+
 private struct ExplorerFooter: View {
     let workspace: Workspace
     @State private var showSelection = false
@@ -434,12 +513,7 @@ private struct ExplorerFooter: View {
                 Text("\(bytes(picked.bytes)) on disk").font(.headline).monospacedDigit()
                 Spacer()
                 Button("Clear") { workspace.explorerSelection = ExplorerSelection() }
-                Button("Review Selection") {
-                    workspace.runScan(.space) { [picked] scanner, progress in
-                        progress("Rechecking selected files", 0)
-                        return try picked.plan(using: scanner)
-                    } receive: { workspace.plan = $0 }
-                }.buttonStyle(.borderedProminent)
+                Button("Review Selection") { workspace.reviewExplorerSelection() }.buttonStyle(.borderedProminent)
             }.disabled(workspace.locked)
         }
     }

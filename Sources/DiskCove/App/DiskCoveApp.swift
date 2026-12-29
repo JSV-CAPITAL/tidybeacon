@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .updates: workspace.page = .updates
         case .malware: workspace.page = .malware
         case .integrity: workspace.page = .integrity
+        case .startup: workspace.maintenance.reviewStartup(workspace)
         case .app(let id):
             health?.requestedIncident = id
             workspace.monitorTab = .apps

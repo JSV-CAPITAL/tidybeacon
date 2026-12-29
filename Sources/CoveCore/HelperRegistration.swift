@@ -63,6 +63,12 @@ public struct HelperRegistration {
         }
     }
 
+    public func monitorStartupAfterQuit(_ enabled: Bool, confirmed: Bool) throws {
+        guard !enabled || confirmed else { return }
+        guard !enabled || state() == .approved else { throw CocoaError(.featureUnsupported) }
+        try helper.setStartupAfterQuit(enabled)
+    }
+
     public func allowSignatureRefresh(confirmed: Bool) throws {
         guard confirmed else { return }
         guard state() == .approved else { throw CocoaError(.featureUnsupported) }

@@ -159,6 +159,63 @@ final class CareScanTests: XCTestCase {
         XCTAssertTrue(control.shouldPublish("Compare", 3, at: start + .milliseconds(320)))
     }
 
+    func testPreviewDeliveryFavorsFirstAndVisiblePagesAndPreservesOrder() throws {
+        var queue = CarePreviews()
+        let home = try fixture()
+        func page(_ kind: SmartCleanup.Category, _ n: Int64) -> ScanPreview {
+            .review(.init(id: kind, items: [], bytes: n, home: home))
+        }
+        XCTAssertTrue(queue.enqueue(page(.logs, 1)))
+        XCTAssertFalse(queue.enqueue(page(.logs, 2)))
+        XCTAssertFalse(queue.enqueue(page(.caches, 3)))
+        XCTAssertFalse(queue.enqueue(page(.caches, 4)))
+        XCTAssertFalse(queue.enqueue(page(.caches, 5)))
+        for expected: Int64 in [1, 3, 4, 5, 2] {
+            XCTAssertTrue(queue.needsDelivery())
+            guard case .review(let value) = queue.next(visible: [.caches]) else { return XCTFail("Missing page") }
+            XCTAssertEqual(value.bytes, expected)
+        }
+        XCTAssertNil(queue.next(visible: []))
+        XCTAssertFalse(queue.enqueue(page(.caches, 6)))
+        XCTAssertTrue(queue.needsDelivery())
+        XCTAssertNotNil(queue.next(visible: []))
+        XCTAssertFalse(queue.needsDelivery())
+        XCTAssertTrue(queue.enqueue(page(.logs, 7)))
+    }
+
+    func testExpandedPreviewCategoriesShareDelivery() throws {
+        var queue = CarePreviews()
+        let home = try fixture()
+        for kind in [SmartCleanup.Category.logs, .caches] {
+            for i: Int64 in 1...4 {
+                _ = queue.enqueue(.review(.init(id: kind, items: [], bytes: i, home: home)))
+            }
+        }
+        for index in 0..<8 {
+            guard case .review(let page) = queue.next(visible: [.logs, .caches]) else { return XCTFail("Missing page") }
+            XCTAssertEqual(page.id, index.isMultiple(of: 2) ? .logs : .caches)
+            XCTAssertEqual(page.bytes, Int64(index / 2 + 1))
+        }
+        XCTAssertFalse(queue.needsDelivery())
+    }
+
+    func testPreviewDeliveryBudgetRespondsToInputAndLatency() {
+        let control = CarePacing(busy: { false }) { _, _ in }
+        let start = ContinuousClock.now
+        let normal = control.previewBudget(at: start)
+        control.interacting(at: start)
+        let active = control.previewBudget(at: start)
+        XCTAssertLessThan(active.pages, normal.pages)
+        XCTAssertGreaterThan(active.delayMS, normal.delayMS)
+        // At 64 entries per page, don't spend more than 64 ms waiting to deliver 4,096 rows.
+        let pages = 4096 / SmartCleanup.Section.pageSize
+        XCTAssertLessThanOrEqual((pages - 1) / max(1, active.pages) * active.delayMS, 64)
+        XCTAssertEqual(control.previewBudget(at: start + .milliseconds(221)).pages, normal.pages)
+        control.observeLatency(.milliseconds(40))
+        XCTAssertLessThan(control.previewBudget(at: start + .seconds(1)).pages, normal.pages)
+        XCTAssertEqual(control.previewBudget(at: .now + .seconds(3)).pages, normal.pages)
+    }
+
     func testDeepProgressLimitsIntermediateCountsOnly() {
         let control = CarePacing { _, _ in }
         let start = ContinuousClock.now

@@ -7,7 +7,7 @@ import Foundation
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 7
+    private static let revision = 8
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -166,6 +166,14 @@ public struct BackgroundProtection: Sendable {
         var refresh: SignatureRefresh?
         var status: Status?
         var inbox: AlertInbox?
+        var startup: StartupMonitor?
+
+        mutating func observeStartup(_ report: StartupReport, rules: IgnoreList, at date: Date, helper: Bool) {
+            startup?.observe(report, ignoring: rules, at: date)
+            if startup?.event?.date == date {
+                inbox?.observe(.startup, active: true, helper: helper, at: date, newOffer: true)
+            }
+        }
         // Older records had a single shared watermark. Resume those from each opt-in's anchor.
         var watches: [ProtectionCoverage.Target: Watch]?
         var partialIntegrity = false
@@ -196,7 +204,8 @@ public struct BackgroundProtection: Sendable {
     }
 
     // At most 32 drops with two readings of 16 anonymous resources per folder, plus existing checkpoints.
-    private static let recordLimit = 1024 * 1024
+    // Allow an additional bounded launch-job comparison and its last redacted event.
+    private static let recordLimit = 2 * 1024 * 1024
     private let home: URL
     private static let appID = "org.diskcove.app"
     private var file: SupportFile { SupportFile(home: home, filename: "BackgroundProtection.json") }
@@ -236,6 +245,41 @@ public struct BackgroundProtection: Sendable {
             }
         }
     }
+    public func startupMonitor() throws -> StartupMonitor? { try read().record.startup }
+
+    public func setStartupMonitoring(_ enabled: Bool) throws {
+        try update { record, _ in
+            if enabled {
+                if record.startup == nil { record.startup = StartupMonitor() }
+            } else {
+                record.startup = nil
+            }
+        }
+    }
+
+    func setStartupAfterQuit(_ enabled: Bool) throws {
+        try update { record, _ in
+            guard record.startup != nil, !enabled || record.mode == .enabled else { throw CocoaError(.featureUnsupported) }
+            record.startup?.afterQuit = enabled
+        }
+    }
+
+    public func checkStartup(_ startup: StartupItems, since consent: StartupMonitor, ignoring rules: IgnoreList,
+                             at now: Date = .now) throws -> StartupMonitor {
+        try Task.checkCancellation()
+        guard let prior = try startupMonitor(), prior.id == consent.id, prior.date == consent.date,
+              now > (prior.date ?? .distantPast), !isChecking else { throw CancellationError() }
+        let report = try startup.scan(monitoring: rules)
+        try Task.checkCancellation()
+        try update { record, _ in
+            guard record.startup?.id == consent.id, record.startup?.date == consent.date,
+                  !isChecking else { throw CancellationError() }
+            record.observeStartup(report, rules: rules, at: now, helper: false)
+        }
+        guard let current = try startupMonitor(), current.id == consent.id else { throw CancellationError() }
+        return current
+    }
+
     public func inbox() throws -> AlertInbox? { try read().record.inbox }
 
     /// Seal the existing record before the GUI releases ownership to a scheduled helper.
@@ -370,6 +414,12 @@ public struct BackgroundProtection: Sendable {
         if envelope.revision < 7 && (record.refresh != nil || record.status?.signatureIssue != nil) {
             throw ProtocolError.incompatible
         }
+        if envelope.revision < 8 && (record.startup != nil || record.inbox?.entries.contains { $0.kind == .startup } == true) {
+            throw ProtocolError.incompatible
+        }
+        if record.startup?.valid == false || (record.startup?.afterQuit == true && record.mode == .off) {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         if record.refresh != nil && record.mode == .off { throw CocoaError(.fileReadCorruptFile) }
         if let status = record.status, let details = status.resourceBaseline {
             guard !details.isEmpty, record.inbox?.acceptsDetails(details, at: status.date) == true
@@ -427,7 +477,8 @@ public struct BackgroundProtection: Sendable {
             }
             if mode == .off {
                 let old = record.status
-                record = Record(inbox: record.inbox)
+                record = Record(inbox: record.inbox, startup: record.startup)
+                record.startup?.afterQuit = false
                 record.inbox?.afterQuit = false
                 record.inbox?.warnOnDiskLoss = false
                 record.inbox?.deliveryFailed = false
@@ -510,7 +561,8 @@ public struct BackgroundProtection: Sendable {
                       volume: volume?.volumeUUIDString.flatMap(UUID.init(uuidString:)),
                       totalBytes: volume?.volumeTotalCapacity.map { Int64($0) },
                       uptime: Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9,
-                      thermal: ProcessInfo.processInfo.thermalState, scanner: MalwareScanner(home: home), approved: approved) { history, rules in
+                      thermal: ProcessInfo.processInfo.thermalState, scanner: MalwareScanner(home: home),
+                      approved: approved, startup: StartupItems()) { history, rules in
                 try history.refreshing(applications: Applications(), startup: StartupItems(), verifier: AppIntegrity(),
                                        ignoring: rules, changes: MalwareChanges(), full: true)
             }
@@ -552,6 +604,10 @@ public struct BackgroundProtection: Sendable {
             case .thermal: return status.thermalWarning
             case .malware: return status.flagged > 0
             case .integrity: return status.integrityChanges > 0
+            case .startup:
+                guard let startup = record.startup, startup.afterQuit, startup.date == status.date,
+                      let event = startup.event else { return false }
+                return inbox.entries.contains { $0.kind == .startup && $0.fromHelper && $0.date == event.date }
             case .coverage: return status.needsCoverageReview
             case .updates, .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: return false
             }
@@ -573,7 +629,7 @@ public struct BackgroundProtection: Sendable {
 
     func check(preferences: [String: Any], now: Date, freeBytes: Int64?, volume: UUID? = nil,
                totalBytes: Int64? = nil, uptime: TimeInterval? = nil, thermal: ProcessInfo.ThermalState,
-               scanner: MalwareScanner, approved: () -> Bool = { false },
+               scanner: MalwareScanner, approved: () -> Bool = { false }, startup: StartupItems? = nil,
                inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
         let started = Date.now
         guard mode == .enabled, !occupied("instance"), let owner = try InstanceLock(at: lock("helper")) else { return }
@@ -661,6 +717,18 @@ public struct BackgroundProtection: Sendable {
               paths.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\0") }) else { return }
         let rules = IgnoreList(paths: paths)
         guard rules.urls.count == paths.count else { return }
+        if let monitor = record.startup, monitor.afterQuit {
+            try mayContinue()
+            if let startup, now > (monitor.date ?? .distantPast), approved() {
+                let report = try startup.scan(monitoring: rules)
+                try mayContinue()
+                guard approved() else { throw CancellationError() }
+                record.observeStartup(report, rules: rules, at: now, helper: true)
+                try save()
+            } else {
+                result.incomplete = true
+            }
+        }
         if let inbox = record.inbox, !inbox.measuredFolders.isEmpty, result.disk != nil {
             var readings = [StorageTrend.Measurement]()
             var details = [BackgroundResources]()

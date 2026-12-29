@@ -28,7 +28,10 @@ final class Workspace {
     var showingDocker = false
     var showingEnvironments = false
     var showingAssistants = false
-    var explorerSelection = ExplorerSelection()
+    var changedExplorerFiles: ExplorerSelection.Review?
+    var explorerSelection = ExplorerSelection() {
+        didSet { changedExplorerFiles = nil }
+    }
     var exploration: SpaceInventory? {
         didSet { if exploration == nil { explorerSelection = ExplorerSelection() } }
     }
@@ -177,6 +180,7 @@ final class Workspace {
         self.scanner.ignored = IgnoreList(defaults: .standard)
         maintenance.protection.inspect(malware)
         Task { await loadHistory() }
+        Task { _ = try? await scanner.explorerDraft() }
     }
 
     private func loadHistory() async {
@@ -249,6 +253,7 @@ final class Workspace {
         private(set) var count = 0
         private(set) var bytes: Int64 = 0
         var expanded = false
+        @ObservationIgnored var onScreen = true
         private(set) var shown = 1
         private(set) var visibleCount = 0
 
@@ -300,7 +305,7 @@ final class Workspace {
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
-    var reviewing: Bool { plan != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
+    var reviewing: Bool { plan != nil || changedExplorerFiles != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
     var locked: Bool { moving || scanning || reviewing || beaconUpdates.showing || beaconUpdates.installing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
@@ -438,7 +443,7 @@ final class Workspace {
     }
 
     func clearPreview() {
-        guard !recheckingPreview else { return }
+        guard !stoppingSmartScan, !recheckingPreview else { return }
         interactingWithPreview()
         previewSelection = PreviewSelection()
     }
@@ -854,7 +859,7 @@ final class Workspace {
         if !deepChecks.isEmpty {
             deepControl = CarePacing { [weak self] waiting, limited in
                 Task { @MainActor in
-                    guard let self, self.token == id else { return }
+                    guard let self, self.token == id, !self.stoppingSmartScan else { return }
                     self.deepWaiting = self.deepPaused && waiting
                     self.deepLimited = limited
                 }
@@ -863,9 +868,9 @@ final class Workspace {
         let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
             var active = scanner
             if destination == .overview || destination == .space {
-                let buffer = OSAllocatedUnfairLock(initialState: ArraySlice<ScanPreview>())
+                let buffer = OSAllocatedUnfairLock(initialState: CarePreviews())
                 active.onPreview = { [weak self] preview in
-                    guard buffer.withLock({ $0.append(preview); return $0.count == 1 }) else { return }
+                    guard !Task.isCancelled, buffer.withLock({ $0.enqueue(preview) }) else { return }
                     DispatchQueue.main.async { [weak self] in self?.deliver(buffer, for: id) }
                 }
             }
@@ -886,6 +891,8 @@ final class Workspace {
             } onCancel: { job.cancel() }
             guard token == id else { return }
             if stoppingSmartScan {
+                if let resuming { _ = await resuming.result }
+                guard token == id else { return }
                 retrying = nil
                 finishScan()
                 scanNotice = ScanNotice(page: destination, cancelled: true)
@@ -901,17 +908,14 @@ final class Workspace {
         }
     }
 
-    // A burst of pages can otherwise monopolize the main queue. Keep FIFO order and
-    // leave time for input between batches. Final results always come from the scanner.
-    private func deliver(_ buffer: OSAllocatedUnfairLock<ArraySlice<ScanPreview>>, for id: UUID) {
+    // Bound main-thread time even when a scanner produces pages faster than the view can paint.
+    private func deliver(_ buffer: OSAllocatedUnfairLock<CarePreviews>, for id: UUID) {
         guard token == id, !stoppingSmartScan else { return }
-        let (pending, more) = buffer.withLock { queue in
-            let batch = Array(queue.prefix(8))
-            queue.removeFirst(batch.count)
-            if queue.isEmpty { queue = [] }
-            return (batch, !queue.isEmpty)
-        }
-        for event in pending {
+        let budget = deepControl?.previewBudget() ?? (pages: 8, delayMS: 8)
+        let deadline = ContinuousClock.now + .milliseconds(2)
+        let visible = Set(previewGroups.filter { $0.expanded && $0.onScreen }.map(\.id))
+        for _ in 0..<budget.pages {
+            guard let event = buffer.withLock({ $0.next(visible: visible) }) else { break }
             switch event {
             case .check(let reading):
                 previewChecks.append(reading)
@@ -927,9 +931,10 @@ final class Workspace {
             case .space(let reading):
                 if reading.files > (previewSpace?.files ?? 0) { previewSpace = reading }
             }
+            if ContinuousClock.now >= deadline { break }
         }
-        if more {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) { [weak self] in
+        if buffer.withLock({ $0.needsDelivery() }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(budget.delayMS)) { [weak self] in
                 self?.deliver(buffer, for: id)
             }
         }
@@ -966,7 +971,8 @@ final class Workspace {
     }
 
     func cancel() {
-        guard let busy = self.busy else { return }
+        guard let busy = self.busy, !stoppingSmartScan else { return }
+        if busy == .overview { stoppingSmartScan = true }
         scanTask?.cancel()
         deepControl?.setPaused(false)
         resuming?.cancel()
@@ -982,10 +988,7 @@ final class Workspace {
             self.retrying = nil
         }
         // A cancelled file comparison may still be unwinding. Keep review actions locked until it ends.
-        if busy == .overview {
-            stoppingSmartScan = true
-            return
-        }
+        if busy == .overview { return }
         finishScan()
         scanNotice = ScanNotice(page: busy, cancelled: true)
     }

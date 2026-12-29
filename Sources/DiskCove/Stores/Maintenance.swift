@@ -62,6 +62,11 @@ final class Maintenance {
     }
     private var retryAfter: Date?
     let protection: Protection
+    private(set) var startupReviewID = UUID()
+    private(set) var startupMonitor: StartupMonitor?
+    private(set) var startupIssue: String?
+    private(set) var checkingStartup = false
+    private var nextStartup = Date.distantPast
     private(set) var monitorIntegrity: Bool
     private(set) var checkingIntegrity = false
     private(set) var integrityHistory = IntegrityHistory()
@@ -422,6 +427,7 @@ final class Maintenance {
     func start(workspace: Workspace, metrics: Metrics) {
         workspace.scanHealth = metrics.health
         metrics.health.loadInbox(helper)
+        loadStartup()
         helperStatus = helper.status
         protection.mergeRefresh(helper.signatureRefresh)
         guard timer == nil else { return }
@@ -463,6 +469,7 @@ final class Maintenance {
                               workspace.ignored == IgnoreList(defaults: defaults) {
                         checkVersions(workspace: workspace, metrics: metrics)
                     } else if scan == nil, !protection.refreshing {
+                        pollStartup(workspace)
                         pollIntegrity(workspace)
                         pollMalware(workspace: workspace, metrics: metrics, eventsOnly: false)
                     }
@@ -476,6 +483,66 @@ final class Maintenance {
                 }
                 try? await Task.sleep(for: .seconds(60))
             }
+        }
+    }
+
+    func reviewStartup(_ workspace: Workspace) {
+        workspace.startupOwner = nil
+        workspace.reviewTool = nil
+        startupReviewID = UUID()
+        workspace.page = .startup
+    }
+
+    func loadStartup() {
+        do {
+            startupMonitor = try helper.startupMonitor()
+            startupIssue = nil
+        } catch {
+            startupIssue = "Couldn’t read launch monitoring settings. Check Application Support and helper compatibility."
+        }
+    }
+
+    func setStartupMonitoring(_ enabled: Bool, workspace: Workspace) {
+        if checkingStartup { interrupt() }
+        do {
+            try helper.setStartupMonitoring(enabled)
+            loadStartup()
+            if enabled { pollStartup(workspace, force: true) }
+        } catch {
+            startupIssue = "Couldn’t change monitoring. Refresh settings before trying again."
+        }
+    }
+
+    func pollStartup(_ workspace: Workspace, force: Bool = false) {
+        guard let consent = startupMonitor, scan == nil, !workspace.locked, !helper.isChecking,
+              force || nextStartup <= .now, workspace.ignored == IgnoreList(defaults: defaults) else { return }
+        let ignored = workspace.ignored
+        let now = Date.now
+        checkingStartup = true
+        let job = Task.detached(priority: .background) { [helper, startup = workspace.startup] in
+            try helper.checkStartup(startup, since: consent, ignoring: ignored, at: now)
+        }
+        scan = Task {
+            let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
+            guard !Task.isCancelled else { return }
+            scan = nil
+            checkingStartup = false
+            nextStartup = .now + 900
+            guard workspace.ignored == ignored else { return }
+            workspace.scanHealth?.loadInbox(helper)
+            do {
+                startupMonitor = try result.get()
+                startupIssue = nil
+                if startupMonitor?.event?.date == now {
+                    workspace.scanHealth?.notify("startup", title: "Review launch jobs",
+                        body: "Open Background Items to review changes or gaps in coverage.", since: now,
+                        tracked: .startup, authorized: { [weak monitor = self] in monitor?.startupMonitor?.event?.date == now })
+                }
+            } catch {
+                loadStartup()
+                startupIssue = "Couldn’t finish the launch check. Review access and try again."
+            }
+            performWatch?(false)
         }
     }
 
@@ -796,6 +863,7 @@ final class Maintenance {
     }
 
     private func catchUp() {
+        nextStartup = .distantPast
         nextIntegrity = .distantPast
         guard !enabledWatches.isEmpty else { return }
         for action in enabledWatches {
@@ -988,6 +1056,7 @@ final class Maintenance {
         guard scan != nil else { return }
         scan?.cancel()
         scan = nil
+        if checkingStartup { checkingStartup = false; return }
         if checkingIntegrity { checkingIntegrity = false; return }
         if checkingMalware {
             currentWatch = nil
@@ -1081,7 +1150,7 @@ extension Maintenance {
         return (next, issue, currentWatch == action)
     }
 
-    var coverageBusy: Bool { running || checkingVersions || checkingIntegrity || checkingMalware || protection.refreshing }
+    var coverageBusy: Bool { running || checkingVersions || checkingStartup || checkingIntegrity || checkingMalware || protection.refreshing }
 
     func rescan(_ target: ProtectionCoverage.Target, workspace: Workspace) {
         guard !workspace.locked, !coverageBusy, !helper.isChecking, coverageTargets.contains(target),

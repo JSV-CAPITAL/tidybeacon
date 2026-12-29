@@ -56,7 +56,7 @@ extension SpaceInventory {
     func reviewFolder(_ folder: URL, limit: Int) throws -> ExplorerFolderReview {
         guard includes(folder), let base = directoryInfo(root), TrashRecovery.sameObject(stamp, base),
               reviewer.permitsExplorerFolder(folder) else { throw Failure.inaccessible }
-        return try ExplorerFolderReview(folder, scanner: reviewer, limit: limit)
+        return try ExplorerFolderReview(URL(filePath: folder.path, directoryHint: .isDirectory), scanner: reviewer, limit: limit)
     }
 
     func candidate(_ entry: SpaceEntry) -> FileItem? {
@@ -70,68 +70,18 @@ extension SpaceInventory {
     public func selectable(_ entry: SpaceEntry) async -> Bool { candidate(entry) != nil }
 }
 
-/// A scoped selection uses a fresh inventory, independent of the map's largest-files index.
-public struct ExplorerFolderReview: Sendable {
-    public let report: Report
-    public let limited: Bool
-    public let bytes: Int64
-    private let checks: [URL: TrashRetry.Reference]
-
-    fileprivate init(_ folder: URL, scanner: Scanner, limit: Int) throws {
-        var report = Report(scope: .space(folder), home: scanner.home)
-        let found = try scanner.walk(folder, kind: nil, report: &report, explorerLimit: limit, progress: { _, _ in })
-        guard let root = report.spaceRootStamp else { throw SpaceInventory.Failure.changed }
-        var checks = [URL: TrashRetry.Reference]()
-        var total: Int64 = 0
-        for file in found {
-            try Task.checkCancellation()
-            let kind = SpaceCategory.file(file.url.pathExtension.lowercased())
-            guard kind == .media || kind == .documents, scanner.permitsExplorer(file),
-                  let ref = TrashRetry.Reference(explorer: file, root: folder, directory: root) else {
-                report.excluded += 1
-                continue
-            }
-            guard file.allocated >= 0, file.allocated <= Int64.max - total, checks[file.url] == nil
-            else { throw SpaceInventory.Failure.changed }
-            checks[file.url] = ref
-            report.files.append(file)
-            total += file.allocated
-        }
-        guard let current = directoryInfo(folder), Stamp(current) == root, scanner.permitsExplorerFolder(folder)
-        else { throw SpaceInventory.Failure.changed }
-        report.files.sort { $0.allocated == $1.allocated ? $0.url.path < $1.url.path : $0.allocated > $1.allocated }
-        try Task.checkCancellation()
-        self.report = report
-        limited = report.examined + report.ignored >= limit
-        self.checks = checks
-        bytes = total
-    }
-
-    public func adding(_ urls: Set<URL>, to prior: ExplorerSelection, using scanner: Scanner) async throws -> ExplorerSelection {
-        var next = prior
-        for file in report.files where urls.contains(file.url) {
-            try Task.checkCancellation()
-            guard let ref = checks[file.url], ref.matchesFolders(), scanner.permitsExplorer(file),
-                  next.insert(file, check: ref) else { throw SpaceInventory.Failure.selection }
-        }
-        guard !urls.isEmpty, next.count - prior.count == urls.count, next.count <= BulkCleanup.capacity else {
-            throw SpaceInventory.Failure.selection
-        }
-        return next
-    }
-}
-
 /// An inventory is never a move plan. Only selected, unchanged files reach confirmation.
 public struct ExplorerSelection: Sendable {
     static let archives: Set<String> = ["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "dmg", "pkg", "xip"]
     private var files = [URL: FileItem]()
-    private var checks = [URL: TrashRetry.Reference]()
+    private(set) var checks = [URL: TrashRetry.Reference]()
     public private(set) var bytes: Int64 = 0
     public var count: Int { files.count }
     public var selected: [FileItem] { files.values.sorted { $0.url.path < $1.url.path } }
 
     public init() {}
     public func contains(_ url: URL) -> Bool { files[url] != nil }
+    public var urls: Set<URL> { Set(files.keys) }
 
     public mutating func remove(_ url: URL) {
         if let file = files.removeValue(forKey: url) {
@@ -155,7 +105,7 @@ public struct ExplorerSelection: Sendable {
         return insert(file, check: ref)
     }
 
-    fileprivate mutating func insert(_ file: FileItem, check: TrashRetry.Reference) -> Bool {
+    mutating func insert(_ file: FileItem, check: TrashRetry.Reference) -> Bool {
         guard !contains(file.url), file.allocated >= 0, file.allocated <= Int64.max - bytes else { return false }
         files[file.url] = file
         checks[file.url] = check
@@ -171,5 +121,51 @@ public struct ExplorerSelection: Sendable {
             else { throw SpaceInventory.Failure.selection }
         }
         return TrashPlan(explorer: selected, home: scanner.home, checks: checks)
+    }
+}
+
+extension ExplorerSelection {
+    public struct Review: Sendable, Identifiable {
+        public struct Issue: Sendable, Identifiable {
+            public let id: URL
+            public let reason: String
+        }
+
+        public let id = UUID()
+        public let current: ExplorerSelection
+        public let issues: [Issue]
+
+        init(_ references: [TrashRetry.Reference], scanner: Scanner) throws {
+            var issues = [Issue]()
+            var current = ExplorerSelection()
+            for ref in references {
+                try Task.checkCancellation()
+                if let file = ref.refresh(.explorer, scanner: scanner, smart: false, folders: [],
+                                          requireSameFile: true, now: .now), current.insert(file, check: ref) { continue }
+                let reason: String
+                if scanner.ignored.overlaps(ref.url) { reason = "Ignored" }
+                else if directoryInfo(ref.url.deletingLastPathComponent()) == nil {
+                    reason = errno == EACCES || errno == EPERM ? "Access denied" : "Folder changed or unavailable"
+                } else if !ref.matchesFolders() || metadata(ref.url).map(Stamp.init) != ref.stamp {
+                    reason = "Changed or missing"
+                } else { reason = "Protected or unavailable" }
+                issues.append(Issue(id: ref.url, reason: reason))
+            }
+            self.current = current
+            self.issues = issues.sorted { $0.id.path < $1.id.path }
+        }
+    }
+
+    public func recheck(using scanner: Scanner) async throws -> Review {
+        try Review(Array(checks.values), scanner: scanner)
+    }
+
+    public func merging(_ other: ExplorerSelection) throws -> Self {
+        guard count + other.count <= BulkCleanup.capacity else { throw SpaceInventory.Failure.selection }
+        var copy = self
+        for file in other.files.values {
+            guard let ref = other.checks[file.url], copy.insert(file, check: ref) else { throw SpaceInventory.Failure.selection }
+        }
+        return copy
     }
 }

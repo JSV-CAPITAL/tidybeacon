@@ -12,6 +12,7 @@ public struct BackgroundItems: Sendable {
         public let missing: Bool
         let binary: String?
         fileprivate var verifiedOwner: String?
+        fileprivate var identity: Data?
 
         public var explanation: String {
             if missing { return "The configured program wasn’t found. The app may have moved or been removed." }
@@ -52,7 +53,10 @@ public struct BackgroundItems: Sendable {
                 guard binary != nil, components[pathKey] != digest(kind + "\0") else { return nil }
             }
             guard let target = components[pathKey] else { return .new }
-            return target == targetKey ? nil : .changed
+            guard target == targetKey else { return .changed }
+            guard let identity else { return nil }
+            guard let old = baseline.componentExecutables?[pathKey] else { return .firstVerified }
+            return old == identity ? nil : .executable
         }
     }
 
@@ -67,13 +71,18 @@ public struct BackgroundItems: Sendable {
     public var verifiedAppCount: Int { verifiedOwners.count }
 
     public init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList) throws {
-        let report = try startup.scan()
+        try self.init(startup: startup, applications: applications, ignoring: ignored, integrityOnly: false)
+    }
+
+    init(startup: StartupItems, applications: Applications, ignoring ignored: IgnoreList, integrityOnly: Bool) throws {
+        let report = try startup.scan(monitoring: integrityOnly ? ignored : nil)
         let inventory = try applications.inventory(ignoring: ignored)
         var issues = inventory.coverage.issues
         let agents = Set(report.items.map(\.url))
         var owners = [URL: URL]()
         var rows = [Entry]()
         var verified = Set<String>()
+        var eligibleOwners = Set<URL>()
         var skipped = issues.count
         let included = inventory.apps
         for app in included {
@@ -97,6 +106,7 @@ public struct BackgroundItems: Sendable {
                     continue
                 }
                 var executable: String?
+                var identity: Data?
                 if url.pathExtension.lowercased() != "plist",
                    let plist = try? applications.readPlist(url),
                    let name = plist.dict["CFBundleExecutable"] as? String,
@@ -106,13 +116,14 @@ public struct BackgroundItems: Sendable {
                     if directoryInfo(directory) != nil, let file = metadata(target),
                        file.st_mode & S_IFMT == S_IFREG, file.st_mode & 0o111 != 0 {
                         executable = target.path
+                        identity = StartupReport.Baseline.identity(Stamp(file))
                     }
                 }
                 if executable == nil, url.pathExtension.lowercased() != "plist" {
                     issues.append(BackgroundIssue(url: url, reason: "Couldn’t verify the component executable. Activity and changes are unknown."))
                 }
                 rows.append(Entry(id: url, owner: app.url, label: url.lastPathComponent, kind: component.kind,
-                                  agent: nil, missing: false, binary: executable))
+                                  agent: nil, missing: false, binary: executable, identity: identity))
             }
             guard before == issues.count else {
                 skipped += 1
@@ -121,11 +132,15 @@ public struct BackgroundItems: Sendable {
             let identity = app.url.path + "\0" + app.bundleID.lowercased()
             let key = Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
             verified.insert(key)
+            if integrityOnly { eligibleOwners.insert(app.url) }
             for index in start..<rows.count { rows[index].verifiedOwner = key }
         }
         for item in report.items {
             try Task.checkCancellation()
             let owner = owners[item.url]
+            if integrityOnly {
+                guard let owner, eligibleOwners.contains(owner), item.executable != nil else { continue }
+            }
             let missing = item.program.map { path in
                 // Never probe external, network or relative destinations to diagnose a missing program.
                 guard path.hasPrefix("/Applications/") || path.hasPrefix("/Library/") || path.hasPrefix(applications.home.path + "/"),
@@ -175,7 +190,12 @@ public struct BackgroundItems: Sendable {
         guard let scope = reviewScope(replacing: previous), var snapshot = launch.baseline() else { return nil }
         guard scope != .launchOnly else { return snapshot }
         var components = [String: String]()
-        for row in entries where row.verifiedOwner != nil { components[row.pathKey] = row.targetKey }
+        var identities = [String: Data]()
+        for row in entries where row.verifiedOwner != nil {
+            components[row.pathKey] = row.targetKey
+            identities[row.pathKey] = row.identity
+        }
+        snapshot.componentExecutables = identities
         snapshot.components = components
         snapshot.verifiedOwners = verifiedOwners
         snapshot.partial = scope == .verifiedApps

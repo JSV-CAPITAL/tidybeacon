@@ -23,6 +23,7 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
+                    *(["-D", "CANCEL_RESUME_CHECK"] if product == "build" else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
 
@@ -68,27 +69,27 @@ def measure(run, binary, load, large, trace=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.49 debug products in build49")
-    parser.add_argument("--compare", action="store_true", help="Alternate both builds, with and without the worker")
-    parser.add_argument("--include-48", action="store_true", help="Include build48 in comparisons")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.50 debug products in build50")
+    parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
+    parser.add_argument("--include-49", action="store_true", help="Include build49 in comparisons")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
     parser.add_argument("--large", action="store_true", help="20,000 files, 4096 logs, 96 marks and 16 redraws")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
-    if args.include_48 and not args.compare:
-        parser.error("--include-48 needs --compare")
+    if args.include_49 and not args.compare:
+        parser.error("--include-49 needs --compare")
     if args.profile and (args.compare or args.repeat != 1):
         parser.error("Record one profile separately from timing comparisons")
     if args.compare and (args.baseline or args.load):
-        parser.error("--compare includes both builds and load conditions")
+        parser.error("--compare includes the builds and load conditions")
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
     preflight()
     with harness(args.run) as root, tempfile.TemporaryDirectory(dir=root) as directory:
-        products = ["build49" if args.baseline else "build"]
+        products = ["build50" if args.baseline else "build"]
         if args.compare:
-            products = (["build48"] if args.include_48 else []) + ["build49", "build"]
+            products = (["build49"] if args.include_49 else []) + ["build50", "build"]
         binaries = {}
         for product in products:
             preflight()

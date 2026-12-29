@@ -65,6 +65,10 @@ final class BackgroundItemsTests: XCTestCase {
         let snapshot = try XCTUnwrap(added.baseline())
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("Private"))
         XCTAssertNil(component.change(from: snapshot))
+        let executable = share.appending(path: "Contents/MacOS/Share")
+        try Data([2]).write(to: executable, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        XCTAssertEqual(try review(root).entries.first?.change(from: snapshot), .executable)
         _ = try install(share, name: "Changed")
         XCTAssertEqual(try review(root).entries.first?.change(from: snapshot), .changed)
     }

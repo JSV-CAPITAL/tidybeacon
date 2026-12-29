@@ -95,6 +95,141 @@ final class StartupItemsTests: XCTestCase {
         XCTAssertNil(try service.scan().baseline())
     }
 
+    func testSignedReplacementArgumentsAndTriggersLeaveOnlyLocalFingerprints() throws {
+        let home = try fixture()
+        let program = home.appending(path: "Harmless")
+        func signed(_ id: String) throws {
+            let source = URL(fileURLWithPath: "/usr/bin/true")
+            try Data(contentsOf: source).write(to: program, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+            try PublisherUpdate.run("/usr/bin/codesign", ["--force", "--identifier", id, "--sign", "-", "--timestamp=none", program.path])
+            try PublisherUpdate.run("/usr/bin/codesign", ["--verify", "--strict", program.path])
+        }
+        try signed("org.example.First")
+        try write(home, fields: ["Program": program.path, "StartInterval": 60])
+        let service = readOnly(home)
+        let saved = try XCTUnwrap(service.scan().baseline())
+        let raw = try JSONEncoder().encode(saved)
+        let text = String(decoding: raw, as: UTF8.self)
+        for sensitive in ["private-argument", "Harmless", Self.label, "StartInterval"] {
+            XCTAssertFalse(text.contains(sensitive))
+        }
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        legacy.removeValue(forKey: "facts")
+        let baseline = try JSONDecoder().decode(StartupReport.Baseline.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let original = try XCTUnwrap(service.scan().items.first)
+        XCTAssertEqual(baseline.change(for: original), .firstVerified)
+        XCTAssertNil(saved.change(for: original))
+        try write(home, fields: ["Program": program.path, "StartInterval": 90,
+                                 "ProgramArguments": [program.path, "secret-argument"]])
+        XCTAssertEqual(saved.changes(for: try XCTUnwrap(service.scan().items.first)), [.arguments, .schedule])
+        try signed("org.example.Second")
+        XCTAssertEqual(saved.changes(for: try XCTUnwrap(service.scan().items.first)), [.arguments, .schedule, .executable])
+        try fm.removeItem(at: program)
+        try fm.createSymbolicLink(at: program, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        let linked = try XCTUnwrap(service.scan().items.first)
+        XCTAssertFalse(saved.changes(for: linked).contains(.executable))
+        XCTAssertNotNil(linked.blocked)
+    }
+
+    func testStandaloneMonitorDistinguishesGapsAndRetainsAcknowledgement() throws {
+        let home = try fixture()
+        let item = try write(home)
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let helper = BackgroundProtection(home: home)
+        let service = readOnly(home)
+        let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        try helper.saveInbox(AlertInbox(), replacing: nil)
+        XCTAssertNil(try helper.startupMonitor())
+        try helper.setStartupMonitoring(true)
+        func check(_ offset: TimeInterval, _ ignored: IgnoreList = .init()) throws -> StartupMonitor {
+            try helper.checkStartup(service, since: XCTUnwrap(helper.startupMonitor()), ignoring: ignored, at: now + offset)
+        }
+        let initial = try check(0)
+        XCTAssertNil(initial.event)
+        XCTAssertEqual(initial.checked, 1)
+        XCTAssertEqual(helper.mode, .off)
+        try write(home, fields: ["ProgramArguments": ["/usr/bin/true", "changed-secret"]])
+        let changed = try check(1)
+        XCTAssertEqual(changed.reasons(for: try XCTUnwrap(service.scan().items.first)), [.arguments])
+        var inbox = try XCTUnwrap(helper.inbox())
+        let alert = try XCTUnwrap(inbox.entries.first)
+        XCTAssertEqual(alert.kind, .startup)
+        XCTAssertFalse(alert.fromHelper)
+        inbox.acknowledge(alert)
+        try helper.saveInbox(inbox, replacing: helper.inbox())
+        XCTAssertEqual(try check(2).event?.date, now + 1)
+        XCTAssertEqual(try helper.inbox(), inbox)
+        let missed = try write(home, label: "org.example.Unknown")
+        try Data("malformed".utf8).write(to: missed)
+        XCTAssertTrue(try check(3).incomplete)
+        XCTAssertEqual(try check(4).event?.date, now + 3)
+        try write(home, label: "org.example.Unknown")
+        let recovered = try check(5)
+        XCTAssertFalse(recovered.incomplete)
+        XCTAssertTrue(recovered.event?.explanation.contains("First verified") == true)
+        XCTAssertFalse(recovered.event?.explanation.contains("New") == true)
+        XCTAssertEqual(try check(6, IgnoreList(paths: [item.path])).checked, 1)
+        XCTAssertNil(try check(7).event)
+        let data = try XCTUnwrap(SupportFile(home: home, filename: "BackgroundProtection.json").read().data)
+        for value in ["changed-secret", "Unknown.plist", Self.label, "org.example.Unknown", "/usr/bin/true", home.path] {
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(value))
+        }
+        try helper.setStartupMonitoring(false)
+        XCTAssertNil(try helper.startupMonitor())
+        let forbidden = StartupItems(home: home, library: home.appending(path: "Shared")) { _ in
+            XCTFail("A revoked monitor must not query launch settings")
+            return ""
+        }
+        XCTAssertThrowsError(try helper.checkStartup(forbidden, since: initial, ignoring: .init()))
+        try helper.setStartupMonitoring(true)
+        XCTAssertThrowsError(try helper.checkStartup(forbidden, since: initial, ignoring: .init()))
+        XCTAssertEqual(HealthDestination(notification: "diskcove.startup", incident: nil), .startup)
+    }
+
+    func testLaunchJobChecksAfterQuitRequireActiveConsentAndApproval() throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let job = try write(home, source: "Shared/LaunchDaemons")
+        let helper = BackgroundProtection(home: home)
+        let service = readOnly(home)
+        let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let scanner = MalwareScanner(home: home, bin: home.appending(path: "missing"))
+        func pass(_ offset: TimeInterval, approved: () -> Bool = { true }) throws {
+            try helper.check(preferences: [:], now: now + offset, freeBytes: 96_000_000_000, thermal: .nominal,
+                             scanner: scanner, approved: approved, startup: service) { _, _ in
+                XCTFail("App Integrity was off")
+                return IntegrityHistory()
+            }
+        }
+        try helper.setMode(.enabled)
+        try helper.saveInbox(AlertInbox(), replacing: nil)
+        try helper.setStartupMonitoring(true)
+        try pass(0)
+        XCTAssertNil(try helper.startupMonitor()?.date)
+        try helper.setStartupAfterQuit(true)
+        try pass(1, approved: { false })
+        XCTAssertNil(try helper.startupMonitor()?.date)
+        try pass(2)
+        XCTAssertEqual(try helper.startupMonitor()?.checked, 1)
+        try write(home, source: "Shared/LaunchDaemons", fields: ["KeepAlive": true])
+        var calls = 0
+        XCTAssertThrowsError(try pass(3, approved: { calls += 1; return calls == 1 }))
+        XCTAssertEqual(try helper.startupMonitor()?.date, now + 2)
+        try pass(4)
+        let result = try XCTUnwrap(helper.startupMonitor())
+        XCTAssertTrue(result.event?.explanation.contains("Launch triggers") == true)
+        let entry = try XCTUnwrap(helper.inbox()?.entries.first { $0.kind == .startup })
+        XCTAssertTrue(entry.fromHelper)
+        XCTAssertTrue(fm.fileExists(atPath: job.path))
+        try helper.setMode(.paused)
+        try pass(5)
+        XCTAssertEqual(try helper.startupMonitor()?.date, now + 4)
+        try helper.setMode(.off)
+        XCTAssertEqual(try helper.startupMonitor()?.afterQuit, false)
+        XCTAssertEqual(try helper.startupMonitor()?.date, now + 4)
+    }
+
     func testRejectsChangedSettingsIdentityDuplicateLabelAndUnverifiableInventory() throws {
         let root = try fixture()
         let url = try write(root)

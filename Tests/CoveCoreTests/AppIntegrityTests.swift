@@ -202,6 +202,51 @@ final class AppIntegrityTests: XCTestCase {
         XCTAssertEqual(restored.notices.count, 2)
     }
 
+    func testIntegrityComparisonNeverKeepsStandaloneOrIgnoredLaunchJobs() throws {
+        let root = try fixture()
+        let app = try install(root)
+        let agents = root.appending(path: "Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        let program = app.appending(path: "Contents/MacOS/Example")
+        func job(_ label: String, _ target: URL, secret: String) throws -> URL {
+            let url = agents.appending(path: label + ".plist")
+            let fields: [String: Any] = ["Label": label, "ProgramArguments": [target.path, secret], "StartInterval": 300]
+            try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0).write(to: url)
+            return url
+        }
+        let owned = try job("example.owned", program, secret: "owned-argument")
+        let ignored = try job("example.ignored", program, secret: "ignored-argument")
+        let standalone = try job("example.standalone", URL(fileURLWithPath: "/usr/bin/true"), secret: "standalone-argument")
+        let startup = StartupItems(home: root, library: root.appending(path: "Shared")) { _ in "disabled services = {\n}" }
+        let rules = IgnoreList(paths: [ignored.path])
+        let manual = try BackgroundItems(startup: startup, applications: inventory(root), ignoring: rules)
+        let keys = Dictionary(uniqueKeysWithValues: manual.launch.items.map { ($0.url, $0.pathKey) })
+        let ownedKey = try XCTUnwrap(keys[owned])
+        let saved = try XCTUnwrap(manual.baseline())
+        let raw = try JSONEncoder().encode(saved)
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        let manualJobs = try XCTUnwrap(snapshot["targets"] as? [String: String])
+        XCTAssertEqual(Set(manualJobs.keys), Set(keys.values))
+        XCTAssertNotNil(keys[standalone])
+        XCTAssertNotNil(keys[ignored])
+        func check(_ value: IntegrityHistory) throws {
+            let data = try JSONEncoder().encode(value)
+            let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let helpers = try XCTUnwrap(encoded["helpers"] as? [String: Any])
+            for field in ["targets", "facts"] {
+                let jobs = try XCTUnwrap(helpers[field] as? [String: Any])
+                XCTAssertEqual(Array(jobs.keys), [ownedKey])
+            }
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("-argument"))
+        }
+        try check(update(.init(), root, ignoring: rules))
+        let earlier = try update(.init(), root)
+        try Data("incomplete".utf8).write(to: agents.appending(path: "bad.plist"))
+        let partial = try update(earlier, root, ignoring: rules)
+        XCTAssertTrue(partial.incompleteHelpers)
+        try check(partial)
+    }
+
     func testNativeWatchRechecksChangesInsideDisposableAppWithoutEngine() throws {
         let root = try fixture()
         let app = try install(root)

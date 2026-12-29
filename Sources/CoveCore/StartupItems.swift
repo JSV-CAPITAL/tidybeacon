@@ -20,7 +20,9 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
     public fileprivate(set) var needsReview = false
     fileprivate let stamp: Stamp
     fileprivate let override: Bool?
-    fileprivate let executable: Stamp?
+    let executable: Stamp?
+    fileprivate let arguments: Data
+    fileprivate let schedule: Data
 
     // Labels are supplied by the plist. They can explain intent but never authorize changes.
     public var explanation: String? {
@@ -47,7 +49,7 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
         return path.split(separator: "/").last.map(String.init)
     }
 
-    fileprivate var pathKey: String { Data(SHA256.hash(data: Data(url.path.utf8))).base64EncodedString() }
+    var pathKey: String { Data(SHA256.hash(data: Data(url.path.utf8))).base64EncodedString() }
     fileprivate var targetKey: String {
         Data(SHA256.hash(data: Data("\(label)\u{0}\(program ?? "")".utf8))).base64EncodedString()
     }
@@ -70,20 +72,62 @@ public struct StartupReport: Sendable {
 
     public struct Baseline: Codable, Sendable {
         public let date: Date
-        fileprivate let targets: [String: String]
+        fileprivate var targets: [String: String]
+        fileprivate struct Facts: Codable, Sendable {
+            let arguments: Data
+            let schedule: Data
+            let executable: Data?
+        }
+        fileprivate var facts: [String: Facts]?
         var components: [String: String]?
+        var componentExecutables: [String: Data]?
         // Optional for pre-0.29 snapshots. Include verified apps with zero components.
         var verifiedOwners: Set<String>?
         var partial: Bool?
         public var includesComponents: Bool { components != nil }
         public var isPartial: Bool { partial == true }
 
-        public enum Change: String, Sendable {
+        public enum Change: String, Codable, Sendable {
             case new = "New", changed = "Target changed", firstVerified = "First verified"
+            case arguments = "Arguments changed", schedule = "Launch triggers changed"
+            case executable = "Executable identity or metadata changed"
         }
-        public func change(for item: StartupItem) -> Change? {
-            guard let target = targets[item.pathKey] else { return .new }
-            return target == item.targetKey ? nil : .changed
+
+        public func change(for item: StartupItem) -> Change? { changes(for: item).first }
+
+        public func changes(for item: StartupItem) -> [Change] {
+            guard let target = targets[item.pathKey] else { return [.new] }
+            guard target == item.targetKey else { return [.changed] }
+            guard let old = facts?[item.pathKey] else { return [.firstVerified] }
+            var changes = [Change]()
+            if old.arguments != item.arguments { changes.append(.arguments) }
+            if old.schedule != item.schedule { changes.append(.schedule) }
+            if let current = item.executable {
+                if let previous = old.executable {
+                    if previous != Self.identity(current) { changes.append(.executable) }
+                } else { changes.append(.firstVerified) }
+            }
+            return changes
+        }
+
+        mutating func retainLaunchJobs(_ keys: Set<String>) {
+            targets = targets.filter { keys.contains($0.key) }
+            facts = facts?.filter { keys.contains($0.key) }
+        }
+
+        var validForMonitor: Bool {
+            guard let facts, targets.count <= 2_000, facts.count == targets.count, components == nil,
+                  componentExecutables == nil, verifiedOwners == nil else { return false }
+            return targets.allSatisfy { key, target in
+                guard let value = facts[key] else { return false }
+                return key.utf8.count == 44 && target.utf8.count == 44 && value.arguments.count == 32 &&
+                    value.schedule.count == 32 && (value.executable?.count ?? 32) == 32
+            }
+        }
+
+        static func identity(_ stamp: Stamp) -> Data {
+            let key = "\(stamp.device):\(stamp.inode):\(stamp.birth):\(stamp.birthNanos):\(stamp.time):\(stamp.nanos)"
+            return Data(SHA256.hash(data: Data(key.utf8)))
         }
     }
 
@@ -92,8 +136,14 @@ public struct StartupReport: Sendable {
     public func baseline() -> Baseline? {
         guard canSaveBaseline else { return nil }
         var targets: [String: String] = [:]
-        for item in items { targets[item.pathKey] = item.targetKey }
-        return Baseline(date: .now, targets: targets)
+        var facts = [String: Baseline.Facts]()
+        for item in items {
+            let key = item.pathKey
+            targets[key] = item.targetKey
+            facts[key] = .init(arguments: item.arguments, schedule: item.schedule,
+                               executable: item.executable.map(Baseline.identity))
+        }
+        return Baseline(date: .now, targets: targets, facts: facts)
     }
 }
 
@@ -134,7 +184,9 @@ public struct StartupItems: Sendable {
         self.run = run
     }
 
-    public func scan() throws -> StartupReport {
+    public func scan() throws -> StartupReport { try scan(monitoring: nil) }
+
+    func scan(monitoring ignored: IgnoreList?) throws -> StartupReport {
         var warnings = [String]()
         var issues = [BackgroundIssue]()
         var emptyFiles = [URL: Stamp]()
@@ -151,6 +203,7 @@ public struct StartupItems: Sendable {
         var queried = Set<String>()
         for (source, root) in roots {
             try Task.checkCancellation()
+            if ignored?.contains(root) == true { continue }
             if metadata(root) == nil, errno == ENOENT { continue }
             guard let directory = directoryInfo(root), directory.st_flags & UInt32(SF_DATALESS) == 0,
                   let contents = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
@@ -173,7 +226,9 @@ public struct StartupItems: Sendable {
             for url in files {
                 try Task.checkCancellation()
                 do {
-                    switch try read(url, source: source, directory: directory, settings: domains[domain]) {
+                    if ignored?.overlaps(url) == true { continue }
+                    switch try read(url, source: source, directory: directory, settings: domains[domain], ignoring: ignored) {
+                    case .ignored: continue
                     case .item(let item): items.append(item)
                     case .placeholder(let stamp): emptyFiles[url] = stamp
                     }
@@ -190,8 +245,8 @@ public struct StartupItems: Sendable {
         if incomplete && hasUserAgents {
             warnings.append("Some agents couldn’t be verified. Changes are unavailable until the inventory is complete.")
         }
-        let restricted = hasUserAgents && !unmanaged()
-        if restricted { warnings.append("This Mac may be managed. Launch settings are read-only.") }
+        let restricted = hasUserAgents && (ignored != nil || !unmanaged())
+        if restricted && ignored == nil { warnings.append("This Mac may be managed. Launch settings are read-only.") }
         for i in items.indices where items[i].blocked == nil {
             if restricted || incomplete {
                 items[i].blocked = "Read-only"
@@ -230,13 +285,18 @@ public struct StartupItems: Sendable {
     }
 
     private func executableStamp(_ program: String) -> Stamp? {
-        guard !program.hasPrefix("//"), !program.hasPrefix("/Volumes/"), !program.hasPrefix("/net/"),
-              !program.hasPrefix("/Network/"), !program.hasPrefix("/dev/") else { return nil }
-        let url = URL(fileURLWithPath: program, isDirectory: false)
-        guard url.standardizedFileURL.path == program, directoryInfo(url.deletingLastPathComponent()) != nil,
-              let info = metadata(url), info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o022 == 0,
+        let roots = [home.path, library.path, "/Applications", "/System", "/usr", "/bin", "/sbin", "/opt/homebrew"]
+        guard roots.contains(where: { program.hasPrefix($0 + "/") }), !program.contains("//"),
+              URL(fileURLWithPath: program, isDirectory: false).standardizedFileURL.path == program else { return nil }
+        let fd = Darwin.open(program, O_EVTONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o022 == 0,
               info.st_uid == 0 || info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0,
-              FileManager.default.isExecutableFile(atPath: program) else { return nil }
+              info.st_mode & 0o111 != 0, FileManager.default.isExecutableFile(atPath: program),
+              metadata(URL(fileURLWithPath: program, isDirectory: false)).map(Stamp.init) == Stamp(info)
+        else { return nil }
         return Stamp(info)
     }
 
@@ -253,9 +313,11 @@ public struct StartupItems: Sendable {
     private enum Record {
         case item(StartupItem)
         case placeholder(Stamp)
+        case ignored
     }
 
-    private func read(_ url: URL, source: StartupItem.Source, directory: stat, settings: [String: Bool]?) throws -> Record {
+    private func read(_ url: URL, source: StartupItem.Source, directory: stat, settings: [String: Bool]?,
+                      ignoring ignored: IgnoreList?) throws -> Record {
         guard let file = metadata(url) else { throw ReadFailure.unreadable }
         guard file.st_mode & S_IFMT != S_IFLNK else { throw ReadFailure.link }
         guard file.st_mode & S_IFMT == S_IFREG, file.st_size > 0,
@@ -287,7 +349,20 @@ public struct StartupItems: Sendable {
               label.rangeOfCharacter(from: .controlCharacters) == nil else { throw ReadFailure.label }
         let path = (plist["Program"] ?? (plist["ProgramArguments"] as? [Any])?.first) as? String
         let program = path.flatMap { $0.hasPrefix("/") && $0.rangeOfCharacter(from: .controlCharacters) == nil ? $0 : nil }
-        let executable = source == .userAgent ? program.flatMap(executableStamp) : nil
+        if let ignored, let program, ignored.overlaps(URL(filePath: program, directoryHint: .notDirectory)) {
+            return .ignored
+        }
+        let executable = program.flatMap(executableStamp)
+        // Retain only local comparison fingerprints, never the command, parameters or environment.
+        func fingerprint(_ fields: Set<String>) throws -> Data {
+            let values = plist.filter { fields.contains($0.key) }
+            guard let bytes = try? PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
+            else { throw ReadFailure.format }
+            return Data(SHA256.hash(data: bytes))
+        }
+        let arguments = try fingerprint(["Program", "ProgramArguments", "BundleProgram"])
+        let schedule = try fingerprint(["StartInterval", "StartCalendarInterval", "RunAtLoad", "KeepAlive",
+                                        "WatchPaths", "QueueDirectories", "StartOnMount", "ThrottleInterval", "LaunchEvents"])
         let disabled = plist["Disabled"] ?? false
         let override = settings?[label]
         let enabled = settings == nil || CFGetTypeID(disabled as CFTypeRef) != CFBooleanGetTypeID()
@@ -315,7 +390,8 @@ public struct StartupItems: Sendable {
             blocked = nil
         }
         return .item(StartupItem(url: url, label: label, program: program, source: source, enabled: enabled,
-                                 blocked: blocked, needsReview: needsReview, stamp: Stamp(file), override: override, executable: executable))
+                                 blocked: blocked, needsReview: needsReview, stamp: Stamp(file), override: override,
+                                 executable: executable, arguments: arguments, schedule: schedule))
     }
 
     static func unmanagedStatus(_ output: String) -> Bool {

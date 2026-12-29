@@ -30,6 +30,7 @@ struct StartupReview: View {
             }
             Text("Enabled items can be idle. Live readings require a unique executable match in your account. Descriptions are based on names and component types.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            LaunchMonitor(workspace: workspace)
             if let owner = workspace.startupOwner {
                 HStack {
                     Label(owner.lastPathComponent, systemImage: "app").lineLimit(1).truncationMode(.middle).help(owner.path)
@@ -114,7 +115,7 @@ struct StartupReview: View {
                                 .font(.headline).foregroundStyle(Color.ocean).lineLimit(1).truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
                             ForEach(groups[path] ?? []) { entry in
-                                row(entry, change: changes[entry.id])
+                                row(entry, change: changes[entry.id], baseline: baseline)
                                 Divider()
                             }
                         }
@@ -190,7 +191,7 @@ struct StartupReview: View {
                         Text("Partial baseline · Comparing apps verified in both scans.").foregroundStyle(.secondary)
                     }
                     if firstVerified > 0 {
-                        Text("\(firstVerified) first verified · No comparable app history.").foregroundStyle(.secondary)
+                        Text("\(firstVerified) first verified · No comparable earlier evidence.").foregroundStyle(.secondary)
                     }
                     Toggle(firstVerified > 0 ? "Only new, changed or first verified" : "Only new or changed",
                            isOn: $changedOnly).toggleStyle(.checkbox)
@@ -229,8 +230,10 @@ struct StartupReview: View {
         }.font(.callout).padding(12).panel()
     }
 
-    private func row(_ entry: BackgroundItems.Entry, change: StartupReport.Baseline.Change?) -> some View {
+    private func row(_ entry: BackgroundItems.Entry, change: StartupReport.Baseline.Change?, baseline: StartupReport.Baseline?) -> some View {
         let agent = entry.agent
+        let manual = agent.flatMap { baseline?.changes(for: $0) } ?? []
+        let automatic = agent.flatMap { workspace.maintenance.startupMonitor?.reasons(for: $0) } ?? []
         let status = agent?.enabled.map { $0 ? "Enabled" : "Disabled" } ?? (agent == nil ? "Installed" : "Setting unknown")
         let path = agent?.program ?? shortPath(entry.id)
         return HStack(spacing: 12) {
@@ -238,8 +241,15 @@ struct StartupReview: View {
                 .font(.title2).foregroundStyle(Color.ocean).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    if let change { Text(change.rawValue).font(.caption.bold()).foregroundStyle(.orange) }
+                    if let change {
+                        Text(manual.isEmpty ? change.rawValue : manual.map(\.rawValue).joined(separator: " · "))
+                            .font(.caption.bold()).foregroundStyle(.orange)
+                    }
                     Text(entry.label).font(.headline).lineLimit(1).truncationMode(.middle).help(entry.label)
+                }
+                if !automatic.isEmpty {
+                    Text("Last monitor alert · \(automatic.map(\.rawValue).joined(separator: " · "))")
+                        .font(.caption.bold()).foregroundStyle(.orange)
                 }
                 Text(entry.explanation).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Text(path).font(.callout).lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
@@ -265,5 +275,62 @@ struct StartupReview: View {
             }
             RevealButton(url: entry.id)
         }.padding(.vertical, 12)
+    }
+}
+
+private struct LaunchMonitor: View {
+    let workspace: Workspace
+    @State private var confirming = false
+    @State private var details = false
+    private var maintenance: Maintenance { workspace.maintenance }
+
+    var body: some View {
+        let monitor = maintenance.startupMonitor
+        return HStack {
+            Toggle("Monitor launch jobs", isOn: Binding(get: { monitor != nil }, set: { _ in confirming = true }))
+                .toggleStyle(.switch)
+            if maintenance.checkingStartup {
+                ProgressView().controlSize(.small)
+            } else if let monitor, let date = monitor.date {
+                Text(monitor.incomplete ? "Incomplete" : "\(monitor.checked) checked · \(date.formatted())")
+                if monitor.unverified > 0 { Text("\(monitor.unverified) unverified").foregroundStyle(.orange) }
+            }
+            Spacer()
+            if let issue = maintenance.startupIssue {
+                Text(issue).foregroundStyle(.orange)
+                Button("Refresh") { maintenance.loadStartup() }
+            } else if monitor != nil {
+                Button("Check Now") { maintenance.pollStartup(workspace, force: true) }
+                    .disabled(workspace.locked || maintenance.coverageBusy)
+            }
+            Button(monitor?.event == nil ? "Details" : "Review Alert") { details.toggle() }
+                .popover(isPresented: $details) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let event = monitor?.event {
+                            Text("Last alert · \(event.date.formatted())").font(.headline)
+                            Text(event.explanation)
+                        }
+                        Text("Compares launch jobs, including standalone services, about every 15 minutes while idle. App Integrity is separate. Approve checks after quit separately under Malware Scan → Protection after quit.")
+                        Text("First verified means earlier evidence was missing. Updates can change files or metadata. A change alone cannot identify malware. Use Rescan for current details.")
+                        Text("The monitor never starts or disables a job. Notifications and Alert Inbox are optional.")
+                    }.fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 390)
+                }
+        }
+        .font(.callout)
+        .onAppear { maintenance.loadStartup() }
+        .alert(monitor == nil ? "Monitor launch jobs?" : "Stop and forget launch checks?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            if monitor == nil {
+                Button("Allow Monitoring") { maintenance.setStartupMonitoring(true, workspace: workspace) }
+            } else {
+                Button("Stop and Forget", role: .destructive) { maintenance.setStartupMonitoring(false, workspace: workspace) }
+            }
+        } message: {
+            if monitor == nil {
+                Text("Compare launch agents and daemons while TidyBeacon is open. Keep local fingerprints of arguments, launch triggers and executable metadata. No commands or paths are saved. Checks after quit require separate approval.")
+            } else {
+                Text("Stops monitoring here and after quit. Clears its fingerprints and last alert details. The manual baseline, Inbox summaries and services stay in place.")
+            }
+        }
     }
 }
