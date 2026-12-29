@@ -116,6 +116,7 @@ public struct Report: Sendable {
 /// Review sections contain candidates only. Only the final inventory can build a cleanup plan.
 public enum ScanPreview: Sendable {
     case check(CareCheck)
+    /// Keep the largest snapshot per category. The first cache or log page may arrive before its scan finishes.
     case review(SmartCleanup.Section)
     case space(SpaceProgress)
 }
@@ -132,9 +133,11 @@ public struct Scanner: Sendable {
         try scan(scope, includeInstallers: true, progress: progress)
     }
 
-    func preview(_ category: SmartCleanup.Category, _ items: [SmartCleanup.Entry]) {
+    func preview(_ category: SmartCleanup.Category, _ items: [SmartCleanup.Entry],
+                 copyRoots: [(url: URL, stamp: Stamp)] = []) {
         guard !Task.isCancelled, !items.isEmpty else { return }
-        onPreview?(.review(.init(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: home)))
+        onPreview?(.review(.init(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes },
+                                 home: home, copyRoots: copyRoots)))
     }
 
     func scan(_ scope: Scope, includeInstallers: Bool, previewCleanup: Bool = false,
@@ -148,9 +151,10 @@ public struct Scanner: Sendable {
             for kind in [Kind.caches, .logs, .installers] {
                 if kind == .installers && !includeInstallers { continue }
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
-                let files = try walk(root, kind: kind, report: &report, progress: progress)
-                if previewCleanup, kind == .caches || kind == .logs {
-                    preview(kind == .caches ? .caches : .logs, SmartCleanup.Entry.files(files))
+                let early: SmartCleanup.Category? = previewCleanup && kind != .installers ? (kind == .caches ? .caches : .logs) : nil
+                let files = try walk(root, kind: kind, report: &report, early: early, progress: progress)
+                if let early, files.count != SmartCleanup.Section.pageSize {
+                    preview(early, SmartCleanup.Entry.files(files))
                     try CarePacing.checkpoint()
                 }
                 let buckets = Dictionary(grouping: files) { file in
@@ -299,7 +303,7 @@ public struct Scanner: Sendable {
         return false
     }
 
-    func walk(_ root: URL, kind: Kind?, report: inout Report,
+    func walk(_ root: URL, kind: Kind?, report: inout Report, early: SmartCleanup.Category? = nil,
               rootRead: (Report, [FileItem]) throws -> Void = { _, _ in },
               progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
         let phase = kind?.rawValue ?? "Reading folder"
@@ -362,6 +366,10 @@ public struct Scanner: Sendable {
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
                           !checkTransfer || (!partialFolder && Downloads.completeLeaf(file)) {
                     found.append(file)
+                    if let early, found.count == SmartCleanup.Section.pageSize {
+                        preview(early, SmartCleanup.Entry.files(found))
+                        try CarePacing.checkpoint()
+                    }
                 } else { report.excluded += 1 }
             }
             if dir == root { try rootRead(report, found) }

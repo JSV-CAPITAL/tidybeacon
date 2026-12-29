@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// One redacted summary per category. The original findings and their review state
@@ -78,11 +79,64 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     private var diskHistory: Bool?
     public var keepDiskHistory: Bool {
         get { diskHistory == true }
-        set { diskHistory = newValue ? true : nil }
+        set {
+            diskHistory = newValue ? true : nil
+            if !newValue { folderRoots = nil }
+        }
     }
+    // Consent is per preset and original directory. Never persist a custom path here.
+    public static let folderLimit = 3
+    private(set) var folderRoots: [TrackedFolder: Stamp]?
+    public var measuredFolders: Set<TrackedFolder> { Set((folderRoots ?? [:]).keys) }
+
+    public mutating func setMeasurement(_ folder: TrackedFolder, enabled: Bool,
+                                        home: URL, ignoring rules: IgnoreList) throws {
+        if !enabled {
+            folderRoots?[folder] = nil
+            if folderRoots?.isEmpty == true { folderRoots = nil }
+            return
+        }
+        guard keepDiskHistory, warnOnDiskLoss, TrackedFolder.presets.contains(folder),
+              measuredFolders.count < Self.folderLimit, !folder.overlaps(measuredFolders, home: home)
+        else { throw CocoaError(.featureUnsupported) }
+        let url = folder.location(in: home)
+        guard !rules.overlaps(url), let root = directoryInfo(url), root.st_uid == getuid(),
+              root.st_dev == directoryInfo(home)?.st_dev, root.st_flags & UInt32(SF_DATALESS) == 0
+        else { throw CocoaError(.fileReadNoPermission) }
+        if folderRoots == nil { folderRoots = [:] }
+        folderRoots?[folder] = Stamp(root)
+    }
+
+    func accepts(_ readings: [StorageTrend.Measurement], at date: Date) -> Bool {
+        Set(readings.map(\.folder)).count == readings.count && readings.allSatisfy { reading in
+            guard let started = reading.started else { return false }
+            return reading.resources == nil && reading.bytes >= 0 && folderRoots?[reading.folder] == reading.root &&
+                started >= date && started <= reading.date && reading.date <= date + 20
+        }
+    }
+
+    func measure(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
+                 started: Date, entryLimit: Int = 50_000) throws -> StorageTrend.Measurement? {
+        let url = folder.location(in: home)
+        guard keepDiskHistory, TrackedFolder.presets.contains(folder), let pinned = folderRoots?[folder],
+              !rules.overlaps(url), !folder.overlaps(measuredFolders.subtracting([folder]), home: home),
+              let root = directoryInfo(url), TrashRecovery.sameObject(pinned, root) else { return nil }
+        let began = Date.now
+        let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: .now + .seconds(4))
+        let inventory = try? SpaceInventory(url, home: home, rules: rules, aggregate: limit) { _, _ in }
+        try Task.checkCancellation()
+        let end = Date.now
+        guard let inventory, inventory.skipped == 0, inventory.ignored == 0, inventory.protected == 0,
+              directoryInfo(url).map(Stamp.init) == limit.root, ContinuousClock.now <= limit.deadline,
+              started <= began, began <= end, end.timeIntervalSince(started) <= 20 else { return nil }
+        return StorageTrend.Measurement(folder: folder, date: sample + end.timeIntervalSince(started),
+                                        bytes: inventory.measured, root: pinned, started: sample + began.timeIntervalSince(started))
+    }
+
     // Keep the legacy layout when reading summaries during migration.
     private enum CodingKeys: String, CodingKey {
         case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss, diskHistory
+        case folderRoots
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
@@ -106,6 +160,8 @@ public struct AlertInbox: Codable, Sendable, Equatable {
 
     var valid: Bool {
         (!keepDiskHistory || warnOnDiskLoss) &&
+            (folderRoots == nil || (keepDiskHistory && (1...Self.folderLimit).contains(measuredFolders.count)
+                && measuredFolders.isSubset(of: TrackedFolder.presets))) &&
             !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&
             liveEntries?.contains { !$0.kind.liveOnly || $0.fromHelper } != true &&
             (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&

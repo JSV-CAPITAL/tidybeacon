@@ -15,6 +15,13 @@ public struct TrashPlan: Identifiable, Sendable {
     var retryChecks = [URL: TrashRetry.Reference]()
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
+    public var supportsResume: Bool {
+        guard files.count > 1 else { return false }
+        switch scope {
+        case .similar, .space: return false
+        default: return true
+        }
+    }
     public var comparesImages: Bool {
         if case .similar = scope { return true }
         return false

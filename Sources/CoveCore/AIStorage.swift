@@ -298,6 +298,7 @@ public struct AIStorage: Sendable {
                     }
                 }
                 try FileUseChecks.checkCancellation()
+                try CleanupJournal.current?.prepareFolder(item)
                 try move(dir)
                 return ToolReceipt(item: item, failure: nil)
             } catch let reason as FileUseFailure {

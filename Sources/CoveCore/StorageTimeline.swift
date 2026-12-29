@@ -1,7 +1,7 @@
 import Foundation
 
 /// A volume identifier is required for continuity but never serialized. Folder and
-/// resource details come from the user's remaining, independently clearable history.
+/// resource details require the user's independently enabled local history.
 public struct StorageTimeline: Sendable {
     public typealias Point = StorageTrend.Point
     public struct Event: Identifiable, Codable, Sendable {
@@ -42,6 +42,36 @@ public struct StorageTimeline: Sendable {
         public private(set) var event: Event
         private let fingerprint: Data
         private let reserveBytes: Int64
+        public private(set) var measuredFolders: Set<TrackedFolder>?
+        fileprivate var totals: [StorageTrend.Measurement]?
+
+        mutating func captureStart(_ folders: Set<TrackedFolder>, before: [StorageTrend.Measurement]) {
+            guard !folders.isEmpty else { return }
+            measuredFolders = folders
+            totals = before.filter { folders.contains($0.folder) }
+        }
+
+        mutating func captureLow(_ readings: [StorageTrend.Measurement]) {
+            guard let measuredFolders else { return }
+            let cutoff = id + 20
+            totals?.removeAll { $0.date > cutoff }
+            totals?.append(contentsOf: readings.filter { measuredFolders.contains($0.folder) })
+        }
+
+        mutating func retainFolders(_ allowed: Set<TrackedFolder>) {
+            measuredFolders?.formIntersection(allowed)
+            totals?.removeAll { !allowed.contains($0.folder) }
+            if measuredFolders?.isEmpty == true { measuredFolders = nil; totals = nil }
+        }
+
+        func validEvidence(for inbox: AlertInbox?) -> Bool {
+            guard let measuredFolders else { return totals == nil }
+            guard let inbox, let totals, !measuredFolders.isEmpty, measuredFolders.isSubset(of: inbox.measuredFolders),
+                  totals.allSatisfy({ measuredFolders.contains($0.folder) }) else { return false }
+            let starts = totals.filter { $0.date <= id + 20 }
+            let lows = totals.filter { $0.date > id + 20 }
+            return inbox.accepts(starts, at: id) && inbox.accepts(lows, at: event.low.date)
+        }
 
         var valid: Bool {
             event.valid && event.rapid && event.observedWrites == nil && fingerprint.count == 32 &&
@@ -77,7 +107,10 @@ public struct StorageTimeline: Sendable {
                first.fingerprint == disk.fingerprint, first.event.last.date == before.date,
                !warning || previousWarning {
                 drops[0].event.last = latest
-                if latest.free < first.event.low.free { drops[0].event.low = latest }
+                if latest.free < first.event.low.free {
+                    drops[0].event.low = latest
+                    drops[0].captureLow([])
+                }
                 if latest.free >= first.event.start.free { drops[0].event.status = .recovered }
                 return
             }
@@ -222,12 +255,16 @@ public struct StorageTimeline: Sendable {
         public let unexplained: Int64?
 
         public init(_ event: Event, history: StorageTrend, watching: Set<TrackedFolder>,
-                    excluding: Set<TrackedFolder>, home: URL, ignored: Set<TrackedFolder> = []) {
+                    excluding: Set<TrackedFolder>, home: URL, ignored: Set<TrackedFolder> = [],
+                    background: BackgroundDrop? = nil) {
+            // One source per investigation. Never mix a partial helper pass with unrelated live totals.
+            let readings = background?.totals ?? history.measurements
+            let watching = background?.measuredFolders ?? watching
             expected = watching.count
             let start = event.start.date, end = event.low.date
             // At most one disk sampling interval of skew, less for short incidents.
             let tolerance = min(20, end.timeIntervalSince(start) / 4)
-            let samples = Dictionary(grouping: history.measurements.filter {
+            let samples = Dictionary(grouping: readings.filter {
                 $0.date >= start - 21_600 && $0.date <= end + tolerance
             }, by: \.folder)
             func aligned(_ reading: StorageTrend.Measurement, with endpoint: Date) -> Bool {
@@ -253,7 +290,7 @@ public struct StorageTimeline: Sendable {
                         return abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target))
                     }
                 }
-                guard let after = nearest(end, where: { $0.date > start }) else {
+                guard let after = nearest(end, where: { $0.date > (background?.totals == nil ? start : start + tolerance) }) else {
                     return gap("Missing a reading near the low point.")
                 }
                 guard let before = nearest(start, where: { $0.date < min(after.date, end) }) else {

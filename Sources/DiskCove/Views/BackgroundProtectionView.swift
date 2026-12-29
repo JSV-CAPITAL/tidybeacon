@@ -80,12 +80,12 @@ struct HelperCompatibility: View {
             Text("Compatible helper reported at \(status.date.formatted()).").foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 3) {
-                if let status {
+                if let status, !status.awaitingReport {
                     Text(status.compatible ? "Last helper report is stale." : "Last report came from a different helper version.")
                 } else {
                     Text("Waiting for a compatible helper check.")
                 }
-                Text("Checks run only while the app is closed. If a report is still missing after 30 minutes awake and signed in, check Login Items. An older helper can’t write new records. Disable and re-enable Protection after quit from this copy to update registration.")
+                Text("Checks run only while the app is closed. If a report is missing after 30 minutes awake and signed in, check Login Items. For an older helper, use Repair Registration in Protection after quit.")
             }.foregroundStyle(.orange)
         }
     }
@@ -98,6 +98,7 @@ struct BackgroundProtectionView: View {
     @State private var mode = BackgroundProtection.Mode.off
     @State private var confirming = false
     @State private var disabling = false
+    @State private var repairing = false
     @State private var changing = false
     @State private var issue: String?
 
@@ -123,7 +124,7 @@ struct BackgroundProtectionView: View {
             if state == .pending || state == .approved { return "Off · Still registered" }
             return state == .missing ? "Off · Helper unavailable" : "Off"
         }
-        if mode == .paused { return "Paused" }
+        if mode == .paused { return state == .pending ? "Paused · Approve in Login Items, then resume" : "Paused" }
         switch state {
         case .pending: return "Waiting for macOS approval"
         case .approved: return "Enabled"
@@ -151,10 +152,13 @@ struct BackgroundProtectionView: View {
             }
             if let last = maintenance.helperStatus { summary(last) }
             if let issue { Text(issue).foregroundStyle(.orange) }
+            if mode != .off && state != .missing {
+                Button("Repair Registration…") { repairing = true }.disabled(changing)
+            }
             HStack {
                 if mode == .enabled && (state == .approved || state == .pending) {
                     Button("Pause Helper") { apply { try control.pause() } }
-                } else if state != .missing {
+                } else if state != .missing && (mode == .off || state == .approved) {
                     Button(mode == .paused ? "Resume Helper…" : "Enable Helper…") { confirming = true }
                 }
                 if mode != .off || state == .approved || state == .pending {
@@ -171,6 +175,12 @@ struct BackgroundProtectionView: View {
         .padding(14).panel()
         .onAppear { refresh() }
         .onChange(of: phase) { if phase == .active { refresh() } }
+        .alert("Repair helper registration?", isPresented: $repairing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Repair Registration") { apply { try await control.repair(confirmed: true) } }
+        } message: {
+            Text("Pause checks, remove the old registration if present, and register the helper from this copy. Keeps compatible alerts, history, checkpoints and settings. Enabled checks resume only with immediate approval. If approval is pending, approve in Login Items and resume here. Verify a new report after closing TidyBeacon.")
+        }
         .alert("Disable the helper?", isPresented: $disabling) {
             Button("Cancel", role: .cancel) {}
             Button("Disable Helper", role: .destructive) { apply { try await control.disable() } }

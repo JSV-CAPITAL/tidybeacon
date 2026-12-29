@@ -7,6 +7,8 @@ struct Activity: View {
     @State private var clearing = false
     @State private var confirmingDismissal = false
     @State private var latestOnly = false
+    @State private var showingRemaining = false
+    @State private var forgetting: UUID?
     @State private var showingSkips = false
     @State private var filter = Filter.all
 
@@ -32,6 +34,9 @@ struct Activity: View {
                 }
                 if workspace.cleanupSession == nil, let outcome = workspace.lastOutcome {
                     completion(outcome)
+                }
+                if !history.remaining.isEmpty {
+                    remainingPanel(history.remaining)
                 }
                 if !workspace.cleanupRetries.isEmpty {
                     TimelineView(.periodic(from: .now, by: 60)) { _ in
@@ -76,9 +81,78 @@ struct Activity: View {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes saved paths, skipped items and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
+                Text("This removes saved paths, remaining selections, skipped items and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
             }
         } else { ProgressView("Loading activity…") }
+    }
+
+    private func remainingPanel(_ batches: [BulkCleanup]) -> some View {
+        HStack {
+            Label("\(batches.reduce(0) { $0 + $1.remaining }) untouched items", systemImage: "pause.circle")
+            Spacer()
+            Button("Review Remaining…") { showingRemaining = true }
+                .disabled(workspace.locked)
+        }
+        .sheet(isPresented: $showingRemaining) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Review Remaining").font(.title2.bold())
+                Text("Only untouched items can return here. Recheck up to 100 at a time and confirm again. Review blocked items separately. Check uncertain moves in Finder.")
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(batches) { batch in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(batch.date, format: .dateTime.month().day().hour().minute()).bold()
+                                    Spacer()
+                                    Button("Forget Selection…") { forgetting = batch.id }
+                                }
+                                Text("\(batch.completed) moved · \(batch.blocked) blocked · \(batch.uncertain) uncertain · \(batch.remaining) untouched")
+                                if batch.dismissed > 0 { Text("\(batch.dismissed) forgotten").foregroundStyle(.secondary) }
+                                ForEach(batch.groups) { group in
+                                    ForEach(Array(group.pages.enumerated()), id: \.offset) { index, page in
+                                        remainingPage(page, index: index)
+                                    }
+                                }
+                            }.padding(12).panel(12)
+                        }
+                    }
+                }.frame(maxHeight: 320)
+                Text("Saved for up to seven days. No prior approval carries over.").font(.callout).foregroundStyle(.secondary)
+                HStack { Spacer(); Button("Done") { showingRemaining = false }.keyboardShortcut(.cancelAction) }
+            }
+            .padding(24).frame(width: 560)
+            .confirmationDialog("Forget the remaining selection?", isPresented: Binding(
+                get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }
+            ), titleVisibility: .visible, presenting: forgetting) { batch in
+                Button("Forget Selection", role: .destructive) {
+                    showingRemaining = false
+                    workspace.dismissRemaining(batch)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text("Files and existing Trash receipts stay in place.") }
+        }
+    }
+
+    private func remainingPage(_ page: CleanupRetry, index: Int) -> some View {
+        DisclosureGroup {
+            ForEach(page.items) { item in
+                HStack {
+                    Text(shortPath(item.url)).lineLimit(1).truncationMode(.middle).help(item.url.path)
+                    Spacer()
+                    Button("Forget…") { forgetting = item.id }
+                }.font(.callout)
+            }
+        } label: {
+            HStack {
+                Text("\(page.title) · Group \(index + 1)")
+                Spacer()
+                Button("Review \(page.count)…") {
+                    showingRemaining = false
+                    workspace.reviewSkippedItems(page, remaining: true)
+                }
+            }
+        }
     }
 
     private func retrySkippedItems(_ groups: [CleanupRetry]) -> some View {
@@ -131,7 +205,7 @@ struct Activity: View {
                                                 if let name = workspace.blockingApps[item.id] {
                                                     Text("Open during the last check by \(name)").fontWeight(.medium)
                                                 }
-                                                Text(item.reason.localizedDescription).foregroundStyle(.secondary)
+                                                Text(item.reason?.localizedDescription ?? "Review required").foregroundStyle(.secondary)
                                                     .fixedSize(horizontal: false, vertical: true)
                                             }
                                             Spacer()
@@ -177,7 +251,7 @@ struct Activity: View {
             Image(systemName: "pause.circle.fill").font(.title).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Interrupted cleanup · \(page.rawValue)").font(.headline)
-                Text("\(pending.recorded) of \(pending.planned) results saved. Nothing was repeated. Scan again to review remaining items.")
+                Text("\(pending.recorded) of \(pending.planned) results saved. Nothing was repeated. Use Review Remaining where available. Otherwise scan again.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 if let review = pending.review {
                     Text(review.path).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -352,7 +426,7 @@ struct Activity: View {
                             }
                             if let reason = item.updateSkip {
                                 Label("Skipped · \(reason)", systemImage: "forward.end").foregroundStyle(.secondary)
-                            } else if let reason = item.fileUseFailure ?? reasons[item.id] {
+                            } else if let reason = item.fileUseFailure ?? (reasons[item.id] ?? nil) {
                                 Label("Skipped · \(reason.localizedDescription)", systemImage: "pause.circle")
                                     .foregroundStyle(.orange).textSelection(.enabled)
                             } else if item.failed {

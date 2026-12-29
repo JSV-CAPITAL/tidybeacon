@@ -41,41 +41,63 @@ extension CareReport {
         return matchingPicks(picks, from: previous.cleanup.sections)
     }
 
-    /// Only carry same-category matches from the final, de-duplicated inventory. A browser may
-    /// have opened or a cache tree may have changed during the rest of Deep Scan.
+    /// Match the final inventory, then recheck each original choice and its keeper on disk.
     public func retainedPreviewPicks(_ picks: [URL: Int64], from sections: [SmartCleanup.Section],
-                                     browsers: BrowserStorage, isRunning: (String) -> Bool) throws -> [URL: Int64] {
+                                     browsers: BrowserStorage, xcodeIsBusy: () -> Bool = XcodeStorage.isBusy,
+                                     isRunning: (String) -> Bool) throws -> [URL: Int64] {
         guard !picks.isEmpty, !options.isQuick, sections.allSatisfy({ $0.home == smart.cleanup.home }) else { return [:] }
         let matches = matchingPicks(picks, from: sections)
         guard let plan = cleanup.plan(selecting: Set(matches.keys)), !plan.conflicts(with: ignored) else { return [:] }
         return try Self.recheckPreview(matches, sections: plan.sections, home: smart.cleanup.home,
-                                       ignored: ignored, browsers: browsers, isRunning: isRunning)
+                                       ignored: ignored, browsers: browsers, xcodeIsBusy: xcodeIsBusy, isRunning: isRunning)
     }
 
     public static func recheckPreview(_ picks: [URL: Int64], sections: [SmartCleanup.Section], home: URL,
                                       ignored: IgnoreList, browsers: BrowserStorage,
+                                      xcodeIsBusy: () -> Bool = XcodeStorage.isBusy,
                                       isRunning: (String) -> Bool) throws -> [URL: Int64] {
         guard !picks.isEmpty else { return [:] }
         let scanner = Scanner(home: home)
         var result = [URL: Int64]()
         for section in sections where section.home == home {
+            if section.id == .xcode, !section.items.contains(where: { picks[$0.url] != nil }) || xcodeIsBusy() { continue }
             for entry in section.items where picks[entry.url] == entry.bytes && !ignored.overlaps(entry.url) {
                 try Task.checkCancellation()
                 switch section.id {
-                case .caches, .logs:
-                    let kind: Kind = section.id == .caches ? .caches : .logs
+                case .caches, .logs, .installers:
+                    let kind: Kind = section.id == .installers ? .installers : section.id == .caches ? .caches : .logs
                     guard let file = entry.previewFile, file == FileItem.capture(entry.url), kind.accepts(file, at: .now),
+                          kind != .installers || (file.url.deletingLastPathComponent() == scanner.downloadsRoot && Downloads.isComplete(file)),
                           scanner.permitsMove(from: entry.url.deletingLastPathComponent(), scope: .cleanup) else { continue }
-                case .browser:
+                case .copies, .personalCopies:
+                    func eligible(_ file: FileItem) -> Bool {
+                        let parent = file.url.deletingLastPathComponent()
+                        guard !ignored.overlaps(file.url),
+                              let root = section.copyRoots.first(where: { parent.pathComponents.starts(with: $0.url.pathComponents) }),
+                              let info = directoryInfo(root.url), TrashRecovery.sameObject(root.stamp, info) else { return false }
+                        return scanner.permitsMove(from: parent, scope: .duplicates(root.url)) && Downloads.isComplete(file)
+                    }
+                    // A download marker can appear during a long comparison without touching either file.
+                    guard let file = entry.previewFile, let keeper = entry.keeper, picks[keeper.url] == nil,
+                          eligible(file), eligible(keeper), try Duplicates.identical(file, keeper),
+                          eligible(file), eligible(keeper) else { continue }
+                case .browser, .xcode:
                     do {
-                        guard let tool = entry.tool, try browsers.retryCandidate(entry.url, isRunning: isRunning) == tool else { continue }
+                        let candidate = section.id == .browser
+                            ? try browsers.retryCandidate(entry.url, isRunning: isRunning)
+                            : try XcodeStorage(home: home).retryCandidate(entry.url, now: .now)
+                        guard let tool = entry.tool, candidate == tool else { continue }
                     } catch is CancellationError { throw CancellationError() }
                     catch { continue }
                 default: continue
                 }
                 result[entry.url] = entry.bytes
             }
+            if section.id == .xcode, xcodeIsBusy() {
+                for item in section.items { result[item.url] = nil }
+            }
         }
+        try Task.checkCancellation()
         return result
     }
 

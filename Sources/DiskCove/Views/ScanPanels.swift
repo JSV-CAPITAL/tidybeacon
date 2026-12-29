@@ -205,6 +205,7 @@ private struct DeepProgress: View {
     let active: CareCategory?
     @State private var details: CareCategory?
     @State private var expanded = Set<SmartCleanup.Category>()
+    @State private var limits = [SmartCleanup.Category: Int]()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -222,7 +223,7 @@ private struct DeepProgress: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if workspace.previewSections.isEmpty {
-                        Text("Only eligible app caches, old logs and browser caches appear here. Choose a category above to check coverage.")
+                        Text("Eligible caches, logs, installers, Xcode outputs and extra copies appear as checks finish. Choose a category above to check coverage.")
                             .foregroundStyle(.secondary).padding()
                     }
                     ForEach(workspace.previewSections) { section in
@@ -284,23 +285,53 @@ private struct DeepProgress: View {
             }.padding(14).panel(12).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
         if open {
+            let limit = limits[section.id] ?? SmartCleanup.Section.pageSize
             Text(section.id.reason).font(.callout).foregroundStyle(.secondary)
-            ForEach(section.items) { item in
-                HStack {
-                    Toggle(isOn: Binding(get: { workspace.previewPicks[item.url] != nil },
-                                         set: { workspace.setPreview(item, selected: $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).fontWeight(.medium)
-                            Text(shortPath(item.url)).font(.callout).foregroundStyle(.secondary)
-                        }.lineLimit(1).truncationMode(.middle).help(item.url.path)
-                    }.toggleStyle(.checkbox)
-                    Spacer()
-                    Text(bytes(item.bytes)).monospacedDigit()
-                    InsightButton(url: item.url) { section.insight(for: item) }
-                    RevealButton(url: item.url)
-                }.padding(.horizontal, 12)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(section.items.prefix(limit)) { item in
+                    EarlyChoice(workspace: workspace, section: section, item: item)
+                }
+            }
+            if limit < section.items.count {
+                let next = min(SmartCleanup.Section.pageSize, section.items.count - limit)
+                Button("Show \(next) more · \(limit) of \(section.items.count) shown") {
+                    limits[section.id] = limit + next
+                }
             }
         }
+    }
+}
+
+private struct EarlyChoice: View {
+    let workspace: Workspace
+    let section: SmartCleanup.Section
+    let item: SmartCleanup.Entry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Toggle(isOn: Binding(get: { workspace.previewPicks[item.url] != nil },
+                                     set: { workspace.setPreview(item, selected: $0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title).fontWeight(.medium)
+                        Text(shortPath(item.url)).font(.callout).foregroundStyle(.secondary)
+                    }.lineLimit(1).truncationMode(.middle).help(item.url.path)
+                }.toggleStyle(.checkbox)
+                Spacer()
+                Text(bytes(item.bytes)).monospacedDigit()
+                InsightButton(url: item.url) { section.insight(for: item) }
+                RevealButton(url: item.url)
+            }
+            if let keeper = item.keeper {
+                HStack {
+                    Text("Keeping \(shortPath(keeper.url))")
+                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    RevealButton(url: keeper.url).accessibilityLabel("Reveal retained copy")
+                }.padding(.leading, 22)
+            }
+        }.padding(.horizontal, 12)
     }
 }
 
@@ -381,13 +412,14 @@ struct ProgressPanel: View {
                     }
                 }
                 if workspace.operationStop != nil {
-                    Text(workspace.checkingFileUse ? "Stopping cancels the check. Completed changes stay in effect."
+                    Text(workspace.canPauseCleanup ? "Completed moves stay in Trash. Review untouched items in Activity before continuing."
+                         : workspace.checkingFileUse ? "Stopping cancels the check. Completed changes stay in effect."
                          : workspace.permanentlyDeleting ? "The current file will finish. Completed deletions are permanent."
                          : workspace.runningTasks ? "Stopping lets the current task finish. Completed changes stay in effect."
                          : workspace.updatingApps ? "An update in progress will finish. TidyBeacon won’t start another app."
                          : "Stopping lets the current item finish. Completed changes stay in effect.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button(workspace.checkingFileUse ? "Stop Checking" :
+                    Button(workspace.canPauseCleanup ? "Pause Cleanup" : workspace.checkingFileUse ? "Stop Checking" :
                             workspace.permanentlyDeleting ? "Stop Deleting" : workspace.runningTasks ? "Stop After Current Item" :
                             workspace.updatingApps ? "Stop After Current App" : "Stop Cleanup") { workspace.stopOperation() }
                         .keyboardShortcut(.cancelAction).controlSize(.large)

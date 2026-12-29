@@ -4,9 +4,10 @@ import SwiftUI
 @testable import CoveCore
 @testable import TidyBeacon
 
-/// Measure native offscreen drawing and a programmatic selection. No system permissions or input events.
+/// Exercise the fixture's own native views. No global input events or system accessibility access.
 @main @MainActor enum CareUI {
-    enum Failure: Error { case invalidFixture, scanBlocked, missingControl, incorrectResult }
+    enum Failure: Error { case invalidFixture, scanBlocked, missingControl, missingScroll, incorrectResult }
+    static let logCount = 240
 
     static func main() {
         let app = NSApplication.shared
@@ -40,9 +41,11 @@ import SwiftUI
             }
         }
         try Data("partial".utf8).write(to: home.appending(path: "Downloads/transfer.crdownload"))
-        let log = home.appending(path: "Library/Logs/old.log")
-        try Data(repeating: 19, count: 4096).write(to: log)
-        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: log.path)
+        for index in 0..<logCount {
+            let log = home.appending(path: "Library/Logs/old-\(index).log")
+            try Data(repeating: 19, count: 4096).write(to: log)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: log.path)
+        }
         let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { args in
             guard args.first == "print-disabled" else { throw Failure.invalidFixture }
@@ -54,16 +57,38 @@ import SwiftUI
                          browsers: BrowserStorage(home: home), mail: MailDownloads(home: home))
     }
 
-    // Measure only the static “marked” count and Clear button in this fixed-size panel.
-    // The progress labels, elapsed time and rows can change independently of the selection.
-    static func render(_ host: NSView) throws -> Data {
+    static func render(_ host: NSView, in area: NSRect) throws -> Data {
         host.layoutSubtreeIfNeeded()
         host.displayIfNeeded()
-        let area = NSRect(x: 700, y: host.isFlipped ? 84 : host.bounds.height - 122, width: 178, height: 38)
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: area) else { throw Failure.missingControl }
         host.cacheDisplay(in: area, to: bitmap)
         guard let data = bitmap.representation(using: .png, properties: [:]) else { throw Failure.missingControl }
         return data
+    }
+
+    // Send the click only to this fixture's window. The first row is the Old logs header.
+    static func expandLogs(_ window: NSWindow, in list: NSScrollView) throws {
+        guard let document = list.documentView, document.window === window, document.bounds.height >= 40
+        else { throw Failure.missingControl }
+        let point = document.convert(NSPoint(x: document.bounds.midX, y: 22), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+            else { throw Failure.missingControl }
+            return e
+        }
+        let down = try event(.leftMouseDown)
+        NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+        window.sendEvent(down)
+    }
+
+    static func reviewList(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.contentView.bounds.height > 100 { return scroll }
+        for child in view.subviews {
+            if let result = reviewList(child) { return result }
+        }
+        return nil
     }
 
     // Include cancellation propagation and final cleanup on the main actor. The
@@ -145,8 +170,14 @@ import SwiftUI
         defer { worker?.cancel() }
 
         let start = ContinuousClock.now
-        var section, marked: ContinuousClock.Instant?
+        // Measure the stable marked count and Clear button independently of live progress labels.
+        let counter = NSRect(x: 700, y: host.isFlipped ? 84 : host.bounds.height - 122, width: 178, height: 38)
+        var section, selectionStart, marked: ContinuousClock.Instant?
+        var selected: URL?
         var before: Data?
+        var scrollTimes = [Duration]()
+        var scrollStart: ContinuousClock.Instant?
+        var scrollTarget: CGFloat = 0
         var last = start
         var gaps = [Duration]()
         w.startSmartScan()
@@ -156,28 +187,70 @@ import SwiftUI
             let now = ContinuousClock.now
             gaps.append(now - last)
             last = now
-            guard marked == nil, let item = w.previewSections.first?.items.first else { continue }
-            guard item.url == home.appending(path: "Library/Logs/old.log") else { throw Failure.invalidFixture }
-            let pixels = try render(host)
-            if section == nil {
-                // Wait for two identical frames so an initial layout pass cannot count as a selection.
-                if pixels == before {
-                    section = .now
-                    w.setPreview(item, selected: true)
+            if section != nil {
+                guard scrollTimes.count < 8, let list = reviewList(host), let document = list.documentView,
+                      document.bounds.height > list.contentView.bounds.height + 800 else { continue }
+                if marked == nil {
+                    let pixels = try render(host, in: counter)
+                    if selectionStart == nil, let item = w.previewSections.first?.items.first {
+                        before = pixels
+                        selectionStart = .now
+                        selected = item.url
+                        w.setPreview(item, selected: true)
+                    } else if pixels != before, let selected, w.previewPicks[selected] != nil {
+                        marked = .now
+                    }
+                    continue
                 }
-                before = pixels
-            } else if pixels != before && w.previewPicks[item.url] == item.bytes {
-                marked = .now
+                let clip = list.contentView
+                // Only the middle of the visible rows. Exclude the progress timer and scroll bar.
+                let area = host.convert(NSRect(x: clip.bounds.minX + 50, y: clip.bounds.midY - 50,
+                                               width: 240, height: 100), from: clip)
+                let pixels = try render(host, in: area)
+                if let requested = scrollStart {
+                    guard abs(clip.bounds.minY - scrollTarget) <= 30, pixels != before else { continue }
+                    scrollTimes.append(ContinuousClock.now - requested)
+                    scrollStart = nil
+                }
+                if scrollTimes.count < 8 {
+                    before = pixels
+                    let step: CGFloat = scrollTimes.count < 4 ? 180 : -180
+                    scrollTarget = clip.bounds.minY + (clip.isFlipped ? step : -step)
+                    scrollStart = .now
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: scrollTarget))
+                    list.reflectScrolledClipView(clip)
+                }
+                continue
             }
+            guard w.previewSections.first?.id == .logs, let list = reviewList(host) else { continue }
+            let pixels = try render(host, in: counter)
+            if pixels == before {
+                section = .now
+                try expandLogs(window, in: list)
+            }
+            before = pixels
         }
         let end = ContinuousClock.now
-        guard let section, let marked else {
-            print("Incomplete control sequence", section as Any, w.error as Any, end-start, w.care?.cleanup.count as Any)
+        guard let section, let selectionStart, let marked, let selected else {
+            print("Incomplete control sequence", section as Any, selectionStart as Any, w.error as Any,
+                  end-start, w.care?.cleanup.count as Any)
             throw Failure.missingControl
         }
+        guard scrollTimes.count == 8 else {
+            print("Completed scroll steps", scrollTimes.count, scrollTarget, reviewList(host)?.contentView.bounds as Any)
+            throw Failure.missingScroll
+        }
+        scrollTimes.sort()
         try checkPairs(w.care?.smart.duplicates, in: home)
-        guard w.error == nil, w.care?.smart.downloads?.files.count == 10_000, w.care?.smart.downloads?.skipped == 0,
-              w.picks[.overview]?.count == 1, w.picks[.overview]?[home.appending(path: "Library/Logs/old.log")] != nil,
+        let logs = Set((0..<logCount).map { home.appending(path: "Library/Logs/old-\($0).log") })
+        let downloads = Set((0..<100).flatMap { folder in
+            (0..<100).map { home.appending(path: "Downloads/Project \(folder)/Report \($0).txt") }
+        })
+        guard w.error == nil, let report = w.care?.smart.downloads, report.skipped == 0,
+              report.files.count == downloads.count, Set(report.files.map(\.url)) == downloads,
+              let found = w.care?.cleanup.sections.first(where: { $0.id == .logs })?.items,
+              found.count == logs.count, Set(found.map(\.url)) == logs, logs.contains(selected),
+              w.picks[.overview]?.count == 1, w.picks[.overview]?[selected] != nil,
               w.toolRequest == nil
         else { throw Failure.incorrectResult }
         let active = try await cancellation(w, paused: false)
@@ -187,7 +260,8 @@ import SwiftUI
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         gaps.sort()
         print("Deep UI files=10000 pairs=100 skips=0 stableReview=\(section-start) " +
-              "markedRender=\(marked-start) setToRender=\(marked-section) complete=\(end-start) " +
+              "expanded=\(selectionStart-section) markedRender=\(marked-start) setToRender=\(marked-selectionStart) complete=\(end-start) " +
+              "logs=\(logCount) scrolls=\(scrollTimes.count) scrollMedian=\((scrollTimes[3] + scrollTimes[4])/2) scrollMax=\(scrollTimes[7]) " +
               "pulse=10ms p95Gap=\(gaps[(gaps.count-1)*95/100]) maxGap=\(gaps.last!) samples=\(gaps.count) " +
               "cancelActive=\(active) cancelPaused=\(paused) reads=\(reads)")
     }

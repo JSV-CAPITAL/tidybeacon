@@ -75,7 +75,7 @@ struct BackgroundDropView: View {
             }
             if metrics.health.inbox?.keepDiskHistory == true,
                let drop = workspace.maintenance.helperStatus?.diskHistory().first(where: { $0.id == id }) {
-                Text("Only helper checks 10–30 minutes apart are compared. The low point is the lowest sampled value. Checks can miss brief changes. The helper does not measure folders.")
+                Text("Only helper checks 10–30 minutes apart are compared. The low point is the lowest sampled value. Sleep, delays and missing readings can hide changes.")
                     .foregroundStyle(.secondary)
                 ScrollView {
                     StorageEventCard(event: drop.event, metrics: metrics, background: drop).padding(1)
@@ -154,10 +154,19 @@ private struct StorageEventCard: View {
     }
 
     @ViewBuilder private var folders: some View {
-        let blocked = trends.watching.filter { workspace.ignored.overlaps($0.location(in: trends.home)) }
-        let report = StorageTimeline.Breakdown(event, history: trends.history, watching: trends.watching,
-                                               excluding: trends.unavailable.union(blocked), home: trends.home, ignored: blocked)
-        Text("Tracked folders · start to low point").fontWeight(.semibold)
+        let measured = background?.measuredFolders
+        let watching = measured ?? trends.watching
+        let blocked = watching.filter { workspace.ignored.overlaps($0.location(in: trends.home)) }
+        let report = StorageTimeline.Breakdown(event, history: trends.history, watching: watching,
+                                               excluding: measured == nil ? trends.unavailable : [],
+                                               home: trends.home, ignored: blocked, background: background)
+        Text(measured == nil ? "Tracked folders · start to low point" : "Helper folder totals · start to low point")
+            .fontWeight(.semibold)
+        if background != nil && measured == nil {
+            Text("No helper folder totals for this interval. Showing any available live Storage readings. Choose folders in Alert Inbox to measure future drops after quit.").foregroundStyle(.secondary)
+        } else if measured != nil && !report.gaps.isEmpty {
+            Text("A missing sample can mean access was limited, a folder changed, or a time or entry limit was reached. Only complete measurements are kept.").foregroundStyle(.secondary)
+        }
         if let net = report.net, let unexplained = report.unexplained {
             HStack {
                 Text("Net change  \(signed(net))")
@@ -201,7 +210,7 @@ private struct StorageEventCard: View {
                 }
                 Spacer()
                 Text(signed(row.change)).monospacedDigit()
-                if row.id.managed && trends.includeResources {
+                if row.id.managed && trends.includeResources && background?.measuredFolders == nil {
                     EnvironmentGrowthButton(trends: trends, folder: row.id, from: row.from, to: row.to)
                 } else {
                     Button(row.id.reviewTitle) {

@@ -33,6 +33,7 @@ final class CareScanTests: XCTestCase {
                              retry: (report: CareReport, tool: CareTool)? = nil,
                              catalog: AppCatalog = AppCatalog { XCTFail("Unexpected catalog access"); return Data() },
                              running: Set<String> = [], ignoring: IgnoreList = .init(), advanced: AdvancedStorage? = nil,
+                             xcodeIsBusy: @Sendable () -> Bool = XcodeStorage.isBusy,
                              processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
                              preview: (@Sendable (ScanPreview) -> Void)? = nil,
                              progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
@@ -50,7 +51,7 @@ final class CareScanTests: XCTestCase {
                 XCTAssertTrue(options.includeIntegrity)
                 return IntegrityRow(app: app, status: .adHoc)
             }, startup: startup, leftovers: Leftovers(home: home, applications: apps), catalog: catalog,
-            advancedStorage: advanced, isRunning: { id in
+            advancedStorage: advanced, xcodeIsBusy: xcodeIsBusy, isRunning: { id in
                 if id == "com.apple.mail" { XCTAssertTrue(options.includeMail) }
                 return running.contains(id)
             }, isKnown: { _ in false }, processContext: processContext, visibleApps: { [:] }, progress: progress)
@@ -243,7 +244,7 @@ final class CareScanTests: XCTestCase {
         let options = CareOptions(includeUpdates: true)
         let catalog = AppCatalog {
             try await Task.sleep(for: .milliseconds(30))
-            XCTAssertEqual(early.withLock { $0.map(\.id) }, [.caches, .logs, .browser])
+            XCTAssertEqual(early.withLock { $0.map(\.id) }, [.caches, .logs, .browser, .installers, .copies])
             try Data(repeating: 2, count: 4096).write(to: cache, options: .atomic)
             try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: cache.path)
             throw URLError(.notConnectedToInternet)
@@ -263,8 +264,8 @@ final class CareScanTests: XCTestCase {
         let copy = try XCTUnwrap(care.cleanup.sections.first { $0.id == .copies }?.items.first)
         let keeper = try XCTUnwrap(copy.keeper)
         var draft = Dictionary(uniqueKeysWithValues: sections.flatMap(\.items).map { ($0.url, $0.bytes) })
-        XCTAssertEqual(draft.count, 3)
-        draft[copy.url] = copy.bytes
+        XCTAssertEqual(draft.count, 5)
+        draft[home.appending(path: "Downloads/older.pkg")] = nil
         draft[keeper.url] = keeper.allocated
         let browsers = BrowserStorage(home: home)
         let picks = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }
@@ -282,6 +283,106 @@ final class CareScanTests: XCTestCase {
         let missing = try care.retainedPreviewPicks(draft, from: sections, browsers: browsers) { _ in false }
         XCTAssertEqual(missing, [log: logBytes])
         XCTAssertTrue(FileManager.default.fileExists(atPath: log.path))
+    }
+
+    func testFirstPageBeforeCompleteLogReviewAndNoRepeatedSelections() async throws {
+        let home = try prepare()
+        let size = SmartCleanup.Section.pageSize
+        for index in 0..<(size + 3) {
+            let path = home.appending(path: "Library/Logs/\(index).log")
+            try Data(repeating: 1, count: 4096).write(to: path)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: path.path)
+        }
+        var options = CareOptions(includeIntegrity: false)
+        options.excluded = CareOptions.standard.subtracting([.cleanup])
+        let snapshots = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        let result = try await Self.scan(home, options: options, preview: {
+            if case .review(let section) = $0, section.id == .logs { snapshots.withLock { $0.append(section) } }
+        })
+        let pages = snapshots.withLock { $0 }
+        XCTAssertEqual(pages.map { $0.items.count }, [size, size + 3])
+        let first = try XCTUnwrap(pages.first)
+        let last = try XCTUnwrap(pages.last)
+        XCTAssertEqual(first.items.map(\.url), last.items.prefix(size).map(\.url))
+        let picks = Dictionary(uniqueKeysWithValues: first.items.map { ($0.url, $0.bytes) })
+        XCTAssertEqual(try result.retainedPreviewPicks(picks, from: [last], browsers: BrowserStorage(home: home)) { _ in false }, picks)
+    }
+
+    func testEarlyInstallerAndExactCopiesRecheckTransferAndRetainedCopy() async throws {
+        let home = try prepare()
+        let downloads = home.appending(path: "Downloads", directoryHint: .isDirectory)
+        let other = home.appending(path: "More", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let installer = downloads.appending(path: "Ready.pkg")
+        for path in [installer, downloads.appending(path: "Match.pkg"), downloads.appending(path: "Match.dmg")] {
+            try Data(repeating: path == installer ? 45 : 19, count: 4096).write(to: path)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: path.path)
+        }
+        let preferred = other.appending(path: "Preferred")
+        try Data(repeating: 123, count: 4096).write(to: preferred)
+        var options = CareOptions(includeIntegrity: false, fileFolders: [downloads, other], copySelection: .preferred(other))
+        options.excluded = CareOptions.standard.subtracting([.cleanup, .duplicates])
+        let reviews = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        let result = try await Self.scan(home, options: options, preview: {
+            if case .review(let section) = $0 { reviews.withLock { $0.append(section) } }
+        })
+        let sections = reviews.withLock { $0 }
+        XCTAssertEqual(sections.map(\.id), [.installers, .personalCopies])
+        let installers = try XCTUnwrap(sections.first)
+        XCTAssertEqual(installers.items.map(\.url), [installer])
+        let copies = try XCTUnwrap(sections.last)
+        XCTAssertEqual(copies.items.count, 2)
+        XCTAssertTrue(copies.items.allSatisfy { $0.keeper?.url == preferred && $0.url != preferred })
+        let picks = Dictionary(uniqueKeysWithValues: sections.flatMap(\.items).map { ($0.url, $0.bytes) })
+        let browsers = BrowserStorage(home: home)
+        func checked(_ ignored: IgnoreList = .init()) throws -> [URL: Int64] {
+            try CareReport.recheckPreview(picks, sections: sections, home: home, ignored: ignored, browsers: browsers) { _ in false }
+        }
+        XCTAssertEqual(try checked(), picks)
+        XCTAssertEqual(try result.retainedPreviewPicks(picks, from: sections, browsers: browsers) { _ in false }, picks)
+        XCTAssertEqual(Set(try checked(IgnoreList(paths: [preferred.path])).keys), [installer])
+        let transfer = preferred.appendingPathExtension("aria2")
+        try Data().write(to: transfer)
+        XCTAssertEqual(Set(try checked().keys), [installer])
+        XCTAssertEqual(Set(try result.retainedPreviewPicks(picks, from: sections, browsers: browsers) { _ in false }.keys), [installer])
+        try FileManager.default.removeItem(at: transfer)
+        try Data().write(to: installer.appendingPathExtension("aria2"))
+        XCTAssertEqual(Set(try checked().keys), Set(copies.items.map(\.url)))
+        try Data(repeating: 123, count: 4096).write(to: preferred, options: .atomic)
+        XCTAssertTrue(try checked().isEmpty)
+        XCTAssertTrue(try result.retainedPreviewPicks(picks, from: sections, browsers: browsers) { _ in false }.isEmpty)
+    }
+
+    func testEarlyXcodeReviewNeedsIdleBuildAndUnchangedFolder() async throws {
+        let home = try prepare()
+        let cache = home.appending(path: "Library/Developer/Xcode/DerivedData/ModuleCache.noindex", directoryHint: .isDirectory)
+        let file = cache.appending(path: "artifact")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 4096).write(to: file)
+        for url in [file, cache] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+        }
+        var options = CareOptions(includeIntegrity: false)
+        options.excluded = CareOptions.standard.subtracting([.developer])
+        let busy = try await Self.scan(home, options: options, xcodeIsBusy: { true }, preview: {
+            if case .review = $0 { XCTFail("Busy developer output was shown") }
+        })
+        XCTAssertTrue(busy.cleanup.sections.isEmpty)
+        let reviews = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        let result = try await Self.scan(home, options: options, xcodeIsBusy: { false }, preview: {
+            if case .review(let section) = $0 { reviews.withLock { $0.append(section) } }
+        })
+        let sections = reviews.withLock { $0 }
+        XCTAssertEqual(sections.map(\.id), [.xcode])
+        let item = try XCTUnwrap(sections.first?.items.first)
+        let draft = [item.url: item.bytes]
+        func checked(busy: Bool) throws -> [URL: Int64] {
+            try result.retainedPreviewPicks(draft, from: sections, browsers: BrowserStorage(home: home), xcodeIsBusy: { busy }) { _ in false }
+        }
+        XCTAssertEqual(try checked(busy: false), draft)
+        XCTAssertTrue(try checked(busy: true).isEmpty)
+        try Data(repeating: 6, count: 4096).write(to: file)
+        XCTAssertTrue(try checked(busy: false).isEmpty)
     }
 
     func testQuickAndRetryNeverStageEarlyChoicesAndDeepCancellationDiscardsReview() async throws {

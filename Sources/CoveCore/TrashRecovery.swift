@@ -86,8 +86,8 @@ public struct TrashRecovery: Identifiable, Sendable {
                   Stamp(before) == item.rootStamp, item.isCurrent() else { throw RecoveryError.cache }
             support = Stamp(folder)
         }
-        if let journal = CleanupJournal.current, let tree = item.recoveryTree {
-            try journal.prepare(item.url, before: before, parent: directory, tree: tree, support: support)
+        if let journal = CleanupJournal.current {
+            try journal.prepare(item.url, before: before, parent: directory, tree: item.recoveryTree, support: support)
             guard item.isCurrent() else { throw RecoveryError.changed }
         }
         // A successful move can still lack a receipt, e.g. linked frameworks or an inaccessible Trash.

@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.46.0
+## What’s new in 0.47.0
 
-- **Retry Skipped Items** checks which app is holding a file. On an eligible individual retry you can allow a normal quit and reopen. TidyBeacon checks again before moving anything.
-- **Alert Inbox** can keep seven days of background disk-loss events. Investigate the original drop, see what was measured and plan for the current reserve.
-- **Smart Care** shares the Downloads walk with installer checks and adjusts its pace to file reads and UI response. Stopping a paused scan wakes the scanner immediately.
+- **Review Remaining** in Activity lets you return to untouched files after pausing, reaching a batch limit or reopening TidyBeacon. Each group requires a fresh review and confirmation.
+- **Background disk loss** can include local size changes for up to three folders you choose. Repair Registration keeps compatible history while you refresh the helper.
+- **Smart Care** shows the first page of caches and logs during Deep Scan. Review eligible installers, Xcode outputs and exact copies as their checks finish.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.46.0
+## Getting around in 0.47.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -51,7 +51,9 @@ Open **Scan Options → Checks** to choose the standard checks for Smart Care. T
 
 By default, **Quick Scan** in Smart Care checks old caches and logs, closed browsers’ caches, startup items, launch agents and running apps locally. You can review the results without scanning personal folders, finding duplicates or going online. **Run Smart Scan** starts the full Deep Scan directly.
 
-During a manual Deep Scan, inspect completed checks and mark individual cache and log items while the rest of the scan continues. The early list is provisional. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards the draft.
+During a manual Deep Scan, **Early review** shows eligible items while scanning continues. The first 64 cache or log entries can appear before their folder walk ends. Open each section to page through up to 64 rows at a time. Browser caches, eligible installers, idle Xcode build outputs and verified extra copies can appear as their checks finish. Check the path of the retained copy before marking an exact duplicate. Similar images stay in their own review.
+
+These lists are provisional. Resuming and finishing a scan rechecks marked items, busy apps and builds, and any retained copies. Exact copies must still match in contents and metadata. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards the draft.
 
 **Pause Deep Scan** stops at the next checkpoint. The current browser, network or scanner request may need to finish first. Keep the app open. **Resume Deep Scan** rechecks marked files and browser eligibility before continuing. The completed report checks choices again before review. Deep Scan yields processing time during high system load, heat, low power mode or slow duplicate reads. It keeps the same file and safety checks.
 
@@ -180,6 +182,16 @@ The original app must still match before its preferences, direct caches or logs 
 
 Recovery still supports earlier verified file receipts. Starting with v0.22.0, eligible folders can also receive receipts. Those folders include recognized browser caches, eligible Xcode build outputs and recognized app caches in Advanced Cleanup. Quit the affected apps and finish builds first. Folder receipts use a fingerprint of descendant paths and file metadata. Linked or shared files, changed contents, open files, a changed original parent, an occupied destination or restricted access can prevent recovery. TidyBeacon never merges folders or overwrites an existing item. Check unavailable items in Finder. Restoring synced files can affect other devices.
 
+### Pause and review remaining cleanup
+
+**Pause Cleanup** stops a supported multi-item Trash operation at a safe boundary. An in-progress check can stop, and a move already in progress can finish. TidyBeacon attempts at most 100 items in each of these confirmations. A file-use timeout stops the batch early. Items already moved stay in Trash. For a Smart Care selection with more than 100 cleanup items, review updates and maintenance separately.
+
+Open **Activity → Review Remaining** to see what moved, what was blocked, what is uncertain and what is untouched. Expand a group to check saved paths or forget an individual reminder. **Forget Selection** discards that selection without touching files or recovery receipts. **Review** checks at most 100 untouched items in one category. Inspect the fresh list, acknowledge the review and confirm again. Changed files, different parents, missing keepers or exclusions can reduce the list. Forget stale paths and rescan in the original tool. File-use checks run again for each move. No previous consent, idle result or approval to quit an app carries over.
+
+The local review covers supported regular-file and exact-copy selections, browser caches, Xcode outputs, AI Storage, Advanced Cleanup, Mail downloads and eligible Smart Care cleanup. Similar images, Space Explorer, dependent leftovers, app management, restores, cloud actions, permanent deletion, quarantine and updates retain separate workflows. A blocked attempt may appear in **Retry Skipped Items**. An interrupted move requires reconciliation and stays out of Review Remaining even if it cannot be verified. Check uncertain items in Finder.
+
+TidyBeacon keeps up to 4,096 untouched identities across selections for up to seven days. Paths, metadata and keeper identities stay with your private activity records. If the selection cannot be saved, choose fewer items or finish or forget older selections. Activity prioritizes recovery receipts when storage is tight. Check its warning before quitting. Clear History removes saved selections too.
+
 ### When a file-use check stops cleanup
 
 **Stop Checking** cancels a pending open-file check. Completed work stays in effect. An open file, denied access, an inconclusive result or a timeout keeps the affected item in place. After a 25-second timeout TidyBeacon skips further open-file checks and their associated moves in that confirmation. Related model and lock folders share a probe. A new operation never relies on an earlier idle result. Another process can still open a file after the check.
@@ -204,7 +216,7 @@ Before each supported, recoverable move to Trash, TidyBeacon saves the original 
 
 After an interruption, open **Activity**. If the last result was never saved, TidyBeacon checks the original and home Trash. A unique verified match can recover its receipt even if Finder changed the name. If the original is still there, no receipt is created. If access, identity, ownership, contents, the Ignore List or destination conflicts prevent verification, review the original location and Trash in Finder before dismissing the notice. A missing or unverifiable Trash location can leave the move uncertain.
 
-Nothing moves automatically. Use **Review in Recovery Center** to check a recovered receipt and confirm a restore separately. Rescan before continuing other work. This recovery covers eligible files, folders and apps. It cannot undo permanent deletion, update replacements or actions without recovery support.
+Nothing moves automatically. Use **Review in Recovery Center** to check a recovered receipt and confirm a restore separately. Use Review Remaining for untouched selections or rescan in the original tool. This recovery covers eligible files, folders and apps. It cannot undo permanent deletion, update replacements or actions without recovery support.
 
 Batch progress includes a time estimate when enough items have finished. Individual tasks can take very different amounts of time. Check Finder if an operation was interrupted, a save failed, or a receipt is missing. Activity warns when it cannot read or save the archive. Unsupported folders, unverified app removals, Docker prunes, cloud download removal and changes to system settings have no TidyBeacon Put Back action. Emptying Trash also removes the ability to restore those files.
 
@@ -278,7 +290,7 @@ Open **Protection → Malware Scan → Monitoring coverage** to see the last com
 
 **Protection → Malware Scan → Enable Helper** is off by default. Review the scope and choose **Allow Helper** to register the bundled per-user [background item](https://developer.apple.com/documentation/servicemanagement/smappservice/agent%28plistname%3A%29). This is independent of opening the app at login. macOS may require approval in Login Items. Use **Refresh Status** to check registration. If macOS has no service record yet, a verified bundle can still offer the initial request. Checks stay off if registration fails or remains unknown. **Pause Helper** keeps registration and stops checks. **Disable Helper** switches off checks and requests removal of the registration. If either part fails, review the status before quitting.
 
-The app upgrades older helper records under a writer lock, keeping alert acknowledgements, snoozes and existing consent. Older builds cannot write or read the upgraded record. If the last report is incompatible or remains missing after 30 minutes awake and signed in with TidyBeacon closed, check Login Items and review **Protection after quit**. To refresh registration, disable and re-enable the helper from the current app, then review consent and alert preferences. Disabling resets checkpoints and after-quit delivery. Registration always requires your approval.
+The app upgrades older helper records under a writer lock, keeping alert acknowledgements, snoozes and existing consent. Older builds cannot write or read the upgraded record. If the last report is incompatible or remains missing after 30 minutes awake and signed in with TidyBeacon closed, check Login Items and review **Protection after quit**. Choose **Repair Registration** from the current copy and confirm to pause checks and request a replacement registration. Repair retains compatible alerts, checkpoints and history. It ends the current monitoring interval. When macOS approves immediately, a previously enabled helper can resume. If approval is pending or repair fails, check Login Items and resume explicitly. Wait for a fresh compatible report before relying on coverage. **Disable Helper** resets checkpoints, saved drops and after-quit delivery. Registration always requires your approval.
 
 While you are signed in and the main app is closed, macOS can start one pass about every 15 minutes. Sleep, permissions and system load can delay checks. The helper samples free space and thermal warnings. If enabled separately, it checks app integrity daily against the app’s saved comparison, watches selected locations for changes and runs due Quick Scans. Integrity changes alone cannot identify malware. Malware checks need an existing ClamAV installation and current signatures. The helper never updates definitions, launches apps, removes files or quarantines anything.
 
@@ -433,7 +445,11 @@ You can keep local alerts with macOS notifications off. Live rapid free-space lo
 
 **Keep seven days of background disk loss** in Alert Inbox is a separate opt-in. The next helper reading starts a fresh baseline. Up to 32 events include times, capacity, a local volume fingerprint, the reserve and free space before, at the lowest sample and at the latest check. TidyBeacon filters out expired events and prunes them on app or helper use. **Clear History** forgets those intervals without clearing other alerts. Disabling this history, the warning or the helper clears the intervals.
 
-Open an alert’s **Investigate** action or **Saved drops**. The helper doesn’t scan folders. TidyBeacon uses existing comparable folder measurements when available. Without matching coverage the amount left unexplained is unknown. A recent change is only a lead. VMs, managed disks, Codex runs and worktrees remain inspection-only. With a fresh reading on the same volume, **Plan Cleanup** can use the current reserve shortfall rounded up to whole MB. Space in Trash still counts as used.
+Open an alert’s **Investigate** action or **Saved drops**. TidyBeacon uses aligned folder measurements when available. Without matching coverage the amount left unexplained is unknown. A recent change is only a lead. VMs, managed disks, Codex runs and worktrees remain inspection-only. With a fresh reading on the same volume, **Plan Cleanup** can use the current reserve shortfall rounded up to whole MB. Space in Trash still counts as used.
+
+To investigate drops while the app is closed, turn on **Measure folders after quit** for up to three non-overlapping preset folders in Alert Inbox. This requires an approved helper, rapid-loss warnings and seven-day history. Selections are separate from live tracking. Each reading stores local folder identifiers, directory identities, times and allocated totals. No filenames, contents or individual file lists are saved by this check. Removing a folder clears its saved totals.
+
+The helper checks up to 50,000 entries per folder with a four-second cooperative limit and 20 seconds for aligned readings. Missing access, replacement, sleep, exclusions and limits can leave gaps. The alert ranks comparable changes between the start and lowest reading. Incomplete coverage leaves unexplained loss unknown. Shared storage and unrelated writes can affect the difference. Folder growth alone cannot prove what caused a drop or how much can be freed.
 
 **Notify me after quitting TidyBeacon** is a separate opt-in. It requires an enabled, approved protection helper and notification permission in Health and macOS. While signed in, an eligible background pass can send one generic notice linking back to the inbox. Notices are limited to once per category per hour. Open the inbox for incomplete coverage or delivery warnings. A quiet inbox cannot establish that a check ran or that your Mac is clean.
 
@@ -515,7 +531,7 @@ Choose **Review Tasks** after a manual Smart Scan. Only your rechecked choices f
 
 Under **Maintenance**, choose eligible user startup helpers to disable or refresh ClamAV signatures if configured. A refresh goes online. Disabling a helper changes its future launch setting and can interrupt backups or syncing. Reverse it in Background Items. Under **Updates**, select eligible Homebrew and publisher upgrades together. Save work and quit affected apps first. Other channels stay in App Updates.
 
-**Run Selected** shows all tasks before confirmation. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
+**Run Selected** shows all tasks before confirmation. Cleanup-only batches can offer **Pause Cleanup** and **Review Remaining**. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
 
 If a comparison is incomplete, open **Why some copies couldn’t be checked**. Folder gaps appear separately from changed, missing, inaccessible or unreadable files and groups with unavailable metadata. Example paths stay in the current review. **Retry Comparisons** reads the folders again and checks affected file sizes and every known group, including retained copies. Changed inventories, incomplete folder scans or different exclusions require a full comparison. **Rescan** also starts fresh. Review any carried selections again. A change to a selected file or its retained copy clears that selection. Moving anything still requires confirmation and fresh checks.
 

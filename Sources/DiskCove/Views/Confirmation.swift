@@ -2,19 +2,38 @@ import SwiftUI
 import CoveCore
 
 struct Confirmation: View {
+    @Environment(Workspace.self) private var workspace
     let plan: TrashPlan
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             TrashSelectionReview(plan: plan)
+            if plan.supportsResume { BulkNotice(count: plan.files.count) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Move to Trash", role: .destructive, action: confirm)
+                    .disabled(plan.supportsResume && plan.files.count > workspace.remainingCapacity)
                     .buttonStyle(.borderedProminent).tint(.red)
             }.controlSize(.large)
         }.frame(width: 525).padding(25)
+    }
+}
+
+private struct BulkNotice: View {
+    @Environment(Workspace.self) private var workspace
+    let count: Int
+
+    var body: some View {
+        if count > 1 && count > workspace.remainingCapacity {
+            Text("Space for \(workspace.remainingCapacity) more saved items. Choose fewer, or finish or forget a remaining selection in Activity.").foregroundStyle(.orange)
+        } else if count > 1 {
+            Text(count > BulkCleanup.batchLimit
+                ? "Up to 100 items will be attempted now. Review the rest in Activity. Untouched selections stay on this Mac for up to seven days."
+                : "You can pause and review untouched items in Activity for up to seven days.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -81,6 +100,7 @@ private struct TrashImpact: View {
 }
 
 struct ToolConfirmation: View {
+    @Environment(Workspace.self) private var workspace
     let request: ToolRequest
     @State private var filesReviewed = false
     @State private var appsReviewed = false
@@ -95,10 +115,14 @@ struct ToolConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let retry = request.retry {
-                Label("Reviewing \(retry.reviewed) of \(retry.total) skipped items. TidyBeacon rechecks eligibility when you confirm.",
+                Label(retry.remaining ? "Reviewing \(retry.reviewed) of \(retry.total) remaining items in this group. Changed or unavailable items stay untouched." :
+                      "Reviewing \(retry.reviewed) of \(retry.total) skipped items. TidyBeacon rechecks eligibility when you confirm.",
                       systemImage: "arrow.clockwise")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
+            if request.splitRequired {
+                Text("Review maintenance and updates separately when selecting more than 100 cleanup items.").foregroundStyle(.orange)
+            } else { BulkNotice(count: request.bulkCount) }
             switch request.action {
             case .retryFiles(let plan, _):
                 TrashSelectionReview(plan: plan, requestingQuit: request.retry?.blocker != nil)
@@ -388,7 +412,7 @@ struct ToolConfirmation: View {
                 confirm(quitApps ? targets : [:], approveBlocker)
             }
                 .buttonStyle(.borderedProminent).tint(destructive ? .red : .action)
-                .disabled(disabled || (request.retry != nil && !filesReviewed) || (request.retry?.blocker != nil && !approveBlocker))
+                .disabled(disabled || request.splitRequired || (request.bulkCount > 1 && request.bulkCount > workspace.remainingCapacity) || (request.retry != nil && !filesReviewed) || (request.retry?.blocker != nil && !approveBlocker))
         }.controlSize(.large)
     }
 }

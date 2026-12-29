@@ -50,8 +50,11 @@ public struct HelperRegistration {
         guard confirmed else { return }
         let before = state()
         if before == .unregistered || before == .unknown {
-            // Stale consent from a previously removed registration must not survive an error.
-            if helper.mode != .off { try helper.setMode(.off) }
+            // Recover an existing installation only via the separate repair confirmation.
+            if helper.mode != .off {
+                try pause()
+                throw CocoaError(.featureUnsupported)
+            }
             try register()
         }
         switch state() {
@@ -62,6 +65,29 @@ public struct HelperRegistration {
 
     public func pause() throws {
         if helper.mode == .enabled { try helper.setMode(.paused) }
+    }
+
+    public func repair(confirmed: Bool) async throws {
+        guard confirmed else { return }
+        let before = state()
+        let mode = helper.mode
+        guard mode != .off, before != .missing else { throw CocoaError(.featureUnsupported) }
+        // Pause durably before making any service changes. An interrupted or denied
+        // repair must leave checkpoints intact and cannot silently start checks.
+        try helper.setMode(.paused)
+        if before == .approved || before == .pending { try await unregister() }
+        try Task.checkCancellation()
+        guard helper.mode == .paused, !helper.isChecking, [.unregistered, .unknown].contains(state())
+        else { throw CocoaError(.featureUnsupported) }
+        try register()
+        try Task.checkCancellation()
+        guard helper.mode == .paused else { throw CocoaError(.featureUnsupported) }
+        switch state() {
+        case .approved:
+            if mode == .enabled { try helper.setMode(.enabled) }
+        case .pending: break
+        case .missing, .unregistered, .unknown: throw CocoaError(.featureUnsupported)
+        }
     }
 
     public func disable() async throws {

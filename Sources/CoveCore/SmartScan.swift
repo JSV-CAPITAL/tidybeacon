@@ -156,8 +156,30 @@ extension Scanner {
                     try completed(.duplicates(copies))
                     try CarePacing.checkpoint()
                 }
-                if tools.contains(.similar), includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
             }
+        }
+        let copies = try SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [], copySelection: copySelection)
+        if previewCleanup {
+            // Installers can also occur in comparisons. Keep grouped and unreadable installers
+            // out of the draft until users can review the full comparison.
+            let installers = cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)
+            if !installers.isEmpty {
+                var eligible = Set(installers.map(\.url))
+                for file in duplicates?.duplicateCoverage?.unreadable ?? [] { eligible.remove(file.url) }
+                for group in duplicates?.groups ?? [] where !eligible.isEmpty {
+                    try CarePacing.checkpoint()
+                    eligible.subtract(group.files.lazy.map(\.url))
+                }
+                preview(.installers, SmartCleanup.Entry.files(installers.filter { eligible.contains($0.url) }))
+            }
+            if let duplicates, !copies.files.isEmpty {
+                preview(SmartCleanup.copyCategory(inventory.coverage, downloads: inventory.downloads),
+                        SmartCleanup.Entry.files(copies.files, keeping: copies.keepers), copyRoots: duplicates.folders)
+            }
+            try CarePacing.checkpoint()
+        }
+        if tools.contains(.similar), includeSimilar, let files = inventory.files, let root = files.roots.first {
+            similar = try comparison(files, scope: .similar(root), progress: progress)
         }
         let xcode: (items: [ToolItem], skipped: Int)
         if !tools.contains(.developer) {
@@ -172,7 +194,7 @@ extension Scanner {
         let suggestions = try [
             SmartReport.Suggestion(.caches, groups: cleanup.groups),
             SmartReport.Suggestion(.logs, groups: cleanup.groups),
-            SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [], copySelection: copySelection)
+            copies
         ].filter { !$0.files.isEmpty }
         try CarePacing.checkpoint()
         return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,

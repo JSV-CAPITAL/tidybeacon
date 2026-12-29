@@ -153,6 +153,7 @@ public extension Scanner {
                   leftovers: Leftovers = Leftovers(), catalog: AppCatalog = AppCatalog(), brew: BrewUpdates? = nil,
                   malware: MalwareScanner? = nil,
                   trash: TrashInventory? = nil, history: ActivityHistory? = nil, advancedStorage: AdvancedStorage? = nil,
+                  xcodeIsBusy: @Sendable () -> Bool = XcodeStorage.isBusy,
                   isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
                   processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
@@ -211,6 +212,10 @@ public extension Scanner {
         if tools.contains(.files), smart.files == nil { record(.noFolders(.files, smart)) }
         if tools.contains(.duplicates), smart.duplicates == nil { record(.noFolders(.duplicates, smart)) }
         if tools.contains(.similar) { record(.similar(smart, enabled: true)) }
+        if reviewing, tools.contains(.developer), !smart.xcode.isEmpty, !xcodeIsBusy() {
+            preview(.xcode, smart.xcode.compactMap { SmartCleanup.Entry.tool($0) })
+            try CarePacing.checkpoint()
+        }
 
         // Failures in an optional inventory must not discard successful reviews.
         if !reviewing, tools.contains(.browser) { try checkBrowsers() }
@@ -325,7 +330,7 @@ public extension Scanner {
         if let previous, tools.isDisjoint(with: [.cleanup, .files, .duplicates, .similar, .developer, .browser, .mail, .advanced]) {
             cleanup = previous.cleanup
         } else {
-            let xcodeBusy = !smart.xcode.isEmpty && (tools.contains(.developer) ? XcodeStorage.isBusy() : checks[.developer]?.status == .unavailable)
+            let xcodeBusy = !smart.xcode.isEmpty && (tools.contains(.developer) ? xcodeIsBusy() : checks[.developer]?.status == .unavailable)
             if tools.contains(.developer) {
                 record(xcodeBusy ? CareCheck(.developer, .unavailable, "Quit Xcode and finish builds, then retry to include build data.")
                                   : .developer(smart))

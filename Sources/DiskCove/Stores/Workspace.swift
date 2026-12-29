@@ -126,6 +126,9 @@ final class Workspace {
     var pendingReview: Report?
     var plan: TrashPlan?
     var toolRequest: ToolRequest?
+    var remainingCapacity: Int {
+        max(0, BulkCleanup.capacity - (history?.remaining.reduce(0) { $0 + $1.remaining } ?? 0))
+    }
     var cleanupRetries: [CleanupRetry] { history?.cleanupRetries ?? [] }
     private(set) var blockingApps = [UUID: String]()
     private(set) var history: ActivityHistory?
@@ -809,8 +812,14 @@ final class Workspace {
                         case .check(let reading):
                             self.previewChecks.append(reading)
                         case .review(let section):
-                            if !self.deepChecks.isEmpty && !self.recheckingPreview && !self.stoppingSmartScan {
-                                self.previewSections.append(section)
+                            if !self.deepChecks.isEmpty && !self.stoppingSmartScan {
+                                if let index = self.previewSections.firstIndex(where: { $0.id == section.id }) {
+                                    if section.items.count > self.previewSections[index].items.count {
+                                        self.previewSections[index] = section
+                                    }
+                                } else {
+                                    self.previewSections.append(section)
+                                }
                             }
                         case .space(let reading):
                             if reading.files > (self.previewSpace?.files ?? 0) { self.previewSpace = reading }
@@ -915,12 +924,23 @@ final class Workspace {
         phase = message
     }
 
-    private func prepareJournal(_ total: Int) async -> CleanupJournal? {
+    private(set) var canPauseCleanup = false
+
+    private func prepareJournal(_ total: Int, files: TrashPlan? = nil, request: ToolRequest? = nil) async -> CleanupJournal? {
         await loadHistory()
         let source = page.rawValue
-        let journal = await Task.detached(priority: .userInitiated) { [history] in
-            try? history?.startBatch(source: source, planned: total)
+        let journal = await Task.detached(priority: .userInitiated) { [history] () -> CleanupJournal? in
+            do {
+                let bulk: BulkCleanup?
+                if let files, files.supportsResume {
+                    guard total <= BulkCleanup.capacity else { return nil }
+                    bulk = try BulkCleanup(groups: CleanupRetry.trash(files, results: nil), planned: total)
+                } else { bulk = try request?.checkpoint() }
+                let resume = request?.retry.flatMap { $0.remaining ? $0.group : nil }
+                return try history?.startBatch(source: source, planned: total, bulk: bulk, resuming: resume)
+            } catch { return nil }
         }.value
+        canPauseCleanup = journal?.resumable == true && (request?.bulkCount ?? total) == total
         if journal == nil {
             operationStop = nil
             moving = false
@@ -929,7 +949,7 @@ final class Workspace {
             updatingApps = false
             moveTotal = nil
             startedAt = nil
-            error = "Couldn’t start the cleanup log. No changes were made. Check Activity, free space and access to Application Support."
+            error = "Couldn’t save the cleanup review. Nothing changed. Check Activity and free space, or rescan and choose fewer items. Up to 4,096 untouched items can be saved."
         }
         return journal
     }
@@ -953,9 +973,9 @@ final class Workspace {
         operationStop = stop
         beginOperation("Moving \(total.formatted()) \(total == 1 ? "file" : "files") to Trash", total: total)
         Task {
-            guard let journal = await prepareJournal(total) else { return }
+            guard let journal = await prepareJournal(total, files: plan) else { return }
             let (results, holders) = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                let stopping: @Sendable () -> Bool = { journal.failed || stop.withLock { $0 } }
+                let stopping: @Sendable () -> Bool = { journal.shouldPause || stop.withLock { $0 } }
                 let checks = FileUseChecks(shouldStop: stopping) { [self] in
                     Task { @MainActor in
                         guard operationStop != nil, !stopping() else { return }
@@ -990,27 +1010,48 @@ final class Workspace {
         }
     }
 
-    func reviewSkippedItems(_ group: CleanupRetry) {
-        guard !locked, rulesAreCurrent(), cleanupRetries.contains(where: { $0.id == group.id }) else { return }
+    func dismissRemaining(_ id: UUID) {
+        guard !locked, let history else { return }
+        beginOperation("Forgetting remaining selection")
+        Task {
+            self.history = await history.dismissingRemaining(id)
+            moving = false
+        }
+    }
+
+    private func available(_ group: CleanupRetry, remaining: Bool) -> Bool {
+        if remaining { return history?.containsRemaining(group) == true }
+        return cleanupRetries.contains { $0.id == group.id && Set(group.items.map(\.id)).isSubset(of: $0.items.map(\.id)) }
+    }
+
+    func reviewSkippedItems(_ group: CleanupRetry, remaining: Bool = false) {
+        guard !locked, rulesAreCurrent(), available(group, remaining: remaining) else { return }
         let folders = maintenance.folders
         runScan(.activity) { [history, applications, ignored] _, progress in
+            if remaining {
+                progress("Rechecking remaining items and retained copies", 0)
+                let review = try group.review(ignoring: ignored, history: history, applications: applications,
+                                              isRunning: appIsRunning, isKnown: appIsKnown,
+                                              xcodeIsBusy: xcodeIsBusy, smartFolders: folders)
+                return review.map { (review: $0, blocker: nil as CleanupBlocker?) }
+            }
             progress("Rechecking skipped items and file use", 0)
             return try group.checkedReview(ignoring: ignored, history: history, applications: applications,
                                            isRunning: appIsRunning, isKnown: appIsKnown,
                                            xcodeIsBusy: xcodeIsBusy, smartFolders: folders)
         } receive: { [self] checked in
             guard page == .activity, rulesAreCurrent(), !reviewing else { return }
-            guard cleanupRetries.contains(where: { $0.id == group.id }) else {
+            guard available(group, remaining: remaining) else {
                 error = "This reminder expired or was resolved. Run a new scan in the original tool."
                 return
             }
             guard let checked else {
-                let next = !group.canRescanPaths ? "Check the original tool and try again."
+                let next = remaining || !group.canRescanPaths ? "Check the original tool and try again."
                     : "Use Rescan Paths to start a new selection or run a fresh scan in the original tool."
                 error = "No items are ready. They may still be busy, changed or protected. \(next) Nothing was moved."
                 return
             }
-            toolRequest = .review(checked.review, for: group, smartFolders: folders, blocker: checked.blocker)
+            toolRequest = .review(checked.review, for: group, smartFolders: folders, blocker: checked.blocker, remaining: remaining)
         }
     }
 
@@ -1024,7 +1065,7 @@ final class Workspace {
                                     ignoring: ignored, smartFolders: folders)
         } receive: { [self] report in
             guard page == .activity, rulesAreCurrent(), !reviewing else { return }
-            guard cleanupRetries.contains(where: { $0.id == group.id }) else {
+            guard available(group, remaining: false) else {
                 error = "This reminder expired or was resolved. Run a new scan in the original tool."
                 return
             }
@@ -1044,10 +1085,8 @@ final class Workspace {
             error = "Review the blocking app and confirm again. Nothing was changed."
             return
         }
-        if let retry = request.retry, !cleanupRetries.contains(where: {
-            $0.id == retry.id && retry.records.isSubset(of: $0.items.map(\.id))
-        }) || retry.smartFolders.map({ $0 != maintenance.folders }) == true {
-            error = "The skipped items changed. Review Activity again."
+        if let retry = request.retry, !available(retry.group, remaining: retry.remaining) || retry.smartFolders.map({ $0 != maintenance.folders }) == true {
+            error = "The saved selection changed. Review Activity again."
             return
         }
         if request.conflicts(with: ignored) {
@@ -1058,6 +1097,10 @@ final class Workspace {
         switch request.action {
         case .retryFiles(let plan, _): total = plan.files.count
         case .smart(let plan):
+            if request.splitRequired {
+                error = "For more than 100 cleanup items, review maintenance and updates separately."
+                return
+            }
             guard care != nil, plan.updates?.items.allSatisfy(eligibleUpgrades.contains) != false,
                   plan.helpers.allSatisfy(eligibleHelpers.contains),
                   Set(plan.updates?.items.map(\.id) ?? []) == selectedUpgrades,
@@ -1111,7 +1154,7 @@ final class Workspace {
         Task {
             let journal: CleanupJournal?
             if let total {
-                guard let log = await prepareJournal(total) else { return }
+                guard let log = await prepareJournal(total, request: request) else { return }
                 journal = log
             } else { journal = nil }
             if let queue = request.updateQueue {
@@ -1133,7 +1176,7 @@ final class Workspace {
                         count = number
                     }
                 }
-                let stopping: @Sendable () -> Bool = { journal?.failed == true || stop?.withLock { $0 } == true }
+                let stopping: @Sendable () -> Bool = { journal?.shouldPause == true || stop?.withLock { $0 } == true }
                 let record: @Sendable (ActivityRecord) -> Void = { result in
                     journal?.record(result)
                 }
@@ -1282,7 +1325,7 @@ final class Workspace {
             guard let journal = await prepareJournal(selection.count) else { return }
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
                 FileUseChecks.$current.withValue(FileUseChecks()) {
-                    selection.execute(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } }, record: journal.record) { number, message in
+                    selection.execute(ignoring: ignored, shouldStop: { journal.shouldPause || stop.withLock { $0 } }, record: journal.record) { number, message in
                         Task { @MainActor in
                             guard permanentlyDeleting, !stop.withLock({ $0 }), number >= count else { return }
                             phase = message
@@ -1309,6 +1352,7 @@ final class Workspace {
                         journal: CleanupJournal? = nil, followUpID: UUID? = nil, request: ToolRequest? = nil,
                         trashPlan: TrashPlan? = nil) async {
         operationStop = nil
+        canPauseCleanup = false
         phase = "Saving activity"
         moveTotal = nil
         count = -1

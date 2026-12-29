@@ -43,7 +43,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
     public struct Item: Identifiable, Sendable, Codable {
         public let id: UUID
         public let url: URL
-        public let reason: FileUseFailure
+        public let reason: FileUseFailure?
         fileprivate let identity: Data?
         fileprivate let support: Stamp?
         fileprivate let receiptID: UUID?
@@ -93,6 +93,24 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return kept.items.isEmpty ? nil : kept
     }
 
+    var isUnattempted: Bool {
+        guard !items.isEmpty, items.allSatisfy({ $0.reason == nil }) else { return false }
+        switch source {
+        case .files: return items.allSatisfy { $0.identity?.count == 32 }
+        case .trash(let category, _):
+            return items.allSatisfy { $0.regular?.file.url == $0.url && ($0.regular?.keeper != nil) == (category == .copies) }
+        case .app, .restore: return false
+        }
+    }
+
+    public var pages: [Self] {
+        stride(from: 0, to: count, by: BulkCleanup.batchLimit).map { start in
+            var page = self
+            page.items = Array(items.dropFirst(start).prefix(BulkCleanup.batchLimit))
+            return page
+        }
+    }
+
     public func selecting(_ id: UUID) -> Self? {
         guard let item = items.first(where: { $0.id == id }) else { return nil }
         var selection = self
@@ -108,14 +126,16 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return byPath
     }
 
-    private init?(source: Source, failures: [String: ActivityRecord], selection: [ToolItem] = [],
+    private init?(source: Source, failures: [String: ActivityRecord]?, selection: [ToolItem] = [],
                   app: InstalledApp? = nil, receipts: [TrashRecovery] = [], regular: [TrashRetry] = []) {
         var items = [Item]()
         var first = Date.distantFuture
         func append(_ url: URL, identity: Data? = nil, receiptID: UUID? = nil, hint: TrashRetry? = nil) {
-            guard let failure = failures[url.path], let reason = failure.fileUseFailure else { return }
-            first = min(first, failure.date)
-            items.append(Item(id: failure.id, url: url, reason: reason, identity: identity,
+            // A nil failure map captures unattempted identities, never a failed or approved action.
+            let failure = failures?[url.path]
+            guard failures == nil || failure?.fileUseFailure != nil else { return }
+            first = min(first, failure?.date ?? .now)
+            items.append(Item(id: failure?.id ?? UUID(), url: url, reason: failure?.fileUseFailure, identity: identity,
                               support: app?.cacheParents[url]?.support, receiptID: receiptID, regular: hint))
         }
         for item in selection {
@@ -130,15 +150,15 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         expires = first.addingTimeInterval(Self.lifetime)
     }
 
-    public static func files(_ tool: Tool, _ selection: [ToolItem], results: [ActivityRecord]) -> [Self] {
-        [Self(source: .files(tool), failures: skipped(results, kind: .trash), selection: selection)].compactMap { $0 }
+    public static func files(_ tool: Tool, _ selection: [ToolItem], results: [ActivityRecord]?) -> [Self] {
+        [Self(source: .files(tool), failures: results.map { skipped($0, kind: .trash) }, selection: selection)].compactMap { $0 }
     }
 
-    public static func trash(_ plan: TrashPlan, smart: Bool = false, results: [ActivityRecord]) -> [Self] {
-        let failures = skipped(results, kind: .trash)
-        guard !failures.isEmpty else { return [] }
+    public static func trash(_ plan: TrashPlan, smart: Bool = false, results: [ActivityRecord]?) -> [Self] {
+        let failures = results.map { skipped($0, kind: .trash) }
+        guard failures?.isEmpty != true else { return [] }
         var groups = [TrashRetry.Category: [TrashRetry]]()
-        for file in plan.files where failures[file.url.path] != nil {
+        for file in plan.files where failures == nil || failures?[file.url.path] != nil {
             guard let category = plan.retryCategory(for: file),
                   let hint = TrashRetry(file, category: category, plan: plan) else { continue }
             groups[category, default: []].append(hint)
@@ -148,7 +168,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         }.sorted { $0.title < $1.title }
     }
 
-    public static func smart(_ plan: SmartCleanup.Plan, results: [ActivityRecord]) -> [Self] {
+    public static func smart(_ plan: SmartCleanup.Plan, results: [ActivityRecord]?) -> [Self] {
         let tools = plan.sections.flatMap { section -> [Self] in
             switch section.id {
             case .advanced: files(.advanced, section.items.compactMap(\.tool), results: results)
@@ -198,7 +218,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
             guard seen.count < 500, group.expires > now, groupIDs.insert(group.id).inserted else { return nil }
             var kept = group
             kept.items = group.items.filter { item in
-                guard seen.count < 500, let record = latest[item.url.path], record.failed, record.id == item.id,
+                guard seen.count < 500, item.reason != nil, let record = latest[item.url.path], record.failed, record.id == item.id,
                       record.date <= now, group.expires <= record.date.addingTimeInterval(lifetime) else { return false }
                 if case .restore = group.source {
                     guard record.kind == .restore, let id = item.receiptID, receipts[id] == item.url else { return false }

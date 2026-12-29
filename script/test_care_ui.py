@@ -12,7 +12,7 @@ from release import harness, interrupted, preflight, require
 
 
 def build(run, work, baseline):
-    debug = run / ("build45" if baseline else "build") / "out"
+    debug = run / ("build46" if baseline else "build") / "out"
     products = debug / "Products/Debug"
     objects = debug / "Intermediates.noindex/TidyBeacon.build/Debug/TidyBeacon-p.build/Objects-normal/arm64"
     parts = sorted(p for p in objects.glob("*.o") if p.name != "DiskCoveApp.o")
@@ -54,7 +54,7 @@ def measure(run, binary, load):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.45 debug products in build45")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.46 debug products in build46")
     parser.add_argument("--compare", action="store_true", help="Alternate both builds, with and without the worker")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
@@ -75,7 +75,7 @@ if __name__ == "__main__":
             for baseline, load in cases:
                 preflight()
                 executable = binaries[baseline]
-                print(f"build={'build45' if baseline else 'build'} sample={attempt} "
+                print(f"build={'build46' if baseline else 'build'} sample={attempt} "
                       f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
                       f"domain={executable.name}", flush=True)
                 measure(root, executable, load)

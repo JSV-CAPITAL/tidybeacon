@@ -9,6 +9,7 @@ final class HelperRegistrationTests: XCTestCase {
         var registrations = 0
         var removals = 0
         var fails = false
+        var repairing = false
         var afterRegistration = HelperRegistration.State.pending
 
         func service(_ helper: BackgroundProtection) -> HelperRegistration {
@@ -17,7 +18,7 @@ final class HelperRegistrationTests: XCTestCase {
                 if self.fails { throw CocoaError(.featureUnsupported) }
                 self.state = self.afterRegistration
             }, unregister: {
-                XCTAssertEqual(helper.mode, .off)
+                XCTAssertEqual(helper.mode, self.repairing ? .paused : .off)
                 self.removals += 1
                 if self.fails { throw CocoaError(.featureUnsupported) }
                 self.state = .unregistered
@@ -70,12 +71,73 @@ final class HelperRegistrationTests: XCTestCase {
         simulator.state = .unregistered
         simulator.fails = true
         XCTAssertThrowsError(try control.enable(confirmed: true))
-        XCTAssertEqual(worker.mode, .off)
+        XCTAssertEqual(worker.mode, .paused)
+        XCTAssertEqual(simulator.registrations, 0)
         simulator.state = .pending
         try control.enable(confirmed: true)
         do { try await control.disable(); XCTFail("Unregister should fail") } catch {}
         XCTAssertEqual(worker.mode, .off)
         XCTAssertEqual(simulator.removals, 1)
+    }
+
+    @MainActor
+    func testRepairRequiresApprovalPreservesHistoryAndWaitsForNewReport() async throws {
+        let home = try fixture()
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"),
+                                                withIntermediateDirectories: true)
+        let worker = BackgroundProtection(home: home)
+        let simulator = Simulator()
+        simulator.repairing = true
+        simulator.afterRegistration = .approved
+        let control = simulator.service(worker)
+        try await control.repair(confirmed: false)
+        XCTAssertEqual(simulator.registrations, 0)
+        try control.enable(confirmed: true)
+        var box = AlertInbox()
+        box.warnOnDiskLoss = true
+        box.keepDiskHistory = true
+        box.afterQuit = true
+        try worker.saveInbox(box, replacing: nil)
+        let volume = UUID()
+        let date = Date.now - 3600
+        func sample(_ step: Int) throws {
+            try worker.check(preferences: [:], now: date + Double(step * 900),
+                             freeBytes: Int64(100 - step * 5) * 1_073_741_824, volume: volume,
+                             totalBytes: 500_000_000_000, thermal: .nominal,
+                             scanner: MalwareScanner(home: home, bin: home.appending(path: "absent"))) { _, _ in
+                XCTFail()
+                return .init()
+            }
+        }
+        try sample(0)
+        try sample(1)
+        let alerts = try XCTUnwrap(worker.inbox())
+        XCTAssertEqual(worker.status?.compatible, true)
+        try await control.repair(confirmed: false)
+        XCTAssertEqual(simulator.removals, 0)
+        try await control.repair(confirmed: true)
+        XCTAssertEqual(worker.mode, .enabled)
+        XCTAssertEqual(worker.status?.compatible, false)
+        XCTAssertEqual(worker.status?.diskHistory().first?.event.status, .interrupted)
+        XCTAssertEqual(try worker.inbox(), alerts)
+        XCTAssertEqual(simulator.removals, 1)
+        try sample(2)
+        XCTAssertEqual(worker.status?.compatible, true)
+        XCTAssertNil(worker.status?.disk?.warning)
+        simulator.afterRegistration = .pending
+        try await control.repair(confirmed: true)
+        XCTAssertEqual(worker.mode, .paused)
+        XCTAssertEqual(worker.status?.diskHistory().count, 1)
+        simulator.state = .approved
+        simulator.fails = true
+        do { try await control.repair(confirmed: true); XCTFail() } catch {}
+        XCTAssertEqual(worker.mode, .paused)
+        XCTAssertEqual(worker.status?.diskHistory().count, 1)
+        XCTAssertEqual(try worker.inbox()?.afterQuit, true)
+        simulator.state = .unregistered
+        do { try await control.repair(confirmed: true); XCTFail() } catch {}
+        XCTAssertEqual(worker.mode, .paused)
+        XCTAssertEqual(worker.status?.diskHistory().count, 1)
     }
 
     @MainActor

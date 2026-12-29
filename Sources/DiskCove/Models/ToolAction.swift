@@ -8,9 +8,8 @@ struct ToolRequest: Identifiable, Sendable {
 
     struct Retry: Sendable {
         let group: CleanupRetry
+        let remaining: Bool
         let blocker: CleanupBlocker?
-        var id: UUID { group.id }
-        var records: Set<UUID> { Set(group.items.map(\.id)) }
         var total: Int { group.count }
         let reviewed: Int
         let smartFolders: [URL]?
@@ -78,7 +77,7 @@ struct ToolRequest: Identifiable, Sendable {
 
 extension ToolRequest {
     static func review(_ review: CleanupRetry.Review, for group: CleanupRetry, smartFolders: [URL],
-                       blocker: CleanupBlocker? = nil) -> Self {
+                       blocker: CleanupBlocker? = nil, remaining: Bool = false) -> Self {
         let action: Action
         var roots: [URL]?
         switch review {
@@ -97,12 +96,37 @@ extension ToolRequest {
             case .xcode: action = .xcode(items)
             }
         }
-        return Self(action: action, retry: Retry(group: group, blocker: blocker,
+        return Self(action: action, retry: Retry(group: group, remaining: remaining, blocker: blocker,
                                                 reviewed: review.count, smartFolders: roots))
+    }
+
+    var bulkCount: Int {
+        guard retry == nil else { return 0 }
+        switch action {
+        case .smart(let plan): return plan.cleanup?.count ?? 0
+        case .browser(let items), .xcode(let items), .advanced(let items), .ai(let items),
+             .mail(let items): return items.count
+        default: return 0
+        }
+    }
+
+    var splitRequired: Bool {
+        guard case .smart(let plan) = action else { return false }
+        return bulkCount > BulkCleanup.batchLimit && bulkCount < plan.count
+    }
+
+    func checkpoint() throws -> BulkCleanup? {
+        guard bulkCount > 1 else { return nil }
+        guard bulkCount <= BulkCleanup.capacity else { throw CocoaError(.fileWriteOutOfSpace) }
+        return try BulkCleanup(groups: reviewGroups(for: nil), planned: bulkCount)
     }
 
     func skippedItems(in results: [ActivityRecord]) -> [CleanupRetry] {
         guard results.contains(where: { $0.fileUseFailure != nil }) else { return [] }
+        return reviewGroups(for: results)
+    }
+
+    private func reviewGroups(for results: [ActivityRecord]?) -> [CleanupRetry] {
         switch action {
         case .retryFiles(let plan, let smart): return CleanupRetry.trash(plan, smart: smart, results: results)
         case .browser(let items): return CleanupRetry.files(.browser, items, results: results)
@@ -112,10 +136,10 @@ extension ToolRequest {
         case .mail(let items): return CleanupRetry.files(.mail, items, results: results)
         case .leftovers(let items): return CleanupRetry.files(.leftovers, items, results: results)
         case .uninstall(let app, let extras):
-            guard let plan = AppPlan([app], extras: extras) else { return [] }
+            guard let results, let plan = AppPlan([app], extras: extras) else { return [] }
             return CleanupRetry.apps(plan, results: results)
-        case .manageApps(let plan): return CleanupRetry.apps(plan, results: results)
-        case .restore(let files): return CleanupRetry.restore(files, results: results)
+        case .manageApps(let plan): return results.map { CleanupRetry.apps(plan, results: $0) } ?? []
+        case .restore(let files): return results.map { CleanupRetry.restore(files, results: $0) } ?? []
         case .smart(let plan):
             guard let cleanup = plan.cleanup else { return [] }
             return CleanupRetry.smart(cleanup, results: results)

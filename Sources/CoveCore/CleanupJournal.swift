@@ -29,6 +29,9 @@ struct PendingMove: Codable {
     // then bind the normal recovery ticket to its new name and current stamp.
     func reconcile(home: URL, ignoring ignored: IgnoreList, date: Date,
                    entries: inout [ActivityRecord]) -> InterruptedCleanup.Outcome {
+        // Some folder moves have no recoverable tree. Keep them out of both queues
+        // after interruption, but never infer a restore ticket from a path.
+        if mode & S_IFMT == S_IFDIR && moving.tree == nil { return .uncertain }
         guard let prior = TrashRecovery.reopen(moving, path: path, home: home),
               prior.original.lastPathComponent == moving.name, !prior.isIgnored(by: ignored),
               let parent = directoryInfo(prior.original.deletingLastPathComponent()),
@@ -62,6 +65,7 @@ public final class CleanupJournal: Sendable {
         let source: String
         let date: Date
         let planned: Int
+        var bulk: BulkCleanup? = nil
     }
 
     let header: Header
@@ -70,10 +74,21 @@ public final class CleanupJournal: Sendable {
     public var failed: Bool { state.withLock { $0.stamp == nil } }
     public var count: Int { state.withLock { $0.count } }
 
-    init(file: SupportFile, source: String, planned: Int) throws {
+    public var resumable: Bool { header.bulk != nil || continuing }
+    private let continuing: Bool
+
+    public var shouldPause: Bool {
+        guard !failed else { return true }
+        guard resumable else { return false }
+        if FileUseChecks.current?.timedOut == true { return true }
+        return (header.bulk?.planned ?? 0) > BulkCleanup.batchLimit && count >= BulkCleanup.batchLimit
+    }
+
+    init(file: SupportFile, source: String, planned: Int, bulk: BulkCleanup? = nil, continuing: Bool = false) throws {
         guard planned > 0, !source.isEmpty, source.utf8.count <= 128 else { throw SupportFile.Failure.storage }
         self.file = file
-        header = Header(id: UUID(), source: source, date: .now, planned: planned)
+        self.continuing = continuing
+        header = Header(id: UUID(), source: source, date: .now, planned: planned, bulk: bulk)
         state = OSAllocatedUnfairLock(initialState: (try file.write(Self.line(header), replacing: nil), 0))
     }
 
@@ -81,6 +96,13 @@ public final class CleanupJournal: Sendable {
         var data = try JSONEncoder().encode(value)
         data.append(10)
         return data
+    }
+
+    func prepareFolder(_ item: ToolItem) throws {
+        guard let parent = directoryInfo(item.url.deletingLastPathComponent()),
+              let before = directoryInfo(item.url), item.isCurrent() else { throw SupportFile.Failure.stale }
+        try prepare(item.url, before: before, parent: parent)
+        guard item.isCurrent() else { throw SupportFile.Failure.stale }
     }
 
     func prepare(_ source: URL, before: stat, parent: stat, tree: Data? = nil, app: AppRecovery? = nil,

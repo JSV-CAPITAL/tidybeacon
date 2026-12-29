@@ -40,10 +40,13 @@ public struct SmartCleanup: Sendable {
     }
 
     public struct Section: Identifiable, Sendable {
+        public static let pageSize = 64
         public let id: Category
         public let items: [Entry]
         public let bytes: Int64
         let home: URL
+        // Early copies need the original roots even while the final plan is unavailable.
+        var copyRoots: [(url: URL, stamp: Stamp)] = []
     }
 
     public let sections: [Section]
@@ -99,7 +102,7 @@ public struct SmartCleanup: Sendable {
             switch group.id {
             case .caches: category = .caches
             case .logs: category = .logs
-            case .copies: category = smart.coverage.count == 1 && smart.downloads != nil ? .copies : .personalCopies
+            case .copies: category = Self.copyCategory(smart.coverage, downloads: smart.downloads)
             default: continue
             }
             try append(category, Entry.files(group.files, keeping: group.keepers))
@@ -128,6 +131,10 @@ public struct SmartCleanup: Sendable {
         bytes = sections.reduce(0) { $0 + $1.bytes }
     }
 
+    static func copyCategory(_ coverage: [SmartReport.Folder], downloads: Report?) -> Category {
+        coverage.count == 1 && downloads != nil ? .copies : .personalCopies
+    }
+
     public func plan(selecting selection: Set<URL>) -> Plan? {
         guard !selection.isEmpty else { return nil }
         var files = Set<URL>()
@@ -144,7 +151,9 @@ public struct SmartCleanup: Sendable {
                 plans.append(plan)
             }
             if section.id == .installers { installers.formUnion(items.map(\.url)) }
-            groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: section.home))
+            let comparing = section.id == .copies || section.id == .personalCopies
+            groups.append(Section(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: section.home,
+                                  copyRoots: comparing ? smart.duplicates?.folders ?? [] : []))
         }
         guard groups.reduce(0, { $0 + $1.items.count }) == selection.count else { return nil }
         if !files.isEmpty {

@@ -53,6 +53,7 @@ public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
 public final class FileUseChecks: Sendable {
     @TaskLocal public static var current: FileUseChecks?
     private let stalled = OSAllocatedUnfairLock(initialState: false)
+    public var timedOut: Bool { stalled.withLock { $0 } }
     private let holders = OSAllocatedUnfairLock(initialState: [String: (pid: pid_t, checked: Date)]())
     private let stop: @Sendable () -> Bool
     private let progress: @Sendable () -> Void

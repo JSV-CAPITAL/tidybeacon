@@ -186,7 +186,15 @@ public struct SpaceInventory: Sendable {
         }
     }
 
+    /// Background totals have stricter coverage requirements and never build a file index.
+    struct AggregateLimit {
+        let root: Stamp
+        let entries: Int
+        let deadline: ContinuousClock.Instant
+    }
+
     init(_ url: URL, home: URL, rules: IgnoreList, volumeRoot: URL? = nil, detailBudget: Int = 128 * 1024 * 1024,
+         aggregate: AggregateLimit? = nil,
          tracking: TrackedFolder? = nil, incident: StorageTimeline.Event? = nil,
          preview: (@Sendable (ScanPreview) -> Void)? = nil,
          progress: @Sendable (String, Int) -> Void) throws {
@@ -197,6 +205,10 @@ public struct SpaceInventory: Sendable {
               let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeURLKey, .volumeUUIDStringKey,
                                                              .volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
               values.volumeIsLocal == true else { throw Failure.inaccessible }
+        if let aggregate {
+            guard Stamp(info) == aggregate.root, info.st_uid == getuid(), info.st_dev == directoryInfo(home)?.st_dev
+            else { throw Failure.changed }
+        }
         if incident != nil {
             guard let local = directoryInfo(home), local.st_dev == info.st_dev,
                   !url.path.hasPrefix("/Volumes/") else { throw Failure.differentVolume }
@@ -213,7 +225,7 @@ public struct SpaceInventory: Sendable {
            total >= free, free >= 0 { used = Int64(total - free) }
         else { used = nil }
         var walk = Walk(device: info.st_dev, home: home, incident: incident, rules: rules, hasRules: !rules.paths.isEmpty,
-                        volume: wholeVolume, budget: detailBudget, tracking: tracking, preview: preview)
+                        volume: wholeVolume, budget: detailBudget, tracking: tracking, preview: preview, aggregate: aggregate)
         let parts = url.pathComponents
         let rootCategory = parts.indices.dropFirst(wholeVolume ? parts.count : 1).reduce(nil as SpaceCategory?) {
             SpaceCategory.folder(parts[$1], in: parts[$1 - 1], parent: $0)
@@ -300,6 +312,7 @@ private struct Walk {
     var budget: Int
     let tracking: TrackedFolder?
     let preview: (@Sendable (ScanPreview) -> Void)?
+    let aggregate: SpaceInventory.AggregateLimit?
     var measuredFiles = 0
     var nextPreview = ContinuousClock.Instant.now
     private static let owner = getuid()
@@ -372,10 +385,12 @@ private struct Walk {
         defer { closedir(stream) }
         var current = stat()
         guard fstat(fd, &current) == 0, current.st_dev == device, current.st_ino == expected.st_ino else { return nil }
+        if aggregate != nil && Stamp(current) != Stamp(expected) { throw SpaceInventory.Failure.changed }
         var result = Node(name: url.lastPathComponent, children: [])
         var eligible: Bool?
         while true {
             try Task.checkCancellation()
+            if let aggregate, ContinuousClock.now >= aggregate.deadline { throw SpaceInventory.Failure.tooMany }
             errno = 0
             guard let next = readdir(stream) else {
                 if errno != 0 { skip(url) }
@@ -386,6 +401,7 @@ private struct Walk {
             guard let name = component else { skip(url); continue }
             if name == "." || name == ".." { continue }
             examined += 1
+            if let aggregate, examined > aggregate.entries { throw SpaceInventory.Failure.tooMany }
             if examined.isMultiple(of: 4096) { progress("Measuring storage", examined) }
             if hasRules && rules.contains(url.appending(component: name, directoryHint: .notDirectory)) {
                 ignored += 1
@@ -397,16 +413,21 @@ private struct Walk {
                 continue
             }
             guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else {
+                if aggregate != nil { throw SpaceInventory.Failure.inaccessible }
                 ambiguous += 1
                 snapshot.partial = true
                 continue
             }
             let child: Node
+            if aggregate != nil, info.st_uid != Self.owner { throw SpaceInventory.Failure.inaccessible }
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 // macOS exposes the startup Data tree twice through firmlinks.
                 if name == "Volumes" && (url.path == "/" || url.path == "/System") { continue }
-                if [".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100"].contains(name) { continue }
+                if [".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100"].contains(name) {
+                    if aggregate != nil { throw SpaceInventory.Failure.inaccessible }
+                    continue
+                }
                 let folderURL = url.appending(component: name, directoryHint: .isDirectory)
                 if (depth <= 1 && url.lastPathComponent == "Users" && name != "Shared" && info.st_uid != getuid() &&
                     (volume || url.path == "/Users")) || (depth <= 2 && Self.restricted.contains(folderURL.path)) ||
@@ -428,10 +449,17 @@ private struct Walk {
                 }
                 guard nested.count > 0 else { continue }
                 child = nested
-                if depth > 0 && depth < SpaceInventory.folderDepth {
+                if aggregate == nil && depth > 0 && depth < SpaceInventory.folderDepth {
                     folders.consider(nested, in: url)
                 }
             case S_IFREG:
+                if aggregate != nil {
+                    guard info.st_nlink == 1, info.st_blocks >= 0, info.st_blocks <= (Int64.max - result.allocated) / 512
+                    else { throw SpaceInventory.Failure.inaccessible }
+                    result.allocated += info.st_blocks * 512
+                    result.count += 1
+                    continue
+                }
                 if tracking != nil, info.st_nlink != 1 || info.st_uid != Self.owner {
                     ambiguous += 1
                     snapshot.partial = true
@@ -476,6 +504,7 @@ private struct Walk {
             guard child.allocated <= Int64.max - result.allocated else { throw SpaceInventory.Failure.changed }
             result.count += child.count
             result.allocated += child.allocated
+            if aggregate != nil { continue }
             // Keep measuring after the index budget fills. A focused scan can expand a summarized folder.
             if depth > 0 {
                 if budget < 0 { continue }
@@ -485,6 +514,9 @@ private struct Walk {
                 guard (result.children?.count ?? 0) < 100_000 else { throw SpaceInventory.Failure.tooMany }
             }
             result.children?.append(child)
+        }
+        if aggregate != nil {
+            guard fstat(fd, &current) == 0, Stamp(current) == Stamp(expected) else { throw SpaceInventory.Failure.changed }
         }
         if depth == 0 && budget < 0 {
             for index in 0..<(result.children?.count ?? 0) where result.children?[index].children != nil {

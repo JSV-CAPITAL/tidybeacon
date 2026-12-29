@@ -349,6 +349,7 @@ public struct AdvancedStorage: Sendable {
                 } else if kind == nil {
                     recovery = try TrashRecovery.recordFolder(item, home: home, move: moveFolder)
                 } else {
+                    try CleanupJournal.current?.prepareFolder(item)
                     _ = try moveFolder(url)
                     recovery = nil
                 }
