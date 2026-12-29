@@ -133,7 +133,9 @@ private struct StorageEventCard: View {
             Text("Aim for another \(bytes(amount)) to reach today’s reserve, rounded up to whole MB. Moving files to Trash alone does not free this space.")
             Button("Plan Cleanup…") {
                 let current = Disk()
-                guard background?.matches(current?.reading, volume: current?.volume) == true else { metrics.refresh(); return }
+                guard let current, background?.matches(current.reading, volume: current.volume) == true,
+                      reserve == metrics.health.reserve, reserve.shortfall(free: current.available, total: current.total) == amount
+                else { metrics.refresh(); return }
                 dismiss()
                 workspace.settingGoal = true
             }.disabled(workspace.locked)
@@ -165,7 +167,7 @@ private struct StorageEventCard: View {
         if background != nil && measured == nil {
             Text("No helper folder totals for this interval. Showing any available live Storage readings. Choose folders in Alert Inbox to measure future drops after quit.").foregroundStyle(.secondary)
         } else if measured != nil && !report.gaps.isEmpty {
-            Text("A missing sample can mean access was limited, a folder changed, or a time or entry limit was reached. Only complete measurements are kept.").foregroundStyle(.secondary)
+            Text("A new measurement can check coverage for the future. It cannot fill gaps in this drop.").foregroundStyle(.secondary)
         }
         if let net = report.net, let unexplained = report.unexplained {
             HStack {
@@ -183,6 +185,9 @@ private struct StorageEventCard: View {
             DisclosureGroup("Coverage gaps (\(report.gaps.count))") {
                 ForEach(report.gaps) { gap in
                     LabeledContent(gap.id.name, value: gap.reason)
+                    if measured != nil {
+                        CoverageRetry(metrics: metrics, folder: gap.id).disabled(workspace.locked)
+                    }
                 }
             }
         }

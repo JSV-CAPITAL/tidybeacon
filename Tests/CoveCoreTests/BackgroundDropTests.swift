@@ -94,13 +94,30 @@ final class BackgroundDropTests: XCTestCase {
         let root = TrackedFolder.worktrees.location(in: home)
         try Data([1]).write(to: root.appending(path: "one"))
         try Data([2]).write(to: root.appending(path: "two"))
-        XCTAssertNil(try box.measure(.worktrees, home: home, ignoring: .init(), sample: start, started: .now, entryLimit: 1))
+        XCTAssertThrowsError(try box.sampleFolder(.worktrees, home: home, ignoring: .init(), sample: start,
+                                                 started: .now, entryLimit: 1)) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .entryLimit)
+        }
+        XCTAssertThrowsError(try box.sampleFolder(.worktrees, home: home, ignoring: .init(), sample: start,
+                                                 started: .now, budget: .zero)) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .timeLimit)
+        }
+        XCTAssertThrowsError(try box.sampleFolder(.worktrees, home: home, ignoring: .init(), sample: start,
+                                                 started: .now - 21)) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .unaligned)
+        }
         try sample(home, 0, 99)
         let downloads = TrackedFolder.downloads.location(in: home)
         try FileManager.default.moveItem(at: downloads, to: home.appending(path: "old"))
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         try sample(home, 1, 83, ignored: [root.path])
         XCTAssertEqual(helper.status?.measuredFolders, [.movies])
+        XCTAssertEqual(helper.status?.folderIssues, [.downloads: .replaced, .worktrees: .excluded])
+        XCTAssertEqual(helper.status?.lastMeasurement(.downloads), start)
+        XCTAssertEqual(helper.status?.lastMeasurement(.movies), start + 900)
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init())) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .replaced)
+        }
         XCTAssertEqual(helper.status?.incomplete, true)
         let drop = try XCTUnwrap(helper.status?.diskHistory().first)
         let report = StorageTimeline.Breakdown(drop.event, history: .init(), watching: [],
@@ -108,9 +125,69 @@ final class BackgroundDropTests: XCTestCase {
         XCTAssertEqual(report.rows.map(\.id), [.movies])
         XCTAssertEqual(Set(report.gaps.map(\.id)), [.downloads, .worktrees])
         XCTAssertNil(report.unexplained)
+        XCTAssertTrue(report.gaps.contains { $0.id == .downloads && $0.reason.contains("replaced") })
+        XCTAssertTrue(report.gaps.contains { $0.id == .worktrees && $0.reason.contains("Excluded") })
         try helper.prepareForApp(now: start + 604_800 + 900)
+        XCTAssertNil(helper.status?.folderIssues)
+        XCTAssertNil(helper.status?.lastMeasurement(.downloads))
         XCTAssertEqual(helper.status?.measuredFolders, [])
         XCTAssertNil(helper.status?.oldestLoss)
+    }
+
+    func testCoverageTestIsReadOnlyWithoutHelperAndNeverUsesAnUnapprovedFolder() throws {
+        let home = try fixture()
+        let box = AlertInbox()
+        let root = TrackedFolder.downloads.location(in: home)
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init())) {
+            XCTAssertEqual($0 as? SpaceInventory.CoverageIssue, .missing)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let item = root.appending(path: "private-file")
+        try Data(repeating: 2, count: 8192).write(to: item)
+        let reading = try box.testCoverage(.downloads, home: home, ignoring: .init())
+        XCTAssertEqual(reading, try XCTUnwrap(metadata(item)).st_blocks * 512)
+        let child = root.appending(path: "Smaller")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        XCTAssertEqual(try box.testCoverage(.downloads, home: home, ignoring: .init(), subfolder: child), 0)
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init(), subfolder: home))
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init(paths: [child.path]), subfolder: child))
+        let link = root.appending(path: "Alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: child)
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init(), subfolder: link))
+        XCTAssertThrowsError(try box.testCoverage(.downloads, home: home, ignoring: .init(paths: [item.path])))
+        XCTAssertThrowsError(try box.testCoverage(.custom("Private"), home: home, ignoring: .init()))
+        XCTAssertThrowsError(try box.sampleFolder(.downloads, home: home, ignoring: .init(), sample: start, started: .now))
+        XCTAssertEqual(box, AlertInbox())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appending(path: "Library/Application Support/DiskCove/BackgroundProtection.json").path))
+    }
+
+    func testCoverageRecoveryKeepsHistoricalGapAndClearsDiagnosticsWithConsent() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        _ = try enable([.downloads, .movies], at: home)
+        let downloads = TrackedFolder.downloads.location(in: home)
+        try sample(home, 0, 100, ignored: [downloads.path])
+        try sample(home, 1, 77)
+        let drop = try XCTUnwrap(helper.status?.diskHistory().first)
+        let report = StorageTimeline.Breakdown(drop.event, history: .init(), watching: [], excluding: [], home: home, background: drop)
+        XCTAssertTrue(report.gaps.contains { $0.id == .downloads && $0.reason.contains("Start") })
+        XCTAssertNil(report.unexplained)
+        XCTAssertEqual(helper.status?.lastMeasurement(.downloads), start + 900)
+        XCTAssertEqual(helper.status?.folderIssues, [:])
+        try sample(home, 2, 77, ignored: [downloads.path])
+        let saved = try XCTUnwrap(helper.inbox())
+        _ = try saved.testCoverage(.downloads, home: home, ignoring: .init())
+        XCTAssertEqual(helper.status?.folderIssues?[.downloads], .excluded)
+        XCTAssertEqual(helper.status?.lastMeasurement(.downloads), start + 900)
+        var box = saved
+        try box.setMeasurement(.downloads, enabled: false, home: home, ignoring: .init())
+        try helper.saveInbox(box, replacing: saved)
+        XCTAssertNil(helper.status?.folderIssues?[.downloads])
+        XCTAssertNil(helper.status?.lastMeasurement(.downloads))
+        XCTAssertEqual(helper.status?.lastMeasurement(.movies), start + 1800)
+        try helper.clearDiskHistory()
+        XCTAssertNil(helper.status?.lastMeasurement(.movies))
+        XCTAssertNil(helper.status?.folderIssues)
     }
 
     func testUptimeDiscontinuityDiscardsComparisonAndStartsNewBaseline() throws {
@@ -240,7 +317,7 @@ final class BackgroundDropTests: XCTestCase {
         try helper.prepareForApp()
         XCTAssertEqual(try helper.inbox(), box)
         let next = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(file.read().data)) as? [String: Any])
-        XCTAssertEqual(next["revision"] as? Int, 4)
+        XCTAssertEqual(next["revision"] as? Int, 5)
         box.keepDiskHistory = true
         try helper.saveInbox(box, replacing: helper.inbox())
         for step in 2...69 { try sample(home, step, step.isMultiple(of: 2) ? 90 : 80) }
@@ -248,6 +325,45 @@ final class BackgroundDropTests: XCTestCase {
         XCTAssertEqual(history.count, 32)
         XCTAssertEqual(history.last?.id, start + 6 * 900)
         XCTAssertEqual(history.first?.warningDate, start + 69 * 900)
+    }
+
+    func testUpgradePreservesV4BaselineAndEarlierDropWithoutInventingDiagnostics() throws {
+        let home = try prepare()
+        let helper = BackgroundProtection(home: home)
+        _ = try enable([.downloads], at: home)
+        try sample(home, 0, 90)
+        try sample(home, 1, 70)
+        let savedInbox = try helper.inbox()
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        let saved = try file.read()
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(saved.data)) as? [String: Any])
+        var state = try XCTUnwrap(envelope["state"] as? [String: Any])
+        var status = try XCTUnwrap(state["status"] as? [String: Any])
+        var drops = try XCTUnwrap(status["losses"] as? [[String: Any]])
+        XCTAssertEqual(drops.count, 1)
+        for i in drops.indices {
+            drops[i]["startIssues"] = nil
+            drops[i]["lowIssues"] = nil
+        }
+        status["losses"] = drops
+        status["folderIssues"] = nil
+        status["lastComplete"] = nil
+        status["writerRevision"] = 4
+        state["status"] = status
+        envelope["state"] = state
+        envelope["revision"] = 4
+        _ = try file.write(JSONSerialization.data(withJSONObject: envelope), replacing: saved.stamp)
+        try helper.prepareForApp()
+        XCTAssertEqual(helper.status?.compatible, false)
+        XCTAssertEqual(try helper.inbox(), savedInbox)
+        XCTAssertNil(helper.status?.folderIssues)
+        XCTAssertEqual(helper.status?.lastMeasurement(.downloads), start + 900)
+        XCTAssertEqual(helper.status?.diskHistory().first?.event.loss, 20 * gib)
+        try sample(home, 2, 55, ignored: [TrackedFolder.downloads.location(in: home).path])
+        XCTAssertEqual(helper.status?.compatible, true)
+        XCTAssertEqual(helper.status?.folderIssues?[.downloads], .excluded)
+        XCTAssertEqual(helper.status?.lastMeasurement(.downloads), start + 900)
+        XCTAssertEqual(helper.status?.diskHistory().first?.event.loss, 35 * gib)
     }
 
     func testUpgradeKeepsV3DropsWithoutExpandingConsentOrTrustingOldHelper() throws {

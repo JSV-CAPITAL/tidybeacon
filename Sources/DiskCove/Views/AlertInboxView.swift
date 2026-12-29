@@ -33,6 +33,7 @@ struct AlertInboxView: View {
                 if let problem = health.inboxProblem {
                     Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+                CoverageRetry(metrics: metrics).disabled(workspace.locked)
                 if let inbox = health.inbox {
                     controls(inbox)
                     diskLoss(inbox)
@@ -201,11 +202,22 @@ struct AlertInboxView: View {
                         Text(folder.name)
                         Text(shortPath(folder.location(in: maintenance.home))).lineLimit(1).truncationMode(.middle)
                     }.disabled(!on && (!approved || folders.count >= AlertInbox.folderLimit))
-                }
-                if !folders.isEmpty {
-                    let last = maintenance.helperStatus?.measuredFolders ?? []
-                    Text("Latest available baseline · \(last.intersection(folders).count) of \(folders.count) folders. Missing totals can mean a new selection, an unavailable or replaced folder, an exclusion, or a limit reached.")
-                        .foregroundStyle(.secondary)
+                    if on {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let status = maintenance.helperStatus, let issue = status.folderIssues?[folder] {
+                                    Text("\(status.date.formatted()) · \(issue.reason)").foregroundStyle(.orange)
+                                }
+                                if let last = maintenance.helperStatus?.lastMeasurement(folder) {
+                                    Text("Last complete check · \(last.formatted())")
+                                } else {
+                                    Text("No complete helper measurement in the last seven days.")
+                                }
+                            }
+                            Spacer()
+                            CoverageRetry(metrics: metrics, folder: folder).disabled(workspace.locked)
+                        }.padding(.leading, 20)
+                    }
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
@@ -224,7 +236,7 @@ struct AlertInboxView: View {
                 saveDiskOptions(next)
             })).toggleStyle(.switch).disabled(!inbox.keepDiskHistory && !approved)
             Spacer()
-            if !drops.isEmpty || maintenance.helperStatus?.measuredFolders.isEmpty == false {
+            if !drops.isEmpty || maintenance.helperStatus?.oldestLoss != nil {
                 Button("Clear History…") { clearing = .history }
             }
         }
@@ -342,5 +354,134 @@ struct AlertInboxView: View {
                 }
             }.disabled(workspace.locked)
         }.padding(14).panel()
+    }
+}
+
+struct CoverageRetry: View {
+    let metrics: Metrics
+    var folder: TrackedFolder?
+    @State private var showing = false
+
+    var body: some View {
+        Button(folder.map { "Test \($0.name)…" } ?? "Test Monitoring Coverage…") { showing = true }
+            .sheet(isPresented: $showing) {
+                StorageCoverageTest(metrics: metrics, folder: folder ?? .downloads)
+            }
+    }
+}
+
+private struct StorageCoverageTest: View {
+    let metrics: Metrics
+    @State var folder: TrackedFolder
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var checking = false
+    @State private var subfolder: URL?
+    @State private var result: String?
+    @State private var issue: SpaceInventory.CoverageIssue?
+    @State private var disk: Disk?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Test Monitoring Coverage").font(.title2.bold())
+            Text("Read metadata once in this app. Nothing is saved or enabled. The helper can have different access after quit. A test never fills a gap in a past drop.")
+            Picker("Folder", selection: $folder) {
+                ForEach(TrackedFolder.presets, id: \.self) { Text($0.name).tag($0) }
+            }.disabled(checking)
+            Text(shortPath(subfolder ?? folder.location(in: workspace.maintenance.home))).textSelection(.enabled)
+            if folder == .downloads || folder == .movies {
+                HStack {
+                    Button("Choose Smaller Folder…") { chooseSubfolder() }
+                    if subfolder != nil {
+                        Button("Use Full Preset") { subfolder = nil; reset() }
+                    }
+                }.disabled(checking)
+                Text("Subfolders are tested here only. After-quit monitoring always uses the full preset.")
+            }
+            Text("Up to 50,000 entries and four seconds. Folder totals are for inspection only.").foregroundStyle(.secondary)
+            if let result { Text(result).fontWeight(.medium) }
+            if let issue {
+                Text(issue.reason).foregroundStyle(.orange)
+                switch issue {
+                case .replaced:
+                    Text("Inspect the replacement. To approve it, turn off the old folder in Alert Inbox and select it again.")
+                case .excluded:
+                    Text("Check the Ignore List and folder overlap. Excluded paths stay protected.")
+                case .entryLimit, .timeLimit, .unsupported:
+                    Text("Try another preset or test a smaller local folder in Downloads or Movies. For separate live tracking, use Storage → Add Folder.")
+                default:
+                    Text("Check folder access and availability, then test again.")
+                }
+            }
+            if let disk, let point = disk.reading, disk.volume != nil {
+                let reserve = metrics.health.reserve
+                Text("At \(point.date.formatted()) · \(bytes(point.free)) free · \(reserve.label) reserve")
+                if let amount = reserve.shortfall(free: disk.available, total: disk.total) {
+                    Text("At this reading you needed \(bytes(amount)) more. Plan Cleanup rechecks current space before setting a goal. Trash still occupies storage.")
+                } else if point.free >= reserve.bytes {
+                    Text("Your reserve was met at this reading.")
+                } else {
+                    Text("Choose a smaller reserve in Storage.")
+                }
+            }
+            HStack {
+                if checking {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel Test") { checking = false }
+                } else {
+                    Button(result == nil && issue == nil ? "Test Now" : "Test Again") { checking = true }
+                        .disabled(workspace.locked)
+                }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 480).fixedSize(horizontal: false, vertical: true)
+        .onChange(of: folder) { subfolder = nil; reset() }
+        .task(id: checking) {
+            guard checking else { return }
+            reset()
+            let rules = workspace.ignored
+            let inbox = metrics.health.inbox ?? AlertInbox()
+            guard rules == IgnoreList(defaults: .standard), metrics.health.inboxProblem == nil else {
+                result = "Refresh your settings before testing."
+                checking = false
+                return
+            }
+            let work = Task.detached(priority: .utility) { [folder, subfolder, home = workspace.maintenance.home] in
+                try inbox.testCoverage(folder, home: home, ignoring: rules, subfolder: subfolder)
+            }
+            let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            checking = false
+            guard rules == workspace.ignored, rules == IgnoreList(defaults: .standard),
+                  inbox.measuredFolders == (metrics.health.inbox?.measuredFolders ?? []) else {
+                result = "Settings changed. Test again."
+                return
+            }
+            disk = Disk()
+            switch outcome {
+            case .success(let size): result = "Complete in this app · \(bytes(size)) allocated"
+            case .failure(let error): issue = error as? SpaceInventory.CoverageIssue ?? .inaccessible
+            }
+        }
+    }
+
+    private func chooseSubfolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.resolvesAliases = false
+        panel.directoryURL = folder.location(in: workspace.maintenance.home)
+        panel.message = "Choose a local subfolder of \(folder.name) for this test only."
+        if panel.runModal() == .OK, let selected = panel.url {
+            subfolder = selected
+            reset()
+        }
+    }
+
+    private func reset() {
+        result = nil
+        disk = nil
+        issue = nil
     }
 }

@@ -10,8 +10,12 @@ struct ManualUpdateSources: View {
             Toggle("Remember my choices on this Mac", isOn: $workspace.rememberSources)
             Text("Applies only to manual checks here and in Smart Scan. Leave off to forget these choices when you quit.")
             Toggle("Check Mac App Store listings", isOn: $workspace.includeStore)
-            Text("Sends bundle identifiers of App Store purchases to Apple. Results use this Mac’s region and can differ from your account.")
+            Text("Sends up to 96 purchase identifiers to Apple per action. Choose Continue Checking for later purchases. Regional listings can differ from your account.")
             Toggle("Check supported publishers and Sparkle feeds", isOn: $workspace.includePublishers)
+            if workspace.publisherApprovalPending {
+                Text("Publisher checks are off because the source list changed. Review it below and turn them on again if you agree.")
+                    .foregroundStyle(.orange)
+            }
             Text("Requests to publishers or GitHub can reveal which apps are installed. Supported apps include \(AppRelease.publisherNames.formatted(.list(type: .and))).")
             Text("Direct installation requires a supported signed package and an eligible copy you own in /Applications or ~/Applications.")
             if workspace.brew.available {
@@ -124,7 +128,18 @@ struct UpdateDetails: View {
                     Text(shortPath(row.id)).foregroundStyle(.secondary).textSelection(.enabled)
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
                         field("Result", row.coverage.rawValue)
-                        if let date = row.scheduledAt { field("Scheduled comparison", date.formatted()) }
+                        if let lookup = row.storeLookup {
+                            field("App Store · \(lookup.region.uppercased())", lookup.status.rawValue)
+                            if let date = lookup.date {
+                                field(lookup.scheduled ? "Scheduled lookup" : "Manual lookup", date.formatted())
+                            }
+                        } else if row.catalog?.status == .appStore {
+                            field("App Store", "Unchecked. Review eligibility and Sources, then Check Again.")
+                        } else if let date = row.scheduledAt {
+                            field("Scheduled comparison", date.formatted())
+                        } else if let date = row.manualAt {
+                            field("Manual check", date.formatted())
+                        }
                         field("Installed", row.app.version.isEmpty ? "Unknown" : row.app.version)
                         if let upgrade = row.upgrade {
                             field("Homebrew", upgrade.latest)

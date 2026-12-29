@@ -43,6 +43,13 @@ struct PublisherPackage: Equatable, Sendable {
     static let codexBar = Signer(bundleID: "com.steipete.codexbar", name: "CodexBar",
                                  feed: "raw.githubusercontent.com/steipete/CodexBar/main/appcast.xml",
                                  key: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=", team: "Y5PE65HELJ")
+    // steipete/{RepoBar v0.13.2, Trimmy v0.12.1} Scripts/package_app.sh and sign-and-notarize.sh.
+    static let repoBar = Signer(bundleID: "com.steipete.repobar", name: "RepoBar",
+                                feed: "raw.githubusercontent.com/steipete/RepoBar/main/appcast.xml",
+                                key: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=", team: "Y5PE65HELJ")
+    static let trimmy = Signer(bundleID: "com.steipete.trimmy", name: "Trimmy",
+                               feed: "raw.githubusercontent.com/steipete/Trimmy/main/appcast.xml",
+                               key: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=", team: "Y5PE65HELJ")
     static let ice = Signer(bundleID: "com.jordanbaird.Ice", name: "Ice",
                             feed: "jordanbaird.github.io/ice-releases/appcast.xml",
                             key: "3nfIGMOD8DALPE8vIdFo2tUOIVc2MVbzhc+2J9JLn+Q=", team: "K2ATHQPJDP")
@@ -53,8 +60,13 @@ struct PublisherPackage: Equatable, Sendable {
                                   key: "lpt9M3PhocbZ3MZiLH+crEqRfU11kfoNzGxSqiEIdvM=", team: "XSYZ3E4B7D")
     static let iina = Signer(bundleID: "com.colliderli.iina", name: "IINA", feed: "www.iina.io/appcast.xml",
                              key: "UpwCRYfYOg0OGgQHY6RUdrV29yPcdkvxGlEfq46r6a0=", team: "67CQ77V27R")
-    static let diskImageSigners = [rectangle, iina]
-    static let supported = [iTerm, appCleaner, sloth, latest, itsycal, keyboardCleanTool, codexBar, ice] + diskImageSigners
+    // MonitorControl/MonitorControl v4.4.0 Info.plist and Release project settings.
+    static let monitorControl = Signer(bundleID: "app.monitorcontrol.MonitorControl", name: "MonitorControl",
+                                       feed: "monitorcontrol.app/appcast2.xml",
+                                       key: "ITSTMp8AypsLawojJ+UR3tm2mN18AFoNMvXf1G3t62s=", team: "299YSU96J7")
+    static let diskImageSigners = [rectangle, iina, monitorControl]
+    static let supported = [iTerm, appCleaner, sloth, latest, itsycal, keyboardCleanTool, codexBar, ice, repoBar, trimmy]
+        + diskImageSigners
 
     let signer: Signer
     let build: String
@@ -109,16 +121,24 @@ struct PublisherPackage: Equatable, Sendable {
             signer = Self.codexBar
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { return nil }
             address = "https://github.com/steipete/CodexBar/releases/download/v\(version)/CodexBar-macos-universal-\(version).zip"
+        case Self.repoBar.bundleID, Self.trimmy.bundleID:
+            signer = id == Self.repoBar.bundleID ? Self.repoBar : Self.trimmy
+            guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
+                  attribute("type") == "application/octet-stream" else { return nil }
+            address = "https://github.com/steipete/\(signer.name)/releases/download/v\(version)/\(signer.name)-\(version).zip"
         case Self.ice.bundleID:
             signer = Self.ice
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { return nil }
             address = "https://github.com/jordanbaird/ice-releases/releases/download/\(version)/Ice.zip"
-        case Self.rectangle.bundleID, Self.iina.bundleID:
+        case Self.rectangle.bundleID, Self.iina.bundleID, Self.monitorControl.bundleID:
             guard version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil,
                   attribute("type") == "application/octet-stream" else { return nil }
             if id == Self.rectangle.bundleID {
                 signer = Self.rectangle
                 address = "https://download.rectangleapp.com/Rectangle\(version).dmg"
+            } else if id == Self.monitorControl.bundleID {
+                signer = Self.monitorControl
+                address = "https://github.com/MonitorControl/MonitorControl/releases/download/v\(version)/MonitorControl.\(version).dmg"
             } else {
                 signer = Self.iina
                 // Pin both the publisher's portal and the direct mirror. Never follow a portal redirect.
@@ -146,7 +166,7 @@ struct PublisherPackage: Equatable, Sendable {
               AppVersion(versionString) == AppVersion(version),
               plist["CFBundleVersion"] as? String == build
         else { return false }
-        if isDiskImage {
+        if isDiskImage || signer == Self.repoBar || signer == Self.trimmy {
             guard versionString == version, let minimum = plist["LSMinimumSystemVersion"] as? String,
                   AppVersion(minimum) == AppVersion(minimumSystem) else { return false }
         }
@@ -178,6 +198,9 @@ struct PublisherPackage: Equatable, Sendable {
     var assetRepository: String? {
         if signer == Self.codexBar { return "1097695258" }
         if signer == Self.ice { return "744101650" }
+        if signer == Self.monitorControl { return "103784142" }
+        if signer == Self.repoBar { return "1102879031" }
+        if signer == Self.trimmy { return "1097298513" }
         return nil
     }
 

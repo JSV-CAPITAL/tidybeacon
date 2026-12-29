@@ -204,30 +204,23 @@ private struct DeepProgress: View {
     let workspace: Workspace
     let active: CareCategory?
     @State private var details: CareCategory?
-    @State private var expanded = Set<SmartCleanup.Category>()
-    @State private var limits = [SmartCleanup.Category: Int]()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 ForEach(CareCategory.allCases) { category in progressButton(category) }
             }
-            HStack {
-                Text("Early review").font(.title3.bold())
-                Spacer()
-                Text("\(workspace.previewPicks.count.formatted()) marked").monospacedDigit()
-                Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewPicks.isEmpty || workspace.recheckingPreview)
-            }
+            ReviewCounter(workspace: workspace)
             Text(workspace.resumeNotice ?? "Mark items while other checks finish. Final results drop overlaps and recheck your choices. You’ll confirm before anything moves.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if workspace.previewSections.isEmpty {
+                    if workspace.previewGroups.isEmpty {
                         Text("Eligible caches, logs, installers, Xcode outputs and extra copies appear as checks finish. Choose a category above to check coverage.")
                             .foregroundStyle(.secondary).padding()
                     }
-                    ForEach(workspace.previewSections) { section in
-                        review(section)
+                    ForEach(workspace.previewGroups, id: \.id) { group in
+                        PreviewCategory(workspace: workspace, group: group)
                     }
                 }.padding(1)
             }.disabled(workspace.recheckingPreview || workspace.stoppingSmartScan)
@@ -271,31 +264,48 @@ private struct DeepProgress: View {
             }
         }.frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
     }
+}
 
-    @ViewBuilder private func review(_ section: SmartCleanup.Section) -> some View {
-        let open = expanded.contains(section.id)
-        Button {
-            if open { expanded.remove(section.id) } else { expanded.insert(section.id) }
-        } label: {
+private struct ReviewCounter: View {
+    let workspace: Workspace
+
+    var body: some View {
+        HStack {
+            Text("Early review").font(.title3.bold())
+            Spacer()
+            Text("\(workspace.previewPicks.count.formatted()) marked").monospacedDigit()
+            Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewPicks.isEmpty || workspace.recheckingPreview)
+        }
+    }
+}
+
+private struct PreviewCategory: View {
+    let workspace: Workspace
+    let group: Workspace.PreviewGroup
+
+    var body: some View {
+        Button { group.expanded.toggle() } label: {
             HStack {
-                Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 14)
-                Text(section.id.rawValue).font(.headline)
+                Image(systemName: group.expanded ? "chevron.down" : "chevron.right").frame(width: 14)
+                Text(group.id.rawValue).font(.headline)
                 Spacer()
-                Text("\(section.items.count.formatted()) · \(bytes(section.bytes))").monospacedDigit()
+                Text("\(group.count.formatted()) · \(bytes(group.bytes))").monospacedDigit()
             }.padding(14).panel(12).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("Show or hide individual items")
-        if open {
-            let limit = limits[section.id] ?? SmartCleanup.Section.pageSize
-            Text(section.id.reason).font(.callout).foregroundStyle(.secondary)
+        if group.expanded {
+            Text(group.id.reason).font(.callout).foregroundStyle(.secondary)
+            let pages = group.pages
             LazyVStack(alignment: .leading, spacing: 8) {
-                ForEach(section.items.prefix(limit)) { item in
-                    EarlyChoice(workspace: workspace, section: section, item: item)
+                ForEach(0..<group.shown, id: \.self) { index in
+                    ForEach(pages[index].items) { item in
+                        EarlyChoice(workspace: workspace, section: pages[index], item: item)
+                    }
                 }
             }
-            if limit < section.items.count {
-                let next = min(SmartCleanup.Section.pageSize, section.items.count - limit)
-                Button("Show \(next) more · \(limit) of \(section.items.count) shown") {
-                    limits[section.id] = limit + next
+            if group.shown < pages.count {
+                let next = pages[group.shown].items.count
+                Button("Show \(next) more · \(group.shown * SmartCleanup.Section.pageSize) of \(group.count) shown") {
+                    if group.shown < group.pages.count { group.shown += 1 }
                 }
             }
         }
@@ -332,6 +342,28 @@ private struct EarlyChoice: View {
                 }.padding(.leading, 22)
             }
         }.padding(.horizontal, 12)
+    }
+}
+
+private struct ScanCount: View {
+    let workspace: Workspace
+
+    var body: some View {
+        VStack(spacing: 9) {
+            Text(workspace.phase).font(.title.bold()).multilineTextAlignment(.center)
+                .lineLimit(3).truncationMode(.middle)
+            HStack(spacing: 16) {
+                if let started = workspace.startedAt {
+                    Label { Text(started, style: .timer).fixedSize() } icon: { Image(systemName: "timer") }
+                        .accessibilityLabel("Elapsed time \(Text(started, style: .timer))")
+                }
+                if let total = workspace.moveTotal, workspace.moving && workspace.count >= 0 {
+                    Text("\(workspace.count.formatted()) of \(total.formatted()) processed")
+                } else if workspace.count > 0 && !workspace.moving {
+                    Text(workspace.phase == "Scanning with ClamAV" ? "\(workspace.count.formatted()) queued" : "\(workspace.count.formatted()) checked")
+                }
+            }.monospacedDigit().foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -375,21 +407,7 @@ struct ProgressPanel: View {
                     .background(Color.ink, in: RoundedRectangle(cornerRadius: 20))
                     .clipShape(RoundedRectangle(cornerRadius: 20))
             }
-            VStack(spacing: 9) {
-                Text(workspace.phase).font(.title.bold()).multilineTextAlignment(.center)
-                    .lineLimit(3).truncationMode(.middle)
-                HStack(spacing: 16) {
-                    if let started = workspace.startedAt {
-                        Label { Text(started, style: .timer).fixedSize() } icon: { Image(systemName: "timer") }
-                            .accessibilityLabel("Elapsed time \(Text(started, style: .timer))")
-                    }
-                    if let total = workspace.moveTotal, workspace.moving && workspace.count >= 0 {
-                        Text("\(workspace.count.formatted()) of \(total.formatted()) processed")
-                    } else if workspace.count > 0 && !workspace.moving {
-                        Text(workspace.phase == "Scanning with ClamAV" ? "\(workspace.count.formatted()) queued" : "\(workspace.count.formatted()) checked")
-                    }
-                }.monospacedDigit().foregroundStyle(.secondary)
-            }
+            ScanCount(workspace: workspace)
             if let activeStep, workspace.deepChecks.isEmpty {
                 HStack(spacing: 16) {
                     ForEach(CareCategory.allCases) { step in

@@ -241,6 +241,11 @@ final class Maintenance {
         versionSources.set(source, enabled: enabled, cadence: updateSchedule, at: .now)
     }
 
+    func rotateStoreChecks(_ enabled: Bool) {
+        resetVersionRequests()
+        versionSources.rotateStore(enabled)
+    }
+
     private func resetVersionRequests() {
         if checkingVersions { interrupt() }
         versionRevision = UUID()
@@ -620,9 +625,11 @@ final class Maintenance {
         let revision = UUID()
         versionRevision = revision
         scan = Task { [apps = workspace.applications, catalog = workspace.catalog, ignored = workspace.ignored,
-                       excluding = ignoredUpdates, previous = scheduledReport] in
+                       excluding = ignoredUpdates, previous = scheduledReport,
+                       offset = versionSources.records[.store]?.storeOffset] in
             let report = try? await UpdateCheck.scheduled(apps: apps, catalog: catalog, due: due,
-                                                         previous: previous, excluding: excluding, ignoring: ignored)
+                                                         previous: previous, excluding: excluding, ignoring: ignored,
+                                                         storeOffset: offset)
             guard !Task.isCancelled, versionRevision == revision else { return }
             checkingVersions = false
             checkingSources = []
@@ -645,7 +652,8 @@ final class Maintenance {
                 metrics.health.notify("versions", title: fresh.isEmpty ? "Scheduled update check incomplete" : "App updates available to review",
                     body: "Open App Updates in TidyBeacon. Nothing was installed.", since: report.date,
                     newOffer: changed, authorized: { [weak owner = self] in owner?.versionRevision == revision })
-            } else if available.isEmpty, var inbox = metrics.health.inbox {
+            } else if available.isEmpty, !report.rows.contains(where: { $0.storeLookup?.status == .waiting }),
+                      var inbox = metrics.health.inbox {
                 inbox.observe(.updates, active: false, helper: false, at: report.date)
                 metrics.health.saveInbox(inbox)
             }

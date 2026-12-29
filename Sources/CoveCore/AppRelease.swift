@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Advisory metadata. Only a separately verified publisher package can enter the install queue.
@@ -14,6 +15,17 @@ public struct AppRelease: Sendable {
     private(set) var publisherBlock: String?
     static let sizeLimit = 1_048_576
     public static var publisherNames: [String] { sources.values.map(\.name).sorted() }
+
+    // Consent covers the built-in list and destinations, independently of the user's installed apps.
+    public static let publisherScope: String = {
+        let list = sources.map { "\($0.key)|\($0.value.name)|\($0.value.endpoint)" }.sorted().joined(separator: "\n")
+        return "publisher." + Data(SHA256.hash(data: Data(list.utf8))).base64EncodedString()
+    }()
+
+    public static func needsPublisherReview(_ choices: [String]?) -> Bool {
+        guard let choices, !choices.contains(publisherScope) else { return false }
+        return choices.contains { $0 == "publisher" || $0.hasPrefix("publisher.") }
+    }
 
     var requiresNewerSystem: Bool {
         minimumSystem.map { !Self.supportsSystem($0) } ?? false
@@ -63,8 +75,8 @@ public struct AppRelease: Sendable {
         "eu.exelban.Stats": .init(name: "Stats", format: .github,
             endpoint: "api.github.com/repos/exelban/stats/releases/latest", website: "github.com/exelban/stats",
             notes: "github.com/exelban/stats/releases"),
-        "app.monitorcontrol.MonitorControl": .init(name: "MonitorControl", format: .github,
-            endpoint: "api.github.com/repos/MonitorControl/MonitorControl/releases/latest", website: "monitorcontrol.app",
+        PublisherPackage.monitorControl.bundleID: .init(name: PublisherPackage.monitorControl.name, format: .sparkle,
+            endpoint: PublisherPackage.monitorControl.feed, website: "monitorcontrol.app",
             notes: "github.com/MonitorControl/MonitorControl/releases"),
         "fr.handbrake.HandBrake": .init(name: "HandBrake", format: .github,
             endpoint: "api.github.com/repos/HandBrake/HandBrake/releases/latest", website: "handbrake.fr",
@@ -96,6 +108,12 @@ public struct AppRelease: Sendable {
         PublisherPackage.codexBar.bundleID: .init(name: PublisherPackage.codexBar.name, format: .sparkle,
             endpoint: PublisherPackage.codexBar.feed, website: "github.com/steipete/CodexBar",
             notes: "github.com/steipete/CodexBar/releases"),
+        PublisherPackage.repoBar.bundleID: .init(name: PublisherPackage.repoBar.name, format: .sparkle,
+            endpoint: PublisherPackage.repoBar.feed, website: "github.com/steipete/RepoBar",
+            notes: "github.com/steipete/RepoBar/releases"),
+        PublisherPackage.trimmy.bundleID: .init(name: PublisherPackage.trimmy.name, format: .sparkle,
+            endpoint: PublisherPackage.trimmy.feed, website: "github.com/steipete/Trimmy",
+            notes: "github.com/steipete/Trimmy/releases"),
         PublisherPackage.ice.bundleID: .init(name: PublisherPackage.ice.name, format: .sparkle,
             endpoint: PublisherPackage.ice.feed, website: "github.com/jordanbaird/Ice",
             notes: "github.com/jordanbaird/Ice/releases"),
@@ -110,14 +128,16 @@ public struct AppRelease: Sendable {
             website: "www.google.com/chrome/", notes: "chromereleases.googleblog.com/")
     ]
 
-    private static var country: String {
+    static let storeLimit = 96
+    static var country: String {
         guard let region = Locale.current.region?.identifier, region.wholeMatch(of: /[A-Z]{2}/) != nil else { return "us" }
         return region.lowercased()
     }
 
     static func check(_ apps: [InstalledApp], store: Bool, publishers: Bool, duplicateIDs: Set<String>,
-                      reviewInstallers: Bool, fetch: @escaping @Sendable (URL) async throws -> Data) async throws
-        -> (releases: [URL: Self], coverage: [VersionSource: UpdateSchedule.Coverage]) {
+                      reviewInstallers: Bool, storeOffset: Int = 0, selectedStore: [URL: Stamp]? = nil,
+                      fetch: @escaping @Sendable (URL) async throws -> Data) async throws
+        -> (releases: [URL: Self], coverage: [VersionSource: UpdateSchedule.Coverage], lookups: [URL: StoreLookup]) {
         var storeIDs = [String: [URL]](), direct = [String: [URL]]()
         var receipts = [URL: Stamp]()
         for app in apps {
@@ -126,7 +146,8 @@ public struct AppRelease: Sendable {
             let folder = app.url.appending(path: "Contents/_MASReceipt", directoryHint: .isDirectory)
             if let receipt = metadata(folder.appending(path: "receipt")) {
                 guard store, id.utf8.count <= 255, directoryInfo(folder) != nil,
-                      receipt.st_mode & S_IFMT == S_IFREG, receipt.st_size > 0 else { continue }
+                      receipt.st_mode & S_IFMT == S_IFREG, receipt.st_size > 0,
+                      selectedStore == nil || selectedStore?[app.url] == Stamp(receipt) else { continue }
                 storeIDs[id, default: []].append(app.url)
                 receipts[app.url] = Stamp(receipt)
             } else if publishers, let publisher = sources[id], publisher.name == app.name {
@@ -134,33 +155,36 @@ public struct AppRelease: Sendable {
             }
         }
         let ids = storeIDs.keys.sorted()
-        let limit = min(96, ids.count)
+        let offset = ids.indices.contains(storeOffset) ? storeOffset : 0
+        let page = Array(ids.dropFirst(offset).prefix(storeLimit))
         let region = country
         // Bound request count and query length even with an unusually large app inventory.
-        return try await withThrowingTaskGroup(of: (VersionSource, [String: Self]?).self) { group in
-            for start in stride(from: 0, to: limit, by: 6) {
-                let batch = Array(ids[start..<min(start + 6, limit)])
+        return try await withThrowingTaskGroup(of: (VersionSource, [String: Self]?, [String]).self) { group in
+            for start in stride(from: 0, to: page.count, by: 6) {
+                let batch = Array(page[start..<min(start + 6, page.count)])
                 guard let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(batch.joined(separator: ","))&entity=macSoftware&country=\(region)") else { continue }
                 group.addTask {
                     try Task.checkCancellation()
-                    guard let data = try? await fetch(url) else { return (.store, nil) }
-                    return (.store, parseListings(data, ids: batch, region: region))
+                    guard let data = try? await fetch(url) else { return (.store, nil, batch) }
+                    return (.store, parseListings(data, ids: batch, region: region), batch)
                 }
             }
             for id in direct.keys {
                 guard let publisher = sources[id], let url = URL(string: "https://" + publisher.endpoint) else { continue }
                 group.addTask {
                     try Task.checkCancellation()
-                    guard let data = try? await fetch(url), let release = publisherRelease(data, id: id) else { return (.publishers, nil) }
-                    return (.publishers, [id: release])
+                    guard let data = try? await fetch(url), let release = publisherRelease(data, id: id) else { return (.publishers, nil, []) }
+                    return (.publishers, [id: release], [])
                 }
             }
             var result = [URL: Self]()
             var matched = [VersionSource: Int]()
             var failed = Set<VersionSource>()
-            for try await (source, entries) in group {
+            var checkedIDs = Set<String>()
+            for try await (source, entries, batch) in group {
                 try Task.checkCancellation()
                 guard let entries else { failed.insert(source); continue }
+                checkedIDs.formUnion(batch)
                 for (id, release) in entries {
                     let paths = release.source == "App Store" ? storeIDs[id] : direct[id]
                     var checked = release
@@ -185,15 +209,27 @@ public struct AppRelease: Sendable {
             }
             try Task.checkCancellation()
             var coverage = [VersionSource: UpdateSchedule.Coverage]()
+            var lookups = [URL: StoreLookup]()
             if store {
+                let attempted = Set(page)
+                let date = Date()
+                for (id, urls) in storeIDs {
+                    for url in urls {
+                        guard let receipt = receipts[url] else { continue }
+                        let status: StoreLookup.Status = !attempted.contains(id) ? .waiting :
+                            !checkedIDs.contains(id) ? .failed : result[url] == nil ? .unlisted : .verified
+                        lookups[url] = StoreLookup(status: status, date: status == .waiting ? nil : date,
+                                                   region: region, scheduled: !reviewInstallers, receipt: receipt)
+                    }
+                }
                 coverage[.store] = .init(matched: matched[.store, default: 0], total: ids.count,
-                                         limited: ids.count - limit, failed: failed.contains(.store))
+                                         limited: ids.count - page.count, failed: failed.contains(.store))
             }
             if publishers {
                 coverage[.publishers] = .init(matched: matched[.publishers, default: 0], total: direct.count,
                                               limited: 0, failed: failed.contains(.publishers))
             }
-            return (result, coverage)
+            return (result, coverage, lookups)
         }
     }
 
@@ -264,8 +300,10 @@ public struct AppRelease: Sendable {
         if package == nil {
             if PublisherPackage.diskImageSigners.contains(where: { $0.bundleID == id }) {
                 release.publisherBlock = "Direct updates require signed disk images with one matching stable release. Check the app’s own updater."
-            } else if ["org.m0k.transmission", "eu.exelban.Stats", "app.monitorcontrol.MonitorControl"].contains(id) {
+            } else if ["org.m0k.transmission", "eu.exelban.Stats"].contains(id) {
                 release.publisherBlock = "This publisher’s disk images aren’t verified for direct installation. Use the app’s own updater."
+            } else if id == PublisherPackage.trimmy.bundleID {
+                release.publisherBlock = "Direct Trimmy updates require Apple silicon and a verified arm64 ZIP. Check the app’s own updater."
             } else if PublisherPackage.supported.contains(where: { $0.bundleID == id }) {
                 release.publisherBlock = "This release lacks an unambiguous signed ZIP from the expected source. Check the app’s own updater."
             }
@@ -279,7 +317,8 @@ public struct AppRelease: Sendable {
               let doc = try? XMLDocument(xmlString: xml, options: .nodeLoadExternalEntitiesNever),
               let root = doc.rootElement(), root.name == "rss",
               let channel = root.elements(forName: "channel").first else { return nil }
-        let diskImage = PublisherPackage.diskImageSigners.contains { $0.bundleID == id }
+        let strict = PublisherPackage.diskImageSigners.contains { $0.bundleID == id }
+            || id == PublisherPackage.repoBar.bundleID || id == PublisherPackage.trimmy.bundleID
         var newest: (version: AppVersion, display: String, minimum: String?, package: PublisherPackage?)?
         for item in channel.elements(forName: "item") {
             guard let enclosure = item.elements(forName: "enclosure").first else { continue }
@@ -301,7 +340,7 @@ public struct AppRelease: Sendable {
             guard minimum.map({ AppVersion($0) != nil }) != false else { continue }
             let package: PublisherPackage?
             if root.elements(forName: "channel").count == 1, item.elements(forName: "enclosure").count == 1,
-               !diskImage || supportedDiskImageFields(metadata), let minimum, let build = field("version"),
+               !strict || supportedPackageFields(metadata, id: id), let minimum, let build = field("version"),
                ["version", "shortVersionString", "minimumSystemVersion", "os"].allSatisfy({ (fields["sparkle:" + $0]?.count ?? 0) <= 1 }) {
                 package = PublisherPackage(enclosure: enclosure, id: id, version: text, build: build, minimumSystem: minimum)
             } else {
@@ -312,13 +351,22 @@ public struct AppRelease: Sendable {
         return newest.map { ($0.display, $0.minimum, $0.package) }
     }
 
-    // Unknown Sparkle constraints (including phased rollouts and hardware requirements)
-    // leave the disk image advisory until their eligibility checks are implemented.
-    private static func supportedDiskImageFields(_ metadata: [XMLNode]) -> Bool {
-        metadata.allSatisfy { node in
+    // Unknown Sparkle constraints leave the release advisory. Trimmy ships only an arm64 ZIP.
+    private static func supportedPackageFields(_ metadata: [XMLNode], id: String) -> Bool {
+        if id == PublisherPackage.trimmy.bundleID {
+            #if arch(arm64)
+            let hardware = metadata.filter { $0.name == "sparkle:hardwareRequirements" }
+            guard hardware.count == 1, hardware.first?.stringValue == "arm64" else { return false }
+            #else
+            return false
+            #endif
+        }
+        guard metadata.filter({ $0.name == "sparkle:edSignature" }).count == 1 else { return false }
+        return metadata.allSatisfy { node in
             guard let name = node.name, name.contains(":") else { return true }
             guard node.uri == "http://www.andymatuschak.org/xml-namespaces/sparkle" else { return false }
             switch name {
+            case "sparkle:hardwareRequirements": return id == PublisherPackage.trimmy.bundleID
             case "sparkle:version", "sparkle:shortVersionString", "sparkle:minimumSystemVersion",
                  "sparkle:edSignature", "sparkle:dsaSignature", "sparkle:releaseNotesLink",
                  "sparkle:deltas", "sparkle:os":

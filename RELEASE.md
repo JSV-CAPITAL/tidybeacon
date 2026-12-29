@@ -8,7 +8,7 @@ Use a clean, trusted Git checkout on macOS 14 or later. Select Xcode with Swift 
 
 Use a logged-in graphical session. Both fresh and reused runs open disposable AppKit and SwiftUI fixtures with isolated bundle IDs. Leave the wait prompt alone during the delayed handoff. The check requires dashboard startup on the first open, checks contention and a busy owner, and fails if a fixture is left running.
 
-Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.47.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
+Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.48.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
 
 ```sh
 ./script/prepare_release.sh
@@ -16,21 +16,21 @@ Update the app version and build number in `Resources/Info.plist` and the matchi
 
 The command creates a private, marked run under `~/.codex/runs`, tests disposable fixtures and builds a universal release. It stops on test failures, skipped tests, changed inputs, an existing output path or an invalid package. It never installs the app, registers services, creates Git tags, uploads assets or publishes anything.
 
-The candidate folder and its matching source archive sit next to the checkout. For version 0.47.0, check all archive hashes together with
+The candidate folder and its matching source archive sit next to the checkout. For version 0.48.0, check all archive hashes together with
 
 ```sh
-cd ../TidyBeacon-0.47.0
+cd ../TidyBeacon-0.48.0
 shasum -a 256 -c SHA256SUMS
 ```
 
-Keep `../TidyBeacon-0.47.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
+Keep `../TidyBeacon-0.48.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
 
 | Output | Checks performed |
 | --- | --- |
 | `TidyBeacon.app`, `TidyBeacon.zip` | Compare the extracted bundle to the build, inspect app metadata and resources, verify the app and helper signatures, hardened runtime, arm64 and x86_64 slices and macOS 14 minimum. |
-| `TidyBeacon-0.47.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
+| `TidyBeacon-0.48.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
 | `BrowserExtension.zip` | Compare the eight files to both the source and bundled extension. |
-| `../TidyBeacon-0.47.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
+| `../TidyBeacon-0.48.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
 | `SHA256SUMS`, `GitHub-release.md` | Provide local checksums and a draft with commit, version, requirements and installation notes for review. |
 
 The run keeps small test and build logs in `~/.codex/evidence/tidybeacon/<run-id>`. The generated DMG stays inside its ZIP for transport. The cleanup handler ejects only the matching test mount, then removes temporary images and the run directory. If mount ownership is unclear, inspect the reported directory before cleanup. Keep existing candidates and unrelated run directories intact.
@@ -59,7 +59,7 @@ Copy verified outputs from `$R/ready/` to fresh destinations before ending the o
 
 ## Measure Smart Care responsiveness
 
-Use an active private release run with the current arm64 debug test products in `$R/build` and a writable `$R/dist`. For a comparison, build the v0.46.0 sources inside the run with the same debug configuration and separate `$R/build46` products. The benchmark alternates conditions and reverses the order between rounds. Omit `--compare` to measure only the current build. Run the disposable blocker check separately.
+Use an active private release run with the current arm64 debug test products in `$R/build` and a writable `$R/dist`. For a comparison, build the v0.47.0 sources inside the run with the same debug configuration and separate `$R/build47` products. The benchmark alternates conditions and reverses the order between rounds. Omit `--compare` to measure only the current build. Run the disposable blocker check separately.
 
 ```sh
 LC_ALL=C python3 -B script/test_blocker.py "$R"
@@ -68,7 +68,7 @@ LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --repeat 3
 
 The blocker fixture runs a locally signed app under the private test home and checks refusal, approved quit, cancellation, reopening and stale identity. No installed app should participate. The UI benchmark checks active and paused cancellation and preservation of the prior result and selection. Record host load separately for each run with and without the read and hash worker.
 
-This native fixture creates 10,000 synthetic Downloads files and 240 old logs. It expands the native review and verifies eight viewport changes by displacement and rendered pixels. It checks for 100 duplicate pairs, zero skips, a retained choice and a rendered change after a programmatic selection. It measures time to a stable early review, expansion, selection redraw, scrolling and the whole scan. Use the same fixture for both versions. Earlier single-log measurements are not comparable. Main event loop gaps include a requested 10 ms polling interval and rendering overhead. Keep these results separate from physical pointer latency and scanner-only timings. Run the benchmark without other builds when possible.
+This native fixture creates 10,000 synthetic Downloads files and 1,024 old logs. It expands the native review and verifies eight viewport changes by displacement and rendered pixels. It checks for 100 duplicate pairs, zero skips, a second page that opens without jumping back to the top, 32 retained choices and rendered changes after selection. It measures time to a stable early review, expansion, selection redraw, scrolling and the whole scan. Use the same fixture for both versions. Earlier single-log measurements are not comparable. Main event loop gaps include a requested 10 ms polling interval and rendering overhead. Keep these results separate from physical pointer latency and scanner-only timings. Run the benchmark without other builds when possible.
 
 ## Before a public beta
 

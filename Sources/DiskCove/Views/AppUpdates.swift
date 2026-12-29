@@ -120,6 +120,7 @@ struct AppUpdates: View {
                 if !report.warnings.isEmpty {
                     UpdateWarnings(warnings: report.warnings)
                 }
+                if workspace.includeStore { storeActions(report) }
                 results(report)
             } else {
                 ScrollView {
@@ -174,6 +175,24 @@ struct AppUpdates: View {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    @ViewBuilder private func storeActions(_ report: UpdateCheck) -> some View {
+        let remaining = report.manualStoreCount(.waiting)
+        let failed = report.manualStoreCount(.failed)
+        if remaining + failed > 0 {
+            HStack(spacing: 10) {
+                Text("App Store · \(remaining) unchecked · \(failed) failed. Each action sends up to 96 purchase IDs to Apple.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if remaining > 0 {
+                    Button("Continue Checking") { workspace.continueStoreChecks(retry: false) }
+                }
+                if failed > 0 {
+                    Button("Retry Failed") { workspace.continueStoreChecks(retry: true) }
+                }
+            }.disabled(workspace.locked)
         }
     }
 
@@ -326,7 +345,7 @@ struct AppUpdates: View {
         switch row.catalog?.status {
         case .newer: return "\(current) → \(row.catalog?.latest ?? "") · Catalog"
         case .noNewer: return "\(current) · No newer version listed"
-        case .appStore: return "\(current) · App Store purchase"
+        case .appStore: return "\(current) · App Store · \(row.storeLookup?.status.rawValue ?? "Not checked")"
         default: return row.app.declaresSparkle ? "\(current) · Check in app (Sparkle)" : "\(current) · Not compared"
         }
     }
@@ -481,11 +500,23 @@ struct VersionSchedule: View {
                         "Sends up to 96 eligible purchased app identifiers to Apple per check. Regional listings can differ from your account." :
                         "Requests to supported publishers or GitHub can reveal which apps you have.")
                         .foregroundStyle(.secondary)
+                    if source == .publishers && settings.versionSources.publisherApprovalPending {
+                        Text("Publisher checks are off because the source list changed. Review the list in Sources before enabling scheduled checks again.")
+                            .foregroundStyle(.orange)
+                    }
                 }
                 if let record = settings.versionSources.records[source] {
+                    if source == .store {
+                        Toggle("Rotate through all eligible purchases", isOn: Binding(get: {
+                            settings.versionSources.records[.store]?.storeOffset != nil
+                        }, set: { settings.rotateStoreChecks($0) }))
+                            .toggleStyle(.checkbox).disabled(workspace.locked)
+                        Text("Off checks the first 96. Turning this on sends later IDs on future scheduled checks. Only a position is saved.")
+                            .foregroundStyle(.secondary)
+                    }
                     if let result = record.coverage, let checked = record.checked {
                         Text("\(checked.formatted()) · \(result.matched) of \(result.total) \(source == .catalog ? "apps compared" : "listings verified")")
-                        if result.limited > 0 { Text("\(result.limited) beyond the request limit").foregroundStyle(.orange) }
+                        if result.limited > 0 { Text("\(result.limited) outside this batch").foregroundStyle(.orange) }
                         if result.failed { Text("Some requests failed").foregroundStyle(.orange) }
                     } else { Text("No check recorded yet") }
                     Text("\(record.retrying ? "Retry" : "Next") · \(record.next.formatted())").foregroundStyle(.secondary)

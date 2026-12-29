@@ -72,11 +72,13 @@ final class ScanPerformanceTests: XCTestCase {
         let check = try XCTUnwrap(firstCheck.withLock { $0 })
         let previews = reviews.withLock { $0 }
         let (early, logs) = try XCTUnwrap(previews.first)
-        XCTAssertEqual(previews.map { $0.1.id }, [.logs, .copies])
+        XCTAssertEqual(logs.id, .logs)
+        XCTAssertTrue(previews.dropFirst().allSatisfy { $0.1.id == .copies })
         XCTAssertEqual(logs.items.map(\.url), [log])
-        let copies = try XCTUnwrap(previews.last?.1)
-        XCTAssertEqual(Set(copies.items.map(\.url)), picks)
-        XCTAssertTrue(copies.items.allSatisfy { $0.keeper != nil })
+        let copies = previews.dropFirst().flatMap { $0.1.items }
+        XCTAssertEqual(copies.count, picks.count)
+        XCTAssertEqual(Set(copies.map(\.url)), picks)
+        XCTAssertTrue(copies.allSatisfy { $0.keeper != nil })
         XCTAssertLessThanOrEqual(early, check)
         print("TidyBeacon first reviewable Deep finding=\(early - deepStart) items=1 fixture=empty-app-inventory")
         print("TidyBeacon first previews map=\(map - start) check=\(check - deepStart)")

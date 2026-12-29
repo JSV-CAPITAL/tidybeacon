@@ -59,8 +59,14 @@ extension CareReport {
         guard !picks.isEmpty else { return [:] }
         let scanner = Scanner(home: home)
         var result = [URL: Int64]()
+        var buildsIdle: Bool?
         for section in sections where section.home == home {
-            if section.id == .xcode, !section.items.contains(where: { picks[$0.url] != nil }) || xcodeIsBusy() { continue }
+            try Task.checkCancellation()
+            if section.id == .xcode {
+                guard section.items.contains(where: { picks[$0.url] != nil }) else { continue }
+                if buildsIdle == nil { buildsIdle = !xcodeIsBusy() }
+                guard buildsIdle == true else { continue }
+            }
             for entry in section.items where picks[entry.url] == entry.bytes && !ignored.overlaps(entry.url) {
                 try Task.checkCancellation()
                 switch section.id {
@@ -93,7 +99,10 @@ extension CareReport {
                 }
                 result[entry.url] = entry.bytes
             }
-            if section.id == .xcode, xcodeIsBusy() {
+        }
+        // A build starting during a later page invalidates the entire Xcode selection.
+        if buildsIdle == true && xcodeIsBusy() {
+            for section in sections where section.id == .xcode {
                 for item in section.items { result[item.url] = nil }
             }
         }

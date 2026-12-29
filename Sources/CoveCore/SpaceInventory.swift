@@ -186,6 +186,26 @@ public struct SpaceInventory: Sendable {
         }
     }
 
+    public enum CoverageIssue: String, Error, Codable, Sendable {
+        case missing, inaccessible, excluded, replaced, changed, unsupported, entryLimit, timeLimit, unaligned, interrupted, volume
+
+        public var reason: String {
+            switch self {
+            case .missing: "Folder missing."
+            case .inaccessible: "Couldn’t read the folder or all its contents."
+            case .excluded: "Excluded or overlapping another location."
+            case .replaced: "The selected folder was replaced."
+            case .changed: "Contents changed during measurement."
+            case .unsupported: "Protected, linked, nonlocal or shared items prevented a full total."
+            case .entryLimit: "Over 50,000 entries."
+            case .timeLimit: "Four-second measurement limit reached."
+            case .unaligned: "Outside the 20-second disk comparison window."
+            case .interrupted: "Check interrupted before a result was saved."
+            case .volume: "No comparable disk reading."
+            }
+        }
+    }
+
     /// Background totals have stricter coverage requirements and never build a file index.
     struct AggregateLimit {
         let root: Stamp
@@ -390,7 +410,7 @@ private struct Walk {
         var eligible: Bool?
         while true {
             try Task.checkCancellation()
-            if let aggregate, ContinuousClock.now >= aggregate.deadline { throw SpaceInventory.Failure.tooMany }
+            if let aggregate, ContinuousClock.now >= aggregate.deadline { throw SpaceInventory.CoverageIssue.timeLimit }
             errno = 0
             guard let next = readdir(stream) else {
                 if errno != 0 { skip(url) }
@@ -401,7 +421,7 @@ private struct Walk {
             guard let name = component else { skip(url); continue }
             if name == "." || name == ".." { continue }
             examined += 1
-            if let aggregate, examined > aggregate.entries { throw SpaceInventory.Failure.tooMany }
+            if let aggregate, examined > aggregate.entries { throw SpaceInventory.CoverageIssue.entryLimit }
             if examined.isMultiple(of: 4096) { progress("Measuring storage", examined) }
             if hasRules && rules.contains(url.appending(component: name, directoryHint: .notDirectory)) {
                 ignored += 1
@@ -413,19 +433,19 @@ private struct Walk {
                 continue
             }
             guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else {
-                if aggregate != nil { throw SpaceInventory.Failure.inaccessible }
+                if aggregate != nil { throw SpaceInventory.CoverageIssue.unsupported }
                 ambiguous += 1
                 snapshot.partial = true
                 continue
             }
             let child: Node
-            if aggregate != nil, info.st_uid != Self.owner { throw SpaceInventory.Failure.inaccessible }
+            if aggregate != nil, info.st_uid != Self.owner { throw SpaceInventory.CoverageIssue.unsupported }
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 // macOS exposes the startup Data tree twice through firmlinks.
                 if name == "Volumes" && (url.path == "/" || url.path == "/System") { continue }
                 if [".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100"].contains(name) {
-                    if aggregate != nil { throw SpaceInventory.Failure.inaccessible }
+                    if aggregate != nil { throw SpaceInventory.CoverageIssue.unsupported }
                     continue
                 }
                 let folderURL = url.appending(component: name, directoryHint: .isDirectory)
@@ -455,7 +475,7 @@ private struct Walk {
             case S_IFREG:
                 if aggregate != nil {
                     guard info.st_nlink == 1, info.st_blocks >= 0, info.st_blocks <= (Int64.max - result.allocated) / 512
-                    else { throw SpaceInventory.Failure.inaccessible }
+                    else { throw SpaceInventory.CoverageIssue.unsupported }
                     result.allocated += info.st_blocks * 512
                     result.count += 1
                     continue
@@ -499,6 +519,7 @@ private struct Walk {
                              preview: reviewable ? SpacePreview(info, canPreview: previewable) : nil)
                 largest.consider(child, in: url)
                 if incident != nil { considerRecent(child, info: info, directory: url, eligible: &eligible) }
+            case S_IFLNK where aggregate != nil: throw SpaceInventory.CoverageIssue.unsupported
             default: continue
             }
             guard child.allocated <= Int64.max - result.allocated else { throw SpaceInventory.Failure.changed }

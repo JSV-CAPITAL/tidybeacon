@@ -47,6 +47,30 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertEqual(Set(plan.records.keys), [.catalog])
     }
 
+    func testChangedPublisherConsentPausesOnlyPublisherRequestsUntilReviewed() throws {
+        XCTAssertFalse(AppRelease.needsPublisherReview(["store", "brew"]))
+        XCTAssertTrue(AppRelease.needsPublisherReview(["store", "publisher"]))
+        XCTAssertTrue(AppRelease.needsPublisherReview(["publisher.legacy"]))
+        XCTAssertFalse(AppRelease.needsPublisherReview([AppRelease.publisherScope]))
+        let now = Date.now
+        var plan = UpdateSchedule(cadence: .daily, since: now)
+        plan.set(.store, enabled: true, cadence: .daily, at: now)
+        plan.set(.publishers, enabled: true, cadence: .daily, at: now)
+        let encoded = try JSONEncoder().encode(plan)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "publisherScope")
+        plan = try JSONDecoder().decode(UpdateSchedule.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertTrue(plan.publisherApprovalPending)
+        XCTAssertEqual(plan.due(at: now + 172_800), [.catalog, .store])
+        XCTAssertNil(plan.records[.store]?.storeOffset)
+        plan = try JSONDecoder().decode(UpdateSchedule.self, from: JSONEncoder().encode(plan))
+        XCTAssertTrue(plan.publisherApprovalPending)
+        plan.set(.publishers, enabled: true, cadence: .daily, at: now)
+        plan = try JSONDecoder().decode(UpdateSchedule.self, from: JSONEncoder().encode(plan))
+        XCTAssertFalse(plan.publisherApprovalPending)
+        XCTAssertEqual(plan.due(at: now + 172_800), [.catalog, .store, .publishers])
+    }
+
     @MainActor func testPartialScheduledRetryKeepsOtherResultsOnlyForUnchangedApps() async throws {
         let home = try fixture()
         let apps = Applications(home: home, applications: home)
@@ -108,6 +132,102 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertEqual(report.sources[.store]?.limited, 1)
         XCTAssertEqual(report.sources[.store]?.matched, 0)
         XCTAssertEqual(report.sources[.store]?.failed, false)
+        XCTAssertEqual(report.manualStoreCount(.waiting), 0)
+        XCTAssertEqual(report.rows.filter { $0.storeLookup?.status == .unlisted }.count, 96)
+
+        var plan = UpdateSchedule(cadence: .daily, since: .now)
+        plan.set(.store, enabled: true, cadence: .daily, at: .now)
+        plan.record(report.sources, at: .now, cadence: .daily)
+        XCTAssertNil(plan.records[.store]?.storeOffset)
+        plan.rotateStore(true)
+        plan.record(report.sources, at: .now, cadence: .daily)
+        let data = try JSONEncoder().encode(plan)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("org.example"))
+        plan = try JSONDecoder().decode(UpdateSchedule.self, from: data)
+        XCTAssertEqual(plan.records[.store]?.storeOffset, 96)
+        mock.fetchRelease = { url in
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
+                           "org.example.Z096")
+            return Data(#"{"results":[{"kind":"mac-software","bundleId":"org.example.Z096","trackId":1,"version":"2.0"}]}"#.utf8)
+        }
+        let end = try await UpdateCheck.scheduled(apps: apps, catalog: mock, due: [.store],
+                                                  previous: report, excluding: [], ignoring: .init(),
+                                                  storeOffset: plan.records[.store]?.storeOffset)
+        XCTAssertEqual(end.rows.filter(\.available).map(\.app.bundleID), ["org.example.Z096"])
+        XCTAssertEqual(end.rows.filter { $0.storeLookup?.status == .unlisted }.count, 96)
+        XCTAssertEqual(end.sources[.store]?.matched, 1)
+        XCTAssertEqual(end.sources[.store]?.limited, 96)
+        let failure = UpdateSchedule.Coverage(matched: 0, total: 97, limited: 96, failed: true)
+        plan.record([.store: failure], at: .now, cadence: .daily)
+        XCTAssertEqual(plan.records[.store]?.storeOffset, 96)
+        plan.record(end.sources, at: .now, cadence: .daily)
+        XCTAssertEqual(plan.records[.store]?.storeOffset, 0)
+        plan.rotateStore(false)
+        XCTAssertNil(plan.records[.store]?.storeOffset)
+        plan.rotateStore(true)
+        plan.reschedule(.off, at: .now)
+        plan.reschedule(.weekly, at: .now)
+        XCTAssertNil(plan.records[.store])
+    }
+
+    @MainActor func testManualStorePagesRespectChangedInventoryConsentAndFailures() async throws {
+        let home = try fixture()
+        let apps = Applications(home: home, applications: home)
+        for i in 0...100 {
+            try install(home, "Purchase \(i)", id: "org.example.Z\(String(format: "%03d", i))", store: true)
+        }
+        var mock = AppCatalog { Data("[{}]".utf8) }
+        mock.fetchRelease = { url in
+            XCTAssertEqual(url.host, "itunes.apple.com")
+            if url.absoluteString.contains("Z006") { throw URLError(.timedOut) }
+            return Data(#"{"results":[{"kind":"mac-software","bundleId":"org.example.Z000","trackId":1,"version":"2.0"}]}"#.utf8)
+        }
+        let first = try await UpdateCheck.run(apps: apps, catalog: mock, brew: nil, includeStore: true) { _, _ in }
+        XCTAssertEqual(first.manualStoreCount(.waiting), 5)
+        XCTAssertEqual(first.manualStoreCount(.failed), 6)
+        XCTAssertEqual(first.manualStoreCount(.unlisted), 89)
+        let match = try XCTUnwrap(first.rows.first(where: \.available))
+        let saved = try XCTUnwrap(match.storeLookup?.date)
+        let later = Date.now + 3600
+        let reminder = try XCTUnwrap(UpdateDeferral(row: match, remindAt: later))
+        let hidden: Set<String> = ["org.example.z098"]
+        try Data("new".utf8).write(to: home.appending(path: "Purchase 96.app/Contents/_MASReceipt/receipt"), options: .atomic)
+        try Data("new".utf8).write(to: home.appending(path: "Purchase 97.app/Contents/MacOS/Example"))
+        try FileManager.default.removeItem(at: home.appending(path: "Purchase 99.app"))
+        try install(home, "New", id: "org.example.A", store: true)
+        var next = AppCatalog { XCTFail("Store continuation must not contact the catalog"); return Data() }
+        next.fetchRelease = { url in
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
+                           "org.example.Z100")
+            return Data(#"{"results":[]}"#.utf8)
+        }
+        do {
+            _ = try await first.continueStore(apps: apps, catalog: next, enabled: false,
+                                              retry: false, excluding: hidden, ignoring: .init()) { _, _ in }
+            XCTFail("Continued a lookup after consent was revoked")
+        } catch CocoaError.fileReadNoPermission {}
+        let last = try await first.continueStore(apps: apps, catalog: next, enabled: true,
+                                                 retry: false, excluding: hidden, ignoring: .init()) { _, _ in }
+        XCTAssertEqual(last.sources[.store]?.total, 1)
+        XCTAssertFalse(last.sources[.store]?.failed ?? true)
+        XCTAssertEqual(last.manualStoreCount(.waiting), 0)
+        XCTAssertEqual(last.manualStoreCount(.failed), 6)
+        XCTAssertEqual(last.manualStoreCount(.unlisted), 90)
+        XCTAssertEqual(last.rows.first(where: \.available)?.storeLookup?.date, saved)
+        let deferrals = [match.app.bundleID.lowercased(): reminder]
+        XCTAssertTrue(last.visible(ignoring: hidden, deferred: deferrals).rows.filter(\.available).isEmpty)
+        XCTAssertEqual(last.visible(ignoring: hidden, deferred: deferrals, now: later).rows.filter(\.available).count, 1)
+        next.fetchRelease = { url in
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
+                           (6...11).map { "org.example.Z\(String(format: "%03d", $0))" }.joined(separator: ","))
+            return Data(#"{"results":[]}"#.utf8)
+        }
+        let retried = try await last.continueStore(apps: apps, catalog: next, enabled: true,
+                                                    retry: true, excluding: hidden, ignoring: .init()) { _, _ in }
+        XCTAssertEqual(retried.manualStoreCount(.failed), 0)
+        XCTAssertEqual(retried.manualStoreCount(.unlisted), 96)
+        XCTAssertEqual(retried.rows.filter(\.checked).count, 1)
+        XCTAssertTrue(retried.rows.allSatisfy { $0.installable == nil })
     }
 
     @MainActor func testScheduledCatalogOnlyAndReceiptChangeDuringStoreRequest() async throws {

@@ -45,14 +45,21 @@ public struct StorageTimeline: Sendable {
         public private(set) var measuredFolders: Set<TrackedFolder>?
         fileprivate var totals: [StorageTrend.Measurement]?
 
-        mutating func captureStart(_ folders: Set<TrackedFolder>, before: [StorageTrend.Measurement]) {
+        fileprivate var startIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
+        fileprivate var lowIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
+
+        mutating func captureStart(_ folders: Set<TrackedFolder>, before: [StorageTrend.Measurement],
+                                   issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil) {
             guard !folders.isEmpty else { return }
             measuredFolders = folders
+            startIssues = issues?.filter { folders.contains($0.key) }
             totals = before.filter { folders.contains($0.folder) }
         }
 
-        mutating func captureLow(_ readings: [StorageTrend.Measurement]) {
+        mutating func captureLow(_ readings: [StorageTrend.Measurement],
+                                 issues: [TrackedFolder: SpaceInventory.CoverageIssue]? = nil) {
             guard let measuredFolders else { return }
+            lowIssues = issues?.filter { measuredFolders.contains($0.key) }
             let cutoff = id + 20
             totals?.removeAll { $0.date > cutoff }
             totals?.append(contentsOf: readings.filter { measuredFolders.contains($0.folder) })
@@ -61,16 +68,25 @@ public struct StorageTimeline: Sendable {
         mutating func retainFolders(_ allowed: Set<TrackedFolder>) {
             measuredFolders?.formIntersection(allowed)
             totals?.removeAll { !allowed.contains($0.folder) }
-            if measuredFolders?.isEmpty == true { measuredFolders = nil; totals = nil }
+            startIssues = startIssues?.filter { allowed.contains($0.key) }
+            lowIssues = lowIssues?.filter { allowed.contains($0.key) }
+            if measuredFolders?.isEmpty == true {
+                measuredFolders = nil
+                totals = nil
+                startIssues = nil
+                lowIssues = nil
+            }
         }
 
         func validEvidence(for inbox: AlertInbox?) -> Bool {
-            guard let measuredFolders else { return totals == nil }
+            guard let measuredFolders else { return totals == nil && startIssues == nil && lowIssues == nil }
             guard let inbox, let totals, !measuredFolders.isEmpty, measuredFolders.isSubset(of: inbox.measuredFolders),
                   totals.allSatisfy({ measuredFolders.contains($0.folder) }) else { return false }
             let starts = totals.filter { $0.date <= id + 20 }
             let lows = totals.filter { $0.date > id + 20 }
-            return inbox.accepts(starts, at: id) && inbox.accepts(lows, at: event.low.date)
+            return startIssues?.keys.allSatisfy(measuredFolders.subtracting(starts.map(\.folder)).contains) != false &&
+                lowIssues?.keys.allSatisfy(measuredFolders.subtracting(lows.map(\.folder)).contains) != false &&
+                inbox.accepts(starts, at: id) && inbox.accepts(lows, at: event.low.date)
         }
 
         var valid: Bool {
@@ -282,6 +298,8 @@ public struct StorageTimeline: Sendable {
                 if folder.overlaps(watching.subtracting([folder]), home: home) {
                     return gap("Overlaps another tracked folder.")
                 }
+                if let issue = background?.lowIssues?[folder] { return gap("Low point · \(issue.reason)") }
+                if let issue = background?.startIssues?[folder] { return gap("Start · \(issue.reason)") }
                 guard let readings = samples[folder] else { return gap("No recent readings for this drop.") }
                 func nearest(_ target: Date, where eligible: (StorageTrend.Measurement) -> Bool) -> StorageTrend.Measurement? {
                     readings.filter(eligible).min {

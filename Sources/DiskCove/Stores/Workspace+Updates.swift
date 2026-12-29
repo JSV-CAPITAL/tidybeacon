@@ -5,7 +5,8 @@ extension Workspace {
     func saveSources(resetReport: Bool = true) {
         var sources = [String]()
         if includeStore { sources.append("store") }
-        if includePublishers { sources.append("publisher") }
+        if includePublishers { sources.append(AppRelease.publisherScope) }
+        else if publisherApprovalPending { sources.append("publisher.review") }
         if includeBrew { sources.append("brew") }
         UserDefaults.standard.set(rememberSources ? sources : nil, forKey: "manualUpdateSources")
         if resetReport { updates = nil }
@@ -14,6 +15,26 @@ extension Workspace {
     func displayedVersions(_ report: UpdateCheck) -> UpdateCheck {
         if let updates, updates.date == report.date { return maintenance.visible(updates) }
         return maintenance.visible(report)
+    }
+
+    func continueStoreChecks(retry: Bool) {
+        guard !locked, includeStore, rulesAreCurrent(), let report = updates,
+              maintenance.visible(report).manualStoreCount(retry ? .failed : .waiting) > 0 else { return }
+        let excluded = maintenance.ignoredUpdates
+        runScan(.updates) { [applications, catalog, includeStore] scanner, progress in
+            try await report.continueStore(apps: applications, catalog: catalog, enabled: includeStore,
+                                           retry: retry, excluding: excluded, ignoring: scanner.ignored,
+                                           progress: progress)
+        } receive: { updated in
+            guard self.includeStore, self.rulesAreCurrent(), self.updates?.date == report.date,
+                  self.maintenance.ignoredUpdates == excluded else { return }
+            let watched = self.verifyingUpdates
+            self.updates = updated
+            let rows = self.maintenance.visible(updated).rows
+            if self.pendingUpdates.manualCount > 0 { self.pendingUpdates.confirmManual(rows) }
+            let active = rows.map(\.id).filter(watched.contains)
+            if !active.isEmpty { self.watchVersions(active) }
+        }
     }
 
     func deferUpdate(_ row: UpdateRow, until date: Date? = nil) {

@@ -116,7 +116,7 @@ public struct Report: Sendable {
 /// Review sections contain candidates only. Only the final inventory can build a cleanup plan.
 public enum ScanPreview: Sendable {
     case check(CareCheck)
-    /// Keep the largest snapshot per category. The first cache or log page may arrive before its scan finishes.
+    /// Append these disjoint pages in discovery order. Only the final report can authorize a plan.
     case review(SmartCleanup.Section)
     case space(SpaceProgress)
 }
@@ -135,9 +135,14 @@ public struct Scanner: Sendable {
 
     func preview(_ category: SmartCleanup.Category, _ items: [SmartCleanup.Entry],
                  copyRoots: [(url: URL, stamp: Stamp)] = []) {
-        guard !Task.isCancelled, !items.isEmpty else { return }
-        onPreview?(.review(.init(id: category, items: items, bytes: items.reduce(0) { $0 + $1.bytes },
-                                 home: home, copyRoots: copyRoots)))
+        guard let onPreview else { return }
+        let size = SmartCleanup.Section.pageSize
+        for start in stride(from: 0, to: items.count, by: size) {
+            guard !Task.isCancelled else { return }
+            let page = items.count <= size ? items : Array(items[start..<min(start + size, items.count)])
+            onPreview(.review(.init(id: category, items: page, bytes: page.reduce(0) { $0 + $1.bytes },
+                                    home: home, copyRoots: copyRoots)))
+        }
     }
 
     func scan(_ scope: Scope, includeInstallers: Bool, previewCleanup: Bool = false,
@@ -153,8 +158,9 @@ public struct Scanner: Sendable {
                 let root = home.appending(path: kind.path, directoryHint: .isDirectory)
                 let early: SmartCleanup.Category? = previewCleanup && kind != .installers ? (kind == .caches ? .caches : .logs) : nil
                 let files = try walk(root, kind: kind, report: &report, early: early, progress: progress)
-                if let early, files.count != SmartCleanup.Section.pageSize {
-                    preview(early, SmartCleanup.Entry.files(files))
+                if let early, !files.count.isMultiple(of: SmartCleanup.Section.pageSize) {
+                    let tail = files.count % SmartCleanup.Section.pageSize
+                    preview(early, SmartCleanup.Entry.files(Array(files.suffix(tail))))
                     try CarePacing.checkpoint()
                 }
                 let buckets = Dictionary(grouping: files) { file in
@@ -366,8 +372,8 @@ public struct Scanner: Sendable {
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
                           !checkTransfer || (!partialFolder && Downloads.completeLeaf(file)) {
                     found.append(file)
-                    if let early, found.count == SmartCleanup.Section.pageSize {
-                        preview(early, SmartCleanup.Entry.files(found))
+                    if let early, found.count.isMultiple(of: SmartCleanup.Section.pageSize) {
+                        preview(early, SmartCleanup.Entry.files(Array(found.suffix(SmartCleanup.Section.pageSize))))
                         try CarePacing.checkpoint()
                     }
                 } else { report.excluded += 1 }

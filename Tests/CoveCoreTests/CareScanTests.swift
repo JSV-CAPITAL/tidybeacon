@@ -285,10 +285,10 @@ final class CareScanTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: log.path))
     }
 
-    func testFirstPageBeforeCompleteLogReviewAndNoRepeatedSelections() async throws {
+    func testLogReviewStreamsDisjointPagesAndRechecksChoicesAcrossPages() async throws {
         let home = try prepare()
         let size = SmartCleanup.Section.pageSize
-        for index in 0..<(size + 3) {
+        for index in 0..<(size * 3 + 3) {
             let path = home.appending(path: "Library/Logs/\(index).log")
             try Data(repeating: 1, count: 4096).write(to: path)
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: path.path)
@@ -300,12 +300,20 @@ final class CareScanTests: XCTestCase {
             if case .review(let section) = $0, section.id == .logs { snapshots.withLock { $0.append(section) } }
         })
         let pages = snapshots.withLock { $0 }
-        XCTAssertEqual(pages.map { $0.items.count }, [size, size + 3])
-        let first = try XCTUnwrap(pages.first)
-        let last = try XCTUnwrap(pages.last)
-        XCTAssertEqual(first.items.map(\.url), last.items.prefix(size).map(\.url))
-        let picks = Dictionary(uniqueKeysWithValues: first.items.map { ($0.url, $0.bytes) })
-        XCTAssertEqual(try result.retainedPreviewPicks(picks, from: [last], browsers: BrowserStorage(home: home)) { _ in false }, picks)
+        XCTAssertEqual(pages.map { $0.items.count }, [size, size, size, 3])
+        let entries = pages.flatMap(\.items)
+        let report = try XCTUnwrap(result.cleanup.sections.first(where: { $0.id == .logs }))
+        XCTAssertEqual(entries.count, report.items.count)
+        XCTAssertEqual(Set(entries.map(\.url)), Set(report.items.map(\.url)))
+        XCTAssertEqual(pages.reduce(0) { $0 + $1.bytes }, report.bytes)
+        let browsers = BrowserStorage(home: home)
+        var picks = Dictionary(uniqueKeysWithValues: pages.compactMap { $0.items.first }.map { ($0.url, $0.bytes) })
+        XCTAssertEqual(try result.retainedPreviewPicks(picks, from: pages, browsers: browsers) { _ in false }, picks)
+        let changed = try XCTUnwrap(pages.last?.items.first)
+        try Data("replacement".utf8).write(to: changed.url, options: .atomic)
+        let retained = try result.retainedPreviewPicks(picks, from: pages, browsers: browsers) { _ in false }
+        picks.removeValue(forKey: changed.url)
+        XCTAssertEqual(retained, picks)
     }
 
     func testEarlyInstallerAndExactCopiesRecheckTransferAndRetainedCopy() async throws {
@@ -383,6 +391,37 @@ final class CareScanTests: XCTestCase {
         XCTAssertTrue(try checked(busy: true).isEmpty)
         try Data(repeating: 6, count: 4096).write(to: file)
         XCTAssertTrue(try checked(busy: false).isEmpty)
+    }
+
+    func testBuildStartingDuringResumeClearsAllXcodePages() async throws {
+        let home = try prepare()
+        let root = home.appending(path: "Library/Developer/Xcode/DerivedData")
+        let size = SmartCleanup.Section.pageSize
+        for i in 0...size {
+            let project = root.appending(path: "Example-\(i)")
+            let output = project.appending(path: "Logs")
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            try Data().write(to: project.appending(path: "info.plist"))
+            let file = output.appending(path: "build.log")
+            try Data(repeating: 42, count: 4096).write(to: file)
+            for url in [file, output] {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+            }
+        }
+        var options = CareOptions(includeIntegrity: false)
+        options.excluded = CareOptions.standard.subtracting([.developer])
+        let pages = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        _ = try await Self.scan(home, options: options, xcodeIsBusy: { false }, preview: {
+            if case .review(let page) = $0 { pages.withLock { $0.append(page) } }
+        })
+        let sections = pages.withLock { $0 }
+        XCTAssertEqual(sections.map { $0.items.count }, [size, 1])
+        let draft = Dictionary(uniqueKeysWithValues: sections.flatMap(\.items).map { ($0.url, $0.bytes) })
+        var probes = 0
+        let retained = try CareReport.recheckPreview(draft, sections: sections, home: home,
+            ignored: .init(), browsers: BrowserStorage(home: home), xcodeIsBusy: { probes += 1; return probes > 1 }) { _ in false }
+        XCTAssertTrue(retained.isEmpty)
+        XCTAssertEqual(probes, 2)
     }
 
     func testQuickAndRetryNeverStageEarlyChoicesAndDeepCancellationDiscardsReview() async throws {

@@ -65,7 +65,8 @@ extension UpdateCheck {
                 return CatalogMatch(app: current, status: status, latest: old.latest, token: old.token)
             }
             let refreshed = UpdateRow(app: current, catalog: match, upgrade: nil, release: row.release, brewBlock: row.brewBlock,
-                                      scheduledAt: row.scheduledAt)
+                                      scheduledAt: row.scheduledAt, catalogAt: row.catalogAt,
+                                      storeLookup: row.release == nil ? nil : row.storeLookup, manualAt: row.manualAt)
             changed.append(refreshed)
             return refreshed
         }

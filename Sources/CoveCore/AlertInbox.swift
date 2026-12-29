@@ -115,22 +115,57 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         }
     }
 
-    func measure(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
-                 started: Date, entryLimit: Int = 50_000) throws -> StorageTrend.Measurement? {
-        let url = folder.location(in: home)
-        guard keepDiskHistory, TrackedFolder.presets.contains(folder), let pinned = folderRoots?[folder],
-              !rules.overlaps(url), !folder.overlaps(measuredFolders.subtracting([folder]), home: home),
-              let root = directoryInfo(url), TrashRecovery.sameObject(pinned, root) else { return nil }
+    /// A user-requested test uses the same limits and any active pin, without writing consent or a baseline.
+    public func testCoverage(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList,
+                             subfolder: URL? = nil) throws -> Int64 {
+        try sampleFolder(folder, home: home, ignoring: rules, sample: .now, started: .now,
+                         preflight: true, subfolder: subfolder).bytes
+    }
+
+    func sampleFolder(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
+                      started: Date, preflight: Bool = false, subfolder: URL? = nil, entryLimit: Int = 50_000,
+                      budget: Duration = .seconds(4)) throws -> StorageTrend.Measurement {
+        typealias Issue = SpaceInventory.CoverageIssue
+        try Task.checkCancellation()
+        let pinned = folderRoots?[folder]
+        guard TrackedFolder.presets.contains(folder), preflight || (keepDiskHistory && pinned != nil)
+        else { throw Issue.excluded }
+        let preset = folder.location(in: home)
+        let url = subfolder ?? preset
+        guard !rules.overlaps(url), !folder.overlaps(measuredFolders.subtracting([folder]), home: home)
+        else { throw Issue.excluded }
         let began = Date.now
-        let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: .now + .seconds(4))
-        let inventory = try? SpaceInventory(url, home: home, rules: rules, aggregate: limit) { _, _ in }
+        guard (0...20).contains(began.timeIntervalSince(started)) else { throw Issue.unaligned }
+        let deadline = ContinuousClock.now + budget
+        guard let parent = directoryInfo(preset) else { throw errno == ENOENT ? Issue.missing : Issue.inaccessible }
+        if let pinned, !TrashRecovery.sameObject(pinned, parent) { throw Issue.replaced }
+        let target: TrackedFolder
+        if subfolder != nil {
+            guard preflight, folder == .downloads || folder == .movies,
+                  url.pathComponents.starts(with: preset.pathComponents), url.pathComponents.count > preset.pathComponents.count,
+                  let child = TrackedFolder(folder: url, home: home, ignoring: rules) else { throw Issue.excluded }
+            target = child
+        } else { target = folder }
+        guard let root = directoryInfo(url), directoryInfo(preset).map(Stamp.init) == Stamp(parent) else { throw Issue.changed }
+        guard root.st_uid == getuid(), root.st_dev == directoryInfo(home)?.st_dev,
+              root.st_flags & UInt32(SF_DATALESS) == 0 else { throw Issue.unsupported }
+        let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: deadline)
+        let inventory: SpaceInventory
+        do { inventory = try SpaceInventory(url, home: home, rules: rules, aggregate: limit) { _, _ in } }
+        catch SpaceInventory.Failure.changed { throw Issue.changed }
+        catch is SpaceInventory.Failure { throw Issue.inaccessible }
         try Task.checkCancellation()
         let end = Date.now
-        guard let inventory, inventory.skipped == 0, inventory.ignored == 0, inventory.protected == 0,
-              directoryInfo(url).map(Stamp.init) == limit.root, ContinuousClock.now <= limit.deadline,
-              started <= began, began <= end, end.timeIntervalSince(started) <= 20 else { return nil }
-        return StorageTrend.Measurement(folder: folder, date: sample + end.timeIntervalSince(started),
-                                        bytes: inventory.measured, root: pinned, started: sample + began.timeIntervalSince(started))
+        guard inventory.ignored == 0 else { throw Issue.excluded }
+        guard inventory.protected == 0 else { throw Issue.unsupported }
+        guard inventory.skipped == 0 else { throw Issue.inaccessible }
+        guard directoryInfo(url).map(Stamp.init) == limit.root, directoryInfo(preset).map(Stamp.init) == Stamp(parent)
+        else { throw Issue.changed }
+        guard ContinuousClock.now <= deadline else { throw Issue.timeLimit }
+        guard began <= end, end.timeIntervalSince(started) <= 20 else { throw Issue.unaligned }
+        return StorageTrend.Measurement(folder: target, date: sample + end.timeIntervalSince(started),
+                                        bytes: inventory.measured, root: preflight ? limit.root : pinned ?? limit.root,
+                                        started: sample + began.timeIntervalSince(started))
     }
 
     // Keep the legacy layout when reading summaries during migration.

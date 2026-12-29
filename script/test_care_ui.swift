@@ -7,7 +7,8 @@ import SwiftUI
 /// Exercise the fixture's own native views. No global input events or system accessibility access.
 @main @MainActor enum CareUI {
     enum Failure: Error { case invalidFixture, scanBlocked, missingControl, missingScroll, incorrectResult }
-    static let logCount = 240
+    static let logCount = 1_024
+    static let marks = 32
 
     static func main() {
         let app = NSApplication.shared
@@ -66,11 +67,12 @@ import SwiftUI
         return data
     }
 
-    // Send the click only to this fixture's window. The first row is the Old logs header.
-    static func expandLogs(_ window: NSWindow, in list: NSScrollView) throws {
+    // Only this fixture receives events. Click the Old logs header or its Show More button.
+    static func clickLogs(_ window: NSWindow, in list: NSScrollView, more: Bool = false) throws {
         guard let document = list.documentView, document.window === window, document.bounds.height >= 40
         else { throw Failure.missingControl }
-        let point = document.convert(NSPoint(x: document.bounds.midX, y: 22), to: nil)
+        let point = document.convert(NSPoint(x: more ? 70 : document.bounds.midX,
+                                            y: more ? document.bounds.maxY - 12 : 22), to: nil)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -173,7 +175,10 @@ import SwiftUI
         // Measure the stable marked count and Clear button independently of live progress labels.
         let counter = NSRect(x: 700, y: host.isFlipped ? 84 : host.bounds.height - 122, width: 178, height: 38)
         var section, selectionStart, marked: ContinuousClock.Instant?
-        var selected: URL?
+        var selected = Set<URL>()
+        var nextPage, expandedPage, multiStart, multiEnd: ContinuousClock.Instant?
+        var firstHeight: CGFloat = 0
+        var settledAt: CGFloat?
         var before: Data?
         var scrollTimes = [Duration]()
         var scrollStart: ContinuousClock.Instant?
@@ -188,21 +193,53 @@ import SwiftUI
             gaps.append(now - last)
             last = now
             if section != nil {
-                guard scrollTimes.count < 8, let list = reviewList(host), let document = list.documentView,
+                guard multiEnd == nil, let list = reviewList(host), let document = list.documentView,
                       document.bounds.height > list.contentView.bounds.height + 800 else { continue }
                 if marked == nil {
                     let pixels = try render(host, in: counter)
                     if selectionStart == nil, let item = w.previewSections.first?.items.first {
                         before = pixels
                         selectionStart = .now
-                        selected = item.url
+                        selected.insert(item.url)
                         w.setPreview(item, selected: true)
-                    } else if pixels != before, let selected, w.previewPicks[selected] != nil {
+                    } else if pixels != before, Set(w.previewPicks.keys) == selected {
                         marked = .now
                     }
                     continue
                 }
                 let clip = list.contentView
+                if scrollTimes.count == 8 {
+                    // Both builds must actually display a second page before testing a larger selection.
+                    if nextPage == nil {
+                        guard w.previewSections.allSatisfy({ $0.id == .logs }),
+                              w.previewSections.reduce(0, { $0 + $1.items.count }) == logCount else { continue }
+                        let bottom = document.bounds.maxY - clip.bounds.height
+                        if abs(clip.bounds.minY - bottom) > 2 || settledAt != bottom {
+                            settledAt = bottom
+                            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: bottom))
+                            list.reflectScrolledClipView(clip)
+                            continue
+                        }
+                        firstHeight = document.bounds.height
+                        nextPage = .now
+                        try clickLogs(window, in: list, more: true)
+                    } else if expandedPage == nil {
+                        guard document.bounds.height > firstHeight + 1_000 else { continue }
+                        _ = try render(host, in: host.convert(clip.bounds, from: clip))
+                        expandedPage = .now
+                        let later = w.previewSections.filter { $0.id == .logs }.flatMap(\.items).dropFirst(64).prefix(marks - 1)
+                        guard later.count == marks - 1, clip.bounds.minY > 800 else { throw Failure.missingScroll }
+                        before = try render(host, in: counter)
+                        multiStart = .now
+                        for item in later {
+                            selected.insert(item.url)
+                            w.setPreview(item, selected: true)
+                        }
+                    } else if try render(host, in: counter) != before, Set(w.previewPicks.keys) == selected {
+                        multiEnd = .now
+                    }
+                    continue
+                }
                 // Only the middle of the visible rows. Exclude the progress timer and scroll bar.
                 let area = host.convert(NSRect(x: clip.bounds.minX + 50, y: clip.bounds.midY - 50,
                                                width: 240, height: 100), from: clip)
@@ -226,12 +263,13 @@ import SwiftUI
             let pixels = try render(host, in: counter)
             if pixels == before {
                 section = .now
-                try expandLogs(window, in: list)
+                try clickLogs(window, in: list)
             }
             before = pixels
         }
         let end = ContinuousClock.now
-        guard let section, let selectionStart, let marked, let selected else {
+        guard let section, let selectionStart, let marked, let nextPage, let expandedPage, let multiStart, let multiEnd else {
+            print("Later page", firstHeight, nextPage as Any, expandedPage as Any, selected.count)
             print("Incomplete control sequence", section as Any, selectionStart as Any, w.error as Any,
                   end-start, w.care?.cleanup.count as Any)
             throw Failure.missingControl
@@ -249,8 +287,8 @@ import SwiftUI
         guard w.error == nil, let report = w.care?.smart.downloads, report.skipped == 0,
               report.files.count == downloads.count, Set(report.files.map(\.url)) == downloads,
               let found = w.care?.cleanup.sections.first(where: { $0.id == .logs })?.items,
-              found.count == logs.count, Set(found.map(\.url)) == logs, logs.contains(selected),
-              w.picks[.overview]?.count == 1, w.picks[.overview]?[selected] != nil,
+              found.count == logs.count, Set(found.map(\.url)) == logs, selected.count == marks, selected.isSubset(of: logs),
+              let final = w.picks[.overview], Set(final.keys) == selected,
               w.toolRequest == nil
         else { throw Failure.incorrectResult }
         let active = try await cancellation(w, paused: false)
@@ -262,6 +300,7 @@ import SwiftUI
         print("Deep UI files=10000 pairs=100 skips=0 stableReview=\(section-start) " +
               "expanded=\(selectionStart-section) markedRender=\(marked-start) setToRender=\(marked-selectionStart) complete=\(end-start) " +
               "logs=\(logCount) scrolls=\(scrollTimes.count) scrollMedian=\((scrollTimes[3] + scrollTimes[4])/2) scrollMax=\(scrollTimes[7]) " +
+              "secondPage=\(expandedPage-nextPage) marked=\(selected.count) multiSelect=\(multiEnd-multiStart) " +
               "pulse=10ms p95Gap=\(gaps[(gaps.count-1)*95/100]) maxGap=\(gaps.last!) samples=\(gaps.count) " +
               "cancelActive=\(active) cancelPaused=\(paused) reads=\(reads)")
     }
