@@ -40,6 +40,7 @@ struct TrashReview: View {
                         .disabled(workspace.locked)
                 }
             }
+            TrashInterruptionReview(workspace: workspace)
             if !started {
                 ContentUnavailableView {
                     Label("See what’s still taking up space", systemImage: "trash")
@@ -164,7 +165,10 @@ private struct TrashResults: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.id.lastPathComponent).font(.headline)
-                if report.cleanupID != nil, let receipt = item.receipt {
+                if item.folder && isReviewName(item.id.lastPathComponent) {
+                    Text("Possible staging folder · Check in Finder. The name alone cannot verify it.")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if report.cleanupID != nil, let receipt = item.receipt {
                     Text(verbatim: receipt.original.path).font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text("\(item.type) · Modified \(item.modified.formatted(date: .abbreviated, time: .omitted))")
@@ -190,6 +194,12 @@ private struct TrashResults: View {
             }
             RevealButton(url: item.id)
         }.frame(height: 55)
+    }
+
+    private func isReviewName(_ name: String) -> Bool {
+        ["DiskCove Review ", "TidyBeacon Review "].contains { prefix in
+            name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+        }
     }
 
     private func putBack(_ receipts: [TrashRecovery]) {
@@ -229,6 +239,8 @@ private struct TrashConfirmation: View {
                     }
                 }.padding(14)
             }.frame(height: 190).panel(12)
+            Text("A private receipt records each staged file before deletion. Interrupted deletions never resume automatically.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Type DELETE to confirm").font(.headline)
             TextField("DELETE", text: $phrase)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Type DELETE to confirm permanent deletion")
@@ -243,5 +255,90 @@ private struct TrashConfirmation: View {
                 .buttonStyle(.borderedProminent).tint(.red).disabled(phrase != "DELETE" || workspace.locked)
             }.controlSize(.large)
         }.padding(24).frame(width: 548)
+    }
+}
+
+struct TrashInterruptionReview: View {
+    let workspace: Workspace
+    @State private var showing = false
+    @State private var proposed: TrashInterruption?
+
+    var body: some View {
+        let reviews = workspace.history?.trashInterruptions ?? []
+        if !reviews.isEmpty {
+            HStack {
+                Label("Interrupted Trash deletions", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.headline)
+                Spacer()
+                Button("Review \(reviews.count) batches…") { showing = true }
+                    .disabled(workspace.locked)
+            }
+            .sheet(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Interrupted Trash deletions").font(.title2.bold())
+                    Text("Nothing is repeated. Completed deletions cannot be undone. For untouched items, rescan Trash and make a new selection.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(reviews) { review in
+                                batch(review)
+                                Divider()
+                            }
+                        }
+                    }
+                    HStack {
+                        Button("Open Trash in Finder") { workspace.openTrash() }
+                        Button("Recheck") {
+                            showing = false
+                            workspace.recheckTrashInterruptions()
+                        }.disabled(workspace.locked)
+                        Spacer()
+                        Button("Done") { showing = false }.keyboardShortcut(.cancelAction)
+                    }
+                }
+                .padding(22).frame(width: 630, height: 438)
+                .alert("Return this file to Trash?", isPresented: Binding(
+                    get: { proposed != nil }, set: { if !$0 { proposed = nil } }
+                ), presenting: proposed) { review in
+                    Button("Cancel", role: .cancel) {}
+                    Button("Return to Trash") {
+                        showing = false
+                        workspace.returnToTrash(review)
+                    }.disabled(workspace.locked)
+                } message: { review in
+                    Text("Recheck the file and move it out of its staging folder to \(review.original?.path ?? "Trash"). No existing item will be replaced. The file stays in Trash. Use Finder if you need to recover it elsewhere.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func batch(_ review: TrashInterruption) -> some View {
+        Text(review.date, format: .dateTime.month().day().year().hour().minute()).font(.headline)
+        Text("\(review.completed) completed · \(review.untouched) untouched · \(review.failed) failed")
+        if let path = review.original {
+            Text(verbatim: path.path).textSelection(.enabled).font(.callout)
+        }
+        switch review.state {
+        case .none: EmptyView()
+        case .untouched:
+            Text("The last file was still in its original Trash location at the last check.")
+        case .returned:
+            Label("Returned to Trash after confirmation", systemImage: "checkmark.circle")
+        case .uncertain, .stranded:
+            if let folder = review.folder {
+                Text(verbatim: folder.path).textSelection(.enabled).font(.callout)
+            }
+            if review.state == .stranded, let folder = review.folder {
+                HStack {
+                    Label("1 stranded file in a verified staging folder", systemImage: "folder")
+                    Spacer()
+                    RevealButton(url: folder)
+                    Button("Return to Trash…") { proposed = review }.disabled(workspace.locked)
+                }
+            } else {
+                Text("1 uncertain result · A missing file does not prove deletion. Check both paths in Finder. Reconnect the drive if needed, then recheck.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

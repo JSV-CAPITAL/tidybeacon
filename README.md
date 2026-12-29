@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.53.0
+## What’s new in 0.54.0
 
-- **Cleanup Review** separates completed moves, blocked attempts and untouched selections. See which file is being checked and check readiness again without moving it.
-- **Smart Care search** finds files by name, app label or path. Sort by size, filename or modification date and track marks across filters and pages.
-- **Saved reviews** let you return to your place for seven days. A fresh local scan checks your choices and retained copies before you review them again.
+- **Live Smart Care** lets you search, sort and mark files as the scan progresses. Check the count and size across pages before reviewing your choices.
+- **Space Explorer** finds the largest matching files across every scanned batch. Resume an optional seven-day draft from the same search and page.
+- **Interrupted Trash deletions** show what finished and what still needs attention. After confirmation, you can return a verified stranded file to Trash without replacing another file.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.53.0
+## Getting around in 0.54.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -59,7 +59,7 @@ These lists are provisional. Resuming and finishing a scan rechecks marked items
 
 **Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Stop & Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. By default only a reminder carries across launches. Continuing starts a fresh scan.
 
-Choose **Pause & Search** during early review or **Search & Sort** after scanning. Filter by category, filename, app label or any part of a path. App labels come from local folders, tools and download metadata and do not establish ownership. Unknown dates sort last. Page controls affect the displayed matches. The total includes marks on other pages and outside the filter. Reset the filters to see them. **Protected items** explains exclusions and retained copies. **Keep Selection** returns these choices to Smart Care for review.
+Choose **Search & Sort** during early review or after scanning. The scan continues while you search. New results arrive in batches and the list follows the top visible file when possible. Marks are provisional until the scan finishes and rechecks your choices. Cancelling the scan discards early marks. Filter by category, filename, app label or any part of a path. App labels come from local folders, tools and download metadata and do not establish ownership. Unknown dates sort last. Page controls affect the displayed matches. The total includes marks on other pages and outside the filter. Reset the filters to see them. **Protected items** explains exclusions and retained copies. **Keep Selection** returns these choices to Smart Care for review.
 
 **Save Draft** is optional. It saves one private local snapshot for seven days, including the scan mode, category, search text, sort, page, first visible path and up to 4,096 marked paths with file and keeper identities. Hidden marks are included. The snapshot excludes file contents and cleanup approvals. Expired drafts are removed on next access. **Forget Draft** removes the saved review independently of Activity. **Resume Draft** runs a fresh local scan with your current settings and no online update checks. Check the summary for changed, excluded, missing or busy items. Review the remaining marks and confirm cleanup again.
 
@@ -154,13 +154,13 @@ Select the circles on the map, in **List** or under **Largest files** to collect
 
 ### Review a folder
 
-Use **Review Folder…** while viewing an eligible local folder in Map, List or Largest files. **What Grew? → Review Files** opens the same review for a changed folder. It reads the folder and its subfolders again, independently of the largest 1,000 files. A batch examines up to 50,000 directory entries. **Continue Scanning** brings in the next batch and keeps your filters and marks. The visible list covers one batch. The totals above it accumulate across batches, with protected, ignored and inaccessible entries shown separately. Hidden names count toward the batch limit but stay out of these totals. These readings reflect when each batch was scanned. A changed folder can require **Restart and Recheck Marks**. Hidden items, protected locations, archives, installers and executables are excluded from bulk selection. Managed disks, virtual machines, Codex runs, worktrees, external volumes and storage incident investigations remain inspection-only.
+Use **Review Folder…** while viewing an eligible local folder in Map, List or Largest files. **What Grew? → Review Files** opens the same review for a changed folder. It reads the folder and its subfolders again, independently of the largest 1,000 files. A batch examines up to 50,000 directory entries. **Continue Scanning** brings in the next batch and keeps your filters and marks. Search, page and sort across all batches scanned so far. **Largest first** compares all eligible matches, even those outside the map’s largest 1,000. Partial results can change as discovery continues. **Finished with gaps** means some entries were skipped. Check coverage for protected, ignored and inaccessible entries. Hidden names count toward the batch limit but stay out of these totals. These readings reflect when each batch was scanned. A changed folder can require **Restart and Recheck Marks**. Hidden items, protected locations, archives, installers and executables are excluded from bulk selection. Managed disks, virtual machines, Codex runs, worktrees, external volumes and storage incident investigations remain inspection-only.
 
 Filter eligible documents and media by type, size, last modification and path. **Select Page** marks only the displayed page of up to 100 matches. Choices on other pages or behind a filter require an explicit decision. **Add to Selection** rechecks the choices before merging them with your existing selections. Cancelling the sheet leaves the prior selection intact.
 
 Choose **Review Selection** to check all paths again. No folder is ever moved as a unit. Confirm each batch before moving files to Trash. The limit of 4,096 saved items is shared with other pending cleanups. Use **Pause Cleanup** and **Activity → Review Remaining** for a fresh check of untouched files and **Recovery Center** for verified receipts. Changed, protected or inaccessible files are listed separately. Review the remaining eligible paths and choose whether to keep them. Use Review Selection again before confirming. Busy and uncertain items stay in place.
 
-**Save Draft…** is optional. Confirm to save a single folder review on this Mac for seven days. A draft includes your search text, filters, batch position, earlier totals and up to 4,096 marked paths and file identities. It stores no file contents or approval. Saving again requires confirmation to replace the previous draft. Use **Resume Draft…** in Space Explorer to recheck the folder, reread the saved batch and review surviving marks. If the position or ignore settings no longer match, discovery starts over with fresh totals. A missing or replaced root cannot be resumed. Use **Forget Draft** to remove a saved review even if the folder is gone. TidyBeacon checks for expiry on launch and when reading the draft. Ordinary unsaved selections clear when you rescan.
+**Save Draft…** is optional. Confirm to save a single folder review on this Mac for seven days. A draft includes your search text, filters, sort, page, first visible path, batch position and up to 4,096 marked paths and file identities. The temporary local search index is never saved in the draft. It stores no file contents or approval. Saving again requires confirmation to replace the previous draft. Use **Resume Draft…** in Space Explorer to recheck the folder, rebuild the index through the saved batch and review surviving marks. If the position or ignore settings no longer match, discovery starts over with fresh totals. A missing or replaced root cannot be resumed. Use **Forget Draft** to remove a saved review even if the folder is gone. TidyBeacon checks for expiry on launch and when reading the draft. Ordinary unsaved selections clear when you rescan.
 
 ### What Grew?
 
@@ -182,7 +182,9 @@ After moving items to Trash, **Activity → Review This Cleanup** checks only th
 
 **Select Shown** applies to eligible files matching the current filter. Changing the search retains earlier selections. Check the count outside the search and review all paths before acting. **Put Back** requires a verified TidyBeacon receipt and an available destination. Use Finder for items without receipts.
 
-**Review Deletion** is separate from Smart Scan. It requires typing `DELETE` and permanently removes only selected eligible files, one at a time. There is no undo. Folders, links, executables and files that fail identity or open-file checks are ineligible. TidyBeacon checks each file again in a private staging folder inside Trash. Avoid moving or editing files during this operation. After an interruption, look for a **TidyBeacon Review** folder in Trash. Check Activity for failures. On supported APFS volumes with macOS 26 and a compatible build, TidyBeacon checks open files in bulk and asks macOS to refuse removal of busy files. Older versions and other volumes use individual checks. If verification times out the affected files stay in Trash. Measured file sizes and the change in free space can differ.
+**Review Deletion** is separate from Smart Scan. It requires typing `DELETE` and permanently removes only selected eligible files, one at a time. There is no undo. Folders, links, executables and files that fail identity or open-file checks are ineligible. TidyBeacon checks each file again in a private staging folder inside Trash. Avoid moving or editing files during this operation. After an interruption, open **Trash Review** or **Activity**. Check the counts for completed and untouched items, then review any stranded file or uncertain result. No deletion resumes automatically. On supported APFS volumes with macOS 26 and a compatible build, TidyBeacon checks open files in bulk and asks macOS to refuse removal of busy files. Older versions and other volumes use individual checks. If verification times out the affected files stay in Trash. Measured file sizes and the change in free space can differ.
+
+Before moving a file into staging, TidyBeacon records its identity and the private staging folder in the local cleanup journal. On reopening, TidyBeacon checks the original and staged paths. A missing file alone cannot confirm deletion. Reconnect a missing drive and recheck, or inspect Trash in Finder. **Return to Trash…** requires confirmation and fresh checks. It only moves a verified stranded file back to its original name inside Trash if that name is free. It cannot undo permanent deletion. New staging folders use **TidyBeacon Review**. Older **DiskCove Review** folders can be inspected in Finder. Neither name proves ownership.
 
 ### Recovery Center
 

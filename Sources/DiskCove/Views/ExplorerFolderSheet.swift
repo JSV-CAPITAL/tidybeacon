@@ -20,7 +20,7 @@ struct ExplorerFolderSheet: View {
             Text(shortPath(folder)).lineLimit(1).truncationMode(.middle).help(folder.path)
             Text("Includes eligible documents and media in subfolders. Hidden items, protected locations, archives and installers stay out. Folders never move.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Inspection(title: "Checking eligible files…", load: { [inventory, folder, draft, scanner = workspace.scanner]
+            Inspection(title: draft == nil ? "Checking eligible files…" : "Rebuilding the saved review…", load: { [inventory, folder, draft, scanner = workspace.scanner]
                 () throws -> (ExplorerFolderReview, ExplorerSelection.Review?, Bool) in
                 if let draft { return try draft.resume(using: scanner) }
                 guard let inventory else { throw CocoaError(.fileReadUnknown) }
@@ -37,7 +37,11 @@ private struct FolderFiles: View {
     private enum Operation { case more, restart, save, add, checkDraft }
     private struct Filter: Equatable {
         let query: FileQuery
+        let category: Downloads.Category
+        let order: ExplorerFolderReview.Order
         let reviewID: UUID
+        let page: Int
+        let anchor: URL?
     }
 
     let workspace: Workspace
@@ -52,8 +56,11 @@ private struct FolderFiles: View {
     @State private var notice: String?
     @State private var query: FileQuery
     @State private var category: Downloads.Category
-    @State private var result: (filter: Filter, groups: [Downloads.Category: FileQuery.Batch])?
+    @State private var order: ExplorerFolderReview.Order
+    @State private var result: (filter: Filter, page: ExplorerFolderReview.Page)?
     @State private var page = 0
+    @State private var anchor: URL?
+    @State private var top: URL?
     @State private var chosen = ExplorerSelection()
     @State private var preview: URL?
     @State private var failure: String?
@@ -72,27 +79,41 @@ private struct FolderFiles: View {
         initial.filter.requireBoth = true
         _query = State(initialValue: draft?.query ?? initial)
         _category = State(initialValue: draft?.category ?? .all)
+        _order = State(initialValue: draft?.order ?? .largest)
+        if !start.2 {
+            _page = State(initialValue: draft?.page ?? 0)
+            _anchor = State(initialValue: draft?.anchor)
+        }
         if start.2 { _notice = State(initialValue: "The folder or rules changed. Discovery restarted from the beginning.") }
     }
 
+    private var filter: Filter {
+        Filter(query: query, category: category, order: order, reviewID: review.id, page: page, anchor: anchor)
+    }
+
+    private func navigate(_ target: Int = 0) {
+        anchor = nil
+        top = nil
+        page = target
+    }
+
     var body: some View {
-        let report = review.report
-        let filter = Filter(query: query, reviewID: review.id)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Batch \(review.batch) · \(report.files.count.formatted()) eligible · \(bytes(review.bytes))")
+                Text("Scanned \(review.batch.formatted()) \(review.batch == 1 ? "batch" : "batches") · \(review.examined.formatted()) entries")
                 Spacer()
                 Button("\(review.excludedCount) excluded · \(review.ignoredCount) ignored · \(review.skippedCount) skipped") {
                     coverage.toggle()
                 }.popover(isPresented: $coverage) { details }
-                Button("Save Draft…") { operation = .checkDraft }
+                Button("Save Draft…") { operation = .checkDraft }.disabled(result?.filter != filter)
             }.font(.callout).monospacedDigit()
             HStack {
-                Text("\(review.examined.formatted()) checked or ignored · \(review.eligible.formatted()) eligible · \(bytes(review.totalBytes)) across all batches")
+                Text("\(review.eligible.formatted()) eligible · \(bytes(review.totalBytes)) across scanned batches")
                 Spacer()
                 if review.limited {
+                    Text("Partial results")
                     Button("Continue Scanning") { operation = .more }
-                        .help("Keep marked files and filters. Replace this list with the next batch.")
+                        .help("Add the next batch to the search. All existing choices and filters stay in place.")
                 } else {
                     Text(review.skippedCount > 0 ? "Finished with gaps" : "Scan complete")
                 }
@@ -100,7 +121,9 @@ private struct FolderFiles: View {
             if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
             filters
             if let result, result.filter == filter {
-                files(result.groups[category])
+                files(result.page)
+            } else if failure != nil {
+                Spacer()
             } else {
                 ProgressView("Filtering files…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -113,11 +136,19 @@ private struct FolderFiles: View {
         }
         .disabled(operation != nil || workspace.locked)
         .quickLookPreview($preview)
-        .task(id: filter) {
-            let groups = await filter.query.grouped(in: report)
-            guard !Task.isCancelled, filter.reviewID == review.id, filter.query == query else { return }
-            page = 0
-            result = (filter, groups)
+        .task(id: filter) { [filter, review] in
+            do {
+                if !filter.query.search.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
+                let found = try await review.page(query: filter.query, category: filter.category, order: filter.order,
+                                                  number: filter.page, anchor: filter.anchor, using: workspace.scanner)
+                guard !Task.isCancelled, filter == self.filter else { return }
+                top = found.rows.first { $0.id == filter.anchor }?.id
+                result = (filter, found)
+            } catch {
+                guard !Task.isCancelled, filter == self.filter else { return }
+                canRestart = true
+                failure = error.localizedDescription
+            }
         }
         .overlay {
             if let operation {
@@ -134,7 +165,7 @@ private struct FolderFiles: View {
             Button(existing == nil ? "Save Draft" : "Replace Draft") { operation = .save }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Save this batch position, filters, search and \(chosen.count) marked paths and identities on this Mac. No file contents or removal approvals are saved." +
+            Text("Save your search, filters, sort, page, first visible path and \(chosen.count) marked paths and identities on this Mac. Resuming scans these batches again. The temporary index, contents and approvals are not saved." +
                  (existing.map { "\nReplaces the saved draft for \(shortPath($0.folder))." } ?? ""))
         }
         .task(id: operation) { await perform() }
@@ -153,12 +184,24 @@ private struct FolderFiles: View {
             case .more:
                 let next = try await review.continuing(using: scanner)
                 guard !Task.isCancelled, task == operation else { return }
+                if let result, result.filter == filter {
+                    let current = result.page
+                    if current.number == 0, top == nil || top == current.rows.first?.id {
+                        navigate()
+                    } else {
+                        anchor = top ?? current.rows.first?.id
+                        page = current.number
+                    }
+                } else {
+                    navigate()
+                }
                 result = nil
                 review = next
             case .restart:
                 let next = try await review.restarting(using: scanner)
                 let checked = try await chosen.recheck(using: scanner)
                 guard !Task.isCancelled, task == operation else { return }
+                navigate()
                 result = nil
                 review = next
                 if chosen.count > 0 {
@@ -172,7 +215,9 @@ private struct FolderFiles: View {
                 existing = previous
                 confirmSave = true
             case .save:
-                try await scanner.saveExplorerDraft(review, marks: chosen, query: query, category: category, replacing: existing)
+                guard let result, result.filter == filter else { throw CocoaError(.fileReadUnknown) }
+                try await scanner.saveExplorerDraft(review, marks: chosen, query: query, category: category, order: order,
+                    page: result.page.number, anchor: top ?? result.page.rows.first?.id, replacing: existing)
                 saved()
                 notice = "Draft saved. Resume or forget it in Space Explorer."
             case .add:
@@ -193,17 +238,16 @@ private struct FolderFiles: View {
     }
 
     private var details: some View {
-        let report = review.report
         return VStack(alignment: .leading, spacing: 8) {
             Text("Coverage across all batches").font(.headline)
             Text("\(review.excludedCount) protected or unsupported · Includes links, ineligible types and excluded folders.")
             Text("\(review.ignoredCount) ignored · Items on your Ignore List.")
             Text("\(review.deniedCount) denied · macOS refused access.")
             Text("\(review.skippedCount - review.deniedCount) other failures · Couldn’t read a file or folder.")
-            Text("Hidden entries and contents of excluded folders aren’t counted.").foregroundStyle(.secondary)
-            if !report.issues.isEmpty {
-                Text("Examples in this batch").fontWeight(.medium)
-                ScrollView { Text(report.issues.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 140)
+            Text("Hidden entries count as excluded. Contents of excluded folders are not counted. Sizes reflect the scan. Changed matches are unavailable for marking.").foregroundStyle(.secondary)
+            if !review.issues.isEmpty {
+                Text("Examples across scanned batches").fontWeight(.medium)
+                ScrollView { Text(review.issues.joined(separator: "\n")).textSelection(.enabled) }.frame(maxHeight: 140)
             }
         }.padding(16).frame(width: 380)
     }
@@ -212,7 +256,7 @@ private struct FolderFiles: View {
         HStack {
             Picker("Type", selection: $category) {
                 ForEach([Downloads.Category.all, .documents, .images, .media], id: \.self) { Text($0.rawValue) }
-            }.onChange(of: category) { page = 0 }
+            }
             Picker("Size", selection: $query.filter.minimumBytes) {
                 Text("Any size").tag(Int64(0))
                 Text("≥ 10 MB").tag(Int64(10_000_000))
@@ -225,44 +269,43 @@ private struct FolderFiles: View {
                 Text("≥ 90 days").tag(90)
                 Text("≥ 1 year").tag(365)
             }
-            TextField("Search paths", text: $query.search).textFieldStyle(.roundedBorder)
+            Picker("Sort", selection: $order) {
+                ForEach(ExplorerFolderReview.Order.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            TextField("Search all scanned paths", text: $query.search).textFieldStyle(.roundedBorder).frame(minWidth: 160)
         }.labelsHidden()
+        .onChange(of: query) { navigate() }
+        .onChange(of: category) { navigate() }
+        .onChange(of: order) { navigate() }
     }
 
-    private func files(_ batch: FileQuery.Batch?) -> some View {
-        let matches = batch?.files ?? []
-        let size = BulkCleanup.batchLimit
-        let last = max(0, matches.count - 1) / size
-        let index = min(page, last)
-        let rows = matches.dropFirst(index * size).prefix(size)
-        let visible = Set(rows.map(\.url)).filter { !prior.contains($0) }
+    private func files(_ matches: ExplorerFolderReview.Page) -> some View {
+        let rows = matches.rows
+        let visible = Set(rows.compactMap { $0.file?.url }).filter { !prior.contains($0) }
         let hidden = chosen.urls.subtracting(visible).count
         let overLimit = prior.count + chosen.count > max(1, workspace.remainingCapacity)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(matches.count.formatted()) matches · \(bytes(batch?.total ?? 0))")
+                Text("\(matches.count.formatted()) matches · \(bytes(matches.total))")
                 Spacer()
                 Button("Select Page") {
-                    for file in rows where !prior.contains(file.url) { review.mark(file, in: &chosen) }
+                    for file in rows where visible.contains(file.id) { file.mark(in: &chosen) }
                 }.disabled(visible.isSubset(of: chosen.urls) || chosen.urls.union(visible).count > BulkCleanup.capacity)
-                Button("Previous") { page = index - 1 }.disabled(index == 0)
-                Text("\(index + 1) of \(last + 1)").monospacedDigit()
-                Button("Next") { page = index + 1 }.disabled(index == last)
+                Button("Previous") { navigate(matches.number - 1) }.disabled(matches.number == 0)
+                Text("\(matches.number + 1) of \(matches.last + 1)").monospacedDigit()
+                Button("Next") { navigate(matches.number + 1) }.disabled(matches.number == matches.last)
             }
             if rows.isEmpty {
                 ContentUnavailableView("No matching files", systemImage: "doc.text.magnifyingglass")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(rows) { file in
-                            row(file)
-                            Divider()
-                        }
-                    }.padding(.horizontal, 12)
-                }.panel().id(index)
+                        ForEach(rows) { item in row(item).overlay(alignment: .bottom) { Divider() } }
+                    }.scrollTargetLayout().padding(.horizontal, 12)
+                }.scrollPosition(id: $top, anchor: .top).panel().id(matches.number)
             }
             Text(overLimit ? "Choose fewer files or finish a saved selection in Activity. Up to \(workspace.remainingCapacity) saved items available."
-                 : "\(prior.count) already selected in Explorer · \(chosen.count) new · \(hidden) outside this page")
+                 : "\(prior.count) already in Explorer · \(chosen.count) new (\(bytes(chosen.bytes))) · \(hidden) hidden or unavailable")
                 .font(.callout).foregroundStyle(overLimit ? Color.orange : Color.secondary)
             HStack {
                 Text("Review all selected paths in Explorer before moving files.").font(.callout)
@@ -273,7 +316,7 @@ private struct FolderFiles: View {
                 }.disabled(chosen.count == 0 || overLimit).buttonStyle(.borderedProminent)
             }
         }
-        .alert("Include \(hidden) choices outside this page?", isPresented: $confirmHidden) {
+        .alert("Recheck \(hidden) hidden or unavailable choices?", isPresented: $confirmHidden) {
             Button("Add All \(chosen.count)") { operation = .add }
             Button("Keep Current Page Only") { for url in chosen.urls.subtracting(visible) { chosen.remove(url) } }
             Button("Cancel", role: .cancel) {}
@@ -282,28 +325,32 @@ private struct FolderFiles: View {
         }
     }
 
-    private func row(_ file: FileItem) -> some View {
-        let saved = prior.contains(file.url)
+    private func row(_ item: ExplorerFolderReview.Page.Row) -> some View {
+        let saved = prior.contains(item.id)
         return HStack(spacing: 10) {
-            Toggle(isOn: Binding(get: { saved || chosen.contains(file.url) }, set: { enabled in
+            Toggle(isOn: Binding(get: { saved || chosen.contains(item.id) }, set: { enabled in
                 if enabled {
-                    if !review.mark(file, in: &chosen) { failure = "Choose fewer files before marking another." }
-                } else { chosen.remove(file.url) }
+                    if !item.mark(in: &chosen) { failure = "Choose fewer files before marking another." }
+                } else { chosen.remove(item.id) }
             })) {
                 VStack(alignment: .leading) {
-                    Text(file.url.lastPathComponent).fontWeight(.medium)
-                    Text(shortPath(file.url.deletingLastPathComponent())).foregroundStyle(.secondary)
-                }.lineLimit(1).truncationMode(.middle).help(file.url.path)
-            }.toggleStyle(.checkbox).disabled(saved)
+                    Text(item.id.lastPathComponent).fontWeight(.medium)
+                    Text(shortPath(item.id.deletingLastPathComponent())).foregroundStyle(.secondary)
+                }.lineLimit(1).truncationMode(.middle).help(item.id.path)
+            }.toggleStyle(.checkbox).disabled(saved || (item.file == nil && !chosen.contains(item.id)))
             Spacer()
-            Text(file.modified, style: .date).foregroundStyle(.secondary)
-            Text(bytes(file.allocated)).monospacedDigit()
-            Button {
-                if file.isCurrent() { preview = file.url }
-                else { failure = "File changed or unavailable. Reopen the folder review." }
-            } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
-                .accessibilityLabel("Preview \(file.url.lastPathComponent)")
-            RevealButton(url: file.url)
+            if let file = item.file {
+                Text(file.modified, style: .date).foregroundStyle(.secondary)
+                Text(bytes(file.allocated)).monospacedDigit()
+                Button {
+                    if workspace.rulesAreCurrent(), let url = item.preview(using: workspace.scanner) { preview = url }
+                    else { failure = "File changed or unavailable. Reopen the folder review." }
+                } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
+                    .accessibilityLabel("Preview \(file.url.lastPathComponent)")
+                RevealButton(url: file.url)
+            } else {
+                Text("Changed or unavailable · Rescan").foregroundStyle(.orange)
+            }
         }.frame(height: 50)
     }
 }

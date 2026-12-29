@@ -447,6 +447,8 @@ final class Workspace {
 
     @ObservationIgnored weak var scanHealth: HealthMonitor?
 
+    var reviewInterval: Int { deepControl?.reviewInterval() ?? 150 }
+
     func interactingWithPreview() { deepControl?.interacting() }
 
     func setPreview(_ entry: SmartCleanup.Entry, selected: Bool) {
@@ -470,8 +472,7 @@ final class Workspace {
         if early {
             guard busy == .overview, !deepChecks.isEmpty, !previewGroups.isEmpty,
                   !stoppingSmartScan, !recheckingPreview else { return }
-            if !deepPaused { toggleDeepPause() }
-            guard deepPaused else { return }
+            interactingWithPreview()
             careFiles = CareFileSession(sections: previewSections, options: scanOptions(background: false),
                                         picks: previewPicks, date: nil)
         } else if !locked, let care {
@@ -481,12 +482,12 @@ final class Workspace {
     }
 
     func applyCareFiles(_ review: CareFileSession) {
-        guard careFiles?.id == review.id, rulesAreCurrent() else { careFiles = nil; return }
+        guard careFiles === review, review.ready, rulesAreCurrent() else { return }
         if let date = review.date {
             guard !scanning, care?.date == date else { return }
             picks[.overview] = review.selection.picks
         } else {
-            guard deepPaused, !stoppingSmartScan, !recheckingPreview else { return }
+            guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
             previewSelection = PreviewSelection(review.selection.picks)
         }
         careFiles = nil
@@ -539,11 +540,16 @@ final class Workspace {
         }
         try Task.checkCancellation()
         recheckingPreview = true
-        if !previewPicks.isEmpty {
+        // Validate both sets together. Cancelling the sheet must leave only the original marks.
+        var draft = previewPicks
+        if let review = careFiles, review.date == nil {
+            draft.merge(review.selection.picks) { original, _ in original }
+        }
+        if !draft.isEmpty {
             phase = "Rechecking early choices"
             count = 0
         }
-        return (previewPicks, previewSections)
+        return (draft, previewSections)
     }
 
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
@@ -616,14 +622,17 @@ final class Workspace {
                 self.maintenance.completed(result, background: false, ignoring: self.ignored)
             }
             self.accept(result)
-            let hadDraft = !self.previewPicks.isEmpty || self.droppedOnResume > 0
+            let original = self.previewPicks
+            let hadDraft = !original.isEmpty || self.droppedOnResume > 0
             if hadDraft {
-                let dropped = self.previewPicks.count - retained.count + self.droppedOnResume
-                self.picks[.overview] = retained
+                let valid = retained.filter { original[$0.key] == $0.value }
+                let dropped = original.count - valid.count + self.droppedOnResume
+                self.picks[.overview] = valid
                 self.previewNotice = dropped == 0 ? "Early choices rechecked. Review your selection before confirming."
                     : "Cleared \(dropped.formatted()) changed or ineligible \(dropped == 1 ? "choice" : "choices"). Review the final list before confirming."
             }
-            self.showingSuggestions = openPlanner || quick || hadDraft
+            self.careFiles?.finish(result, retained: retained)
+            self.showingSuggestions = openPlanner || quick || hadDraft || self.careFiles != nil
         }
     }
 
@@ -1001,7 +1010,8 @@ final class Workspace {
         guard token == id, !stoppingSmartScan else { return }
         let budget = deepControl?.previewBudget() ?? (pages: 8, delayMS: 8)
         let deadline = ContinuousClock.now + .milliseconds(2)
-        let visible = Set(previewGroups.filter { $0.expanded && $0.onScreen }.map(\.id))
+        let visible = careFiles?.filter.category.map { Set([$0]) }
+            ?? Set(previewGroups.filter { $0.expanded && $0.onScreen }.map(\.id))
         for _ in 0..<budget.pages {
             guard let event = buffer.withLock({ $0.next(visible: visible) }) else { break }
             switch event {
@@ -1009,6 +1019,7 @@ final class Workspace {
                 previewChecks.append(reading)
             case .review(let page):
                 guard !deepChecks.isEmpty, !recheckingPreview || deepPaused else { continue }
+                careFiles?.append(page)
                 if let group = previewGroups.first(where: { $0.id == page.id }) {
                     group.append(page)
                 } else {
@@ -1477,6 +1488,31 @@ final class Workspace {
         }
     }
 
+    func returnToTrash(_ review: TrashInterruption) {
+        guard !locked, rulesAreCurrent(), let history else { return }
+        beginOperation("Returning verified item to Trash")
+        Task {
+            do {
+                self.history = try await history.returningToTrash(review, ignoring: ignored)
+                maintenance.invalidateTrashReminder()
+                trashRevision += 1
+            } catch { self.error = error.localizedDescription }
+            moving = false
+            startedAt = nil
+        }
+    }
+
+    func recheckTrashInterruptions() {
+        guard !locked, rulesAreCurrent(), let history else { return }
+        beginOperation("Rechecking interrupted deletions")
+        Task {
+            self.history = await history.recheckingTrash(ignoring: ignored)
+            trashRevision += 1
+            moving = false
+            startedAt = nil
+        }
+    }
+
     func deletePermanently(_ selection: TrashDeletion) {
         guard !locked, rulesAreCurrent() else { return }
         guard page == .trash, selection.cleanupID == trashCleanupID else {
@@ -1497,7 +1533,7 @@ final class Workspace {
             fileChecks = checks
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
                 FileUseChecks.$current.withValue(checks) {
-                    selection.execute(ignoring: ignored, shouldStop: { journal.shouldPause || stop.withLock { $0 } }, record: journal.record) { number, message in
+                    selection.execute(ignoring: ignored, journal: journal, shouldStop: { journal.shouldPause || stop.withLock { $0 } }) { number, message in
                         Task { @MainActor in
                             guard permanentlyDeleting, !stop.withLock({ $0 }), number >= count else { return }
                             phase = message

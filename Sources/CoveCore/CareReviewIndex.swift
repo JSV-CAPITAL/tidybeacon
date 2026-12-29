@@ -29,15 +29,23 @@ public struct CareReviewIndex: Sendable {
         }
     }
 
-    private let rows: [Row]
-    private let categories: [SmartCleanup.Category]
+    private var rows = [Row]()
+    private var categories = [SmartCleanup.Category]()
+    private var seen = Set<URL>()
+    private let rules: IgnoreList
 
     public init(sections: [SmartCleanup.Section], ignoring rules: IgnoreList) async throws {
-        categories = sections.map(\.id)
-        var seen = Set<URL>()
-        var result = [Row]()
+        self.rules = rules
+        try await append(sections[...])
+    }
+
+    /// Only accept the next consecutive pages from the same immutable preview.
+    public mutating func append(_ pages: ArraySlice<SmartCleanup.Section>) async throws {
+        guard pages.startIndex == categories.count else { throw CareRetryError.settingsChanged }
         var buffer = [UInt8](repeating: 0, count: 512)
-        for (index, section) in sections.enumerated() {
+        for index in pages.indices {
+            let section = pages[index]
+            categories.append(section.id)
             let downloads = section.home.appending(path: "Downloads").pathComponents
             for item in section.items {
                 try Task.checkCancellation()
@@ -58,10 +66,9 @@ public struct CareReviewIndex: Sendable {
                         source = label
                     }
                 }
-                result.append(Row(section: index, item: item, source: source))
+                rows.append(Row(section: index, item: item, source: source))
             }
         }
-        rows = result
     }
 
     /// A page edit can only affect matching rows. Recount hidden marks when the filter changes.

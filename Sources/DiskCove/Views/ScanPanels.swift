@@ -279,10 +279,10 @@ private struct ReviewCounter: View {
     var body: some View {
         HStack {
             Text("Early review").font(.title3.bold())
-            Button(workspace.deepPaused ? "Search & Sort…" : "Pause & Search…") {
+            Button("Search & Sort…") {
                 workspace.openCareFiles(early: true)
             }.disabled(workspace.previewGroups.isEmpty || workspace.stoppingSmartScan || workspace.recheckingPreview)
-                .help("Review a snapshot of available files. The scan stays paused until you resume.")
+                .help("Search results as they arrive. Opening this review does not pause the scan.")
             Spacer()
             let selection = workspace.previewSelection
             Text("\(selection.count.formatted()) marked · \(bytes(selection.bytes))").monospacedDigit()

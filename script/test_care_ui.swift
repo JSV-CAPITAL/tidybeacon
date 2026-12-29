@@ -29,7 +29,7 @@ import Vision
         app.run()
     }
 
-    static func fixture(_ home: URL) throws -> Workspace {
+    static func fixture(_ home: URL, gate: DispatchSemaphore?) throws -> Workspace {
         let fm = FileManager.default
         for name in ["Apps", "Shared", "Library/Application Support", "Library/LaunchAgents", "Library/Caches", "Library/Logs"] {
             try fm.createDirectory(at: home.appending(path: name), withIntermediateDirectories: true)
@@ -52,8 +52,10 @@ import Vision
             try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: log.path)
         }
         let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
+        if gate != nil { try Data().write(to: home.appending(path: "Library/LaunchAgents/empty.plist")) }
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { args in
             guard args.first == "print-disabled" else { throw Failure.invalidFixture }
+            if let gate, gate.wait(timeout: .now() + 60) != .success { throw Failure.scanBlocked }
             return "disabled services = {\n}"
         }
         return Workspace(scanner: CoveCore.Scanner(home: home), applications: Applications(home: home, applications: apps),
@@ -108,12 +110,16 @@ import Vision
 
     // Search only the visible page header or fixed footer, before starting the
     // click timer. No recognition or global input runs during a measured click.
-    static func button(_ title: String, in host: NSView) throws -> NSRect {
-        guard let list = reviewList(host) else { throw Failure.missingControl }
-        let clip = list.contentView
-        let area = title.hasSuffix("Page")
-            ? host.convert(NSRect(x: clip.bounds.maxX - 245, y: clip.bounds.minY, width: 245, height: 228), from: clip)
-            : NSRect(x: host.bounds.midX - 200, y: host.isFlipped ? host.bounds.maxY - 64 : 0, width: 400, height: 64)
+    static func button(_ title: String, in host: NSView, region: NSRect? = nil) throws -> NSRect {
+        let area: NSRect
+        if let region { area = region }
+        else if title.hasSuffix("Page") {
+            guard let clip = reviewList(host)?.contentView else { throw Failure.missingControl }
+            area = host.convert(NSRect(x: clip.bounds.maxX - 245, y: clip.bounds.minY, width: 245, height: 228), from: clip)
+        } else {
+            // The fixed cancel button can be visible before a restarted scan has any list rows.
+            area = NSRect(x: host.bounds.midX - 200, y: host.isFlipped ? host.bounds.maxY - 64 : 0, width: 400, height: 64)
+        }
         let pixels = try render(host, in: area)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast
@@ -200,7 +206,16 @@ import Vision
             guard w.deepWaiting else { throw Failure.scanBlocked }
         }
         let pauseTime = ContinuousClock.now - pauseStart
-        let cancel = clicks ? try button("Cancel Scan", in: host) : nil
+        var cancel: NSRect?
+        if clicks {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while cancel == nil {
+                do { cancel = try button("Cancel Scan", in: host) }
+                catch Failure.missingControl where w.busy == .overview && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+            }
+        }
         let before = try cancel.map { try render(host, in: $0) }
         let request = ContinuousClock.now
         if let cancel { try click(host, in: cancel) }
@@ -260,6 +275,132 @@ import Vision
         print("Cancelled during resume validation with previous results preserved")
     }
 
+    #if LIVE_REVIEW
+    // Keep the fixture's final startup lookup pending until both early categories have been reviewed.
+    // No scan pause, launchctl invocation or cleanup approval is involved.
+    static func liveReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore) async throws {
+        @MainActor func wait(_ step: String, until done: () -> Bool) async throws {
+            let start = ContinuousClock.now
+            while !done() {
+                guard !w.deepPaused, w.error == nil, ContinuousClock.now - start < .seconds(45) else {
+                    print("Live review stalled at", step, w.phase, w.error as Any)
+                    throw Failure.scanBlocked
+                }
+                try await Task.sleep(for: .milliseconds(3))
+            }
+        }
+        let logs = (0..<logCount).map { home.appending(path: "Library/Logs/old-\($0).log") }
+        let start = ContinuousClock.now
+        w.startSmartScan()
+        try await wait("early results") { !w.previewSections.isEmpty }
+        w.openCareFiles(early: true)
+        guard let review = w.careFiles, !w.deepPaused, review.date == nil else { throw Failure.scanBlocked }
+        let initial = review.sections.count
+        let host = NSHostingView(rootView: CareFileReview(workspace: w, review: review).environment(w)
+            .frame(width: 960, height: 730).background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = host
+        let search = ContinuousClock.now
+        review.filter = .init(category: .logs, search: "old-", order: .name)
+        try await wait("sorted logs") { review.ready && review.matches.count == logCount && reviewList(host) != nil }
+        guard let list = reviewList(host), review.page == 0, w.scanning else { throw Failure.missingControl }
+        let size = SmartCleanup.Section.pageSize
+        let viewport = host.convert(list.contentView.bounds, from: list.contentView)
+        _ = try render(host, in: viewport)
+        print("Live sorted results=\(logCount) filterToRender=\(ContinuousClock.now-search)")
+        guard review.matches.map(\.id) == logs else { throw Failure.incorrectResult }
+        let controls = NSRect(x: viewport.maxX - 415, y: host.isFlipped ? viewport.minY - 60 : viewport.maxY,
+                              width: 415, height: 60)
+        let counter = NSRect(x: viewport.minX, y: host.isFlipped ? viewport.maxY : viewport.minY - 40,
+                             width: 340, height: 40)
+        var expected = Dictionary(uniqueKeysWithValues: review.matches.prefix(size).map { ($0.id, $0.item.bytes) })
+        for select in [true, false, true] {
+            let title = select ? "Mark Page" : "Unmark Page"
+            let area = try button(title, in: host, region: controls)
+            let before = try render(host, in: counter)
+            let clickStart = ContinuousClock.now
+            try click(host, in: area)
+            repeat {
+                guard ContinuousClock.now - clickStart < .seconds(3) else { throw Failure.missingControl }
+                try await Task.sleep(for: .milliseconds(2))
+            } while try render(host, in: counter) == before
+            let bytes = select ? expected.values.reduce(0, +) : 0
+            guard review.selection.picks == (select ? expected : [:]), review.selection.bytes == bytes,
+                  review.selection.count == (select ? size : 0), w.scanning, !w.deepPaused else { throw Failure.incorrectResult }
+            print("Live \(title) feedback=\(ContinuousClock.now-clickStart) count=\(review.selection.count) bytes=\(bytes)")
+        }
+        // The rightmost button on the same row is Next Page.
+        let row = try button("Unmark Page", in: host, region: controls)
+        let first = try render(host, in: viewport)
+        let pageStart = ContinuousClock.now
+        try click(window, at: host.convert(NSPoint(x: viewport.maxX - 14, y: row.midY), to: nil))
+        repeat {
+            guard ContinuousClock.now - pageStart < .seconds(3) else { throw Failure.missingScroll }
+            try await Task.sleep(for: .milliseconds(5))
+        } while try review.page != 1 || render(host, in: viewport) == first
+        guard review.visible.map(\.id) == Array(logs[size..<(2 * size)]) else { throw Failure.incorrectResult }
+        print("Live page change=\(ContinuousClock.now-pageStart)")
+        // Wait for the lazy stack to finish its own page transition before moving the viewport.
+        try await Task.sleep(for: .milliseconds(300))
+        guard let second = reviewList(host) else { throw Failure.missingScroll }
+        let clip = second.contentView
+        let origin = clip.bounds.minY
+        let before = try render(host, in: viewport)
+        // Deliver a wheel gesture only to this fixture. Moving the clip view bypasses SwiftUI's scroll binding.
+        for _ in 0..<5 {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                   wheel1: -56, wheel2: 0, wheel3: 0), let event = NSEvent(cgEvent: cg)
+            else { throw Failure.missingScroll }
+            second.scrollWheel(with: event)
+            try await Task.sleep(for: .milliseconds(32))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        print("Live scroll origin", origin, "offset", clip.bounds.minY, "top", review.top?.lastPathComponent ?? "nil")
+        guard abs(clip.bounds.minY - origin) > 100, try render(host, in: viewport) != before,
+              review.top != logs[size] else { throw Failure.missingScroll }
+        guard let anchor = review.top, logs[size..<(2 * size)].contains(anchor) else { throw Failure.missingScroll }
+        try await wait("later category") { review.sections.contains { $0.id == .copies } && review.ready }
+        guard review.sections.count > initial, review.page == 1, review.top == anchor, review.selection.picks == expected,
+              !w.deepPaused, !w.recheckingPreview, w.scanning else { throw Failure.incorrectResult }
+
+        review.filter = .init(category: .copies, search: "/Downloads/Project", order: .size)
+        try await wait("filtered duplicates") { review.ready && review.matches.count == projects }
+        guard review.hiddenCount == size, review.page == 0, let copy = review.matches.first?.item,
+              let keeper = copy.keeper, keeper.url.pathComponents.starts(with: home.appending(path: "Downloads").pathComponents)
+        else { throw Failure.incorrectResult }
+        review.selection.set([copy], selected: true)
+        guard review.selection.count == size + 1, review.hiddenCount == size else { throw Failure.incorrectResult }
+        // Replace two generated files in the private fixture after selection, before final validation.
+        try Data("new log".utf8).write(to: logs[0], options: .atomic)
+        try Data("new keeper".utf8).write(to: keeper.url, options: .atomic)
+        expected[logs[0]] = nil
+        review.filter = .init()
+        gate.signal()
+        try await wait("final checks") { !w.scanning && review.date != nil && review.ready }
+        try checkPairs(w.care?.smart.duplicates, in: home)
+        guard w.careFiles?.id == review.id, review.date == w.care?.date,
+              review.selection.picks == expected, review.hiddenCount == 0, w.selectedTaskCount == 0,
+              w.toolRequest == nil else { throw Failure.incorrectResult }
+        w.applyCareFiles(review)
+        guard w.picks[.overview] == expected, w.careFiles == nil, w.toolRequest == nil else { throw Failure.incorrectResult }
+        w.reviewTasks()
+        guard w.toolRequest != nil, !w.moving else { throw Failure.incorrectResult }
+        w.toolRequest = nil
+        let prior = w.care?.date
+        w.startSmartScan(replacingSelection: true)
+        try await wait("restart") { !w.previewSections.isEmpty }
+        w.openCareFiles(early: true)
+        guard w.careFiles != nil, !w.deepPaused else { throw Failure.incorrectResult }
+        let cancel = ContinuousClock.now
+        w.cancel()
+        gate.signal()
+        try await wait("cancel") { !w.scanning }
+        guard w.careFiles == nil, !w.locked, w.scanNotice?.cancelled == true, w.care?.date == prior,
+              w.picks[.overview] == expected, w.toolRequest == nil else { throw Failure.incorrectResult }
+        print("Live review scroll=preserved pairs=\(projects) skips=0 retained=\(expected.count) changed=2 " +
+              "confirmed=false cancel=\(ContinuousClock.now-cancel) elapsedWithGate=\(ContinuousClock.now-start)")
+    }
+    #endif
+
     static func checkPairs(_ report: Report?, in home: URL) throws {
         guard let report, report.skipped == 0, report.groups.count == projects else { throw Failure.incorrectResult }
         var folders = Set((0..<projects).map { home.appending(path: "Downloads/Project \($0)", directoryHint: .isDirectory).path })
@@ -286,7 +427,9 @@ import Vision
             UserDefaults.standard.removePersistentDomain(forName: domain)
             UserDefaults.standard.synchronize()
         }
-        let w = try fixture(home)
+        let gate = CommandLine.arguments.contains("--live") ? DispatchSemaphore(value: 0) : nil
+        defer { gate?.signal() }
+        let w = try fixture(home, gate: gate)
         w.showingGuide = false
         guard !w.maintenance.updates, !w.maintenance.malware, !w.maintenance.trash else { throw Failure.invalidFixture }
         let host = NSHostingView(rootView: ProgressPanel(workspace: w).environment(w).padding(18)
@@ -311,6 +454,16 @@ import Vision
             return reads
         } : nil
         defer { worker?.cancel() }
+        #if LIVE_REVIEW
+        if let gate {
+            try await liveReview(w, home: home, window: window, gate: gate)
+            worker?.cancel()
+            let reads = try await worker?.value ?? 0
+            guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
+            print("Live worker reads=\(reads)")
+            return
+        }
+        #endif
 
         let start = ContinuousClock.now
         // Measure the stable marked count and Clear button independently of live progress labels.

@@ -15,6 +15,7 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
     public let updateSkip: String?
     public let restoredID: UUID?
     public let deletedID: UUID?
+    var unresolvedDeletion: Bool?
     public var resolvedReceiptID: UUID? { restoredID ?? deletedID }
     public fileprivate(set) var cleanupID: UUID?
     private let ticket: TrashRecovery.Ticket?
@@ -27,7 +28,7 @@ public struct ActivityRecord: Codable, Identifiable, Sendable {
 
     // Diagnostic text may include command output. Keep it in memory only.
     private enum CodingKeys: CodingKey {
-        case id, date, kind, title, detail, bytes, failed, restoredID, deletedID, ticket, cleanupID, updateSkip
+        case id, date, kind, title, detail, bytes, failed, restoredID, deletedID, ticket, cleanupID, updateSkip, unresolvedDeletion
     }
 
     public init(_ kind: Kind, title: String, detail: String? = nil, bytes: Int64? = nil,
@@ -71,6 +72,7 @@ public struct ActivityHistory: Sendable {
         let interrupted: InterruptedCleanup?
         let retryQueue: RetryQueue?
         var remaining: Remaining? = nil
+        var deletions: [TrashInterruption]? = nil
     }
 
     private struct Remaining: Codable {
@@ -94,6 +96,7 @@ public struct ActivityHistory: Sendable {
     private var pending: Stamp?
     private var lastBatch: UUID?
     public private(set) var interrupted: InterruptedCleanup?
+    public private(set) var trashInterruptions = [TrashInterruption]()
     private var stamp: Stamp?
     private var readable = true
     public private(set) var records: [ActivityRecord] = []
@@ -136,10 +139,17 @@ public struct ActivityHistory: Sendable {
             var ids = Set<UUID>()
             history.paused = prior.filter { $0.valid(at: now) && ids.insert($0.id).inserted }
             history.lastBatch = archive.lastBatch
+            var deletionIDs = Set<UUID>()
+            for var review in archive.deletions ?? [] where now.timeIntervalSince(review.date) < lifetime {
+                guard review.unattempted >= 0, review.unattempted < Int.max, review.completed >= 0, review.failed >= 0,
+                      deletionIDs.insert(review.id).inserted else { throw SupportFile.Failure.storage }
+                review.recheck(home: home, ignoring: ignored)
+                history.trashInterruptions.append(review)
+            }
             if let notice = archive.interrupted, now.timeIntervalSince(notice.date) < lifetime {
                 history.interrupted = notice
             }
-            if prior.count != history.paused.count || rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
+            if (archive.deletions?.count ?? 0) != history.trashInterruptions.count || prior.count != history.paused.count || rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
                 history.save()
             }
             history.recover(now: now, ignoring: ignored)
@@ -212,8 +222,14 @@ public struct ActivityHistory: Sendable {
                     let outcome = item.reconcile(home: file.home, ignoring: ignored, date: header.date, entries: &checked)
                     return InterruptedCleanup.Review(path: item.path, outcome: outcome)
                 }
-                interrupted = InterruptedCleanup(source: header.source, date: header.date,
-                                                 planned: header.planned, recorded: checked.count, review: review)
+                if let deletion = header.deletion {
+                    var summary = TrashInterruption(header: header, entries: checked, checkpoint: deletion)
+                    summary.recheck(home: file.home, ignoring: ignored)
+                    trashInterruptions.insert(summary, at: 0)
+                } else {
+                    interrupted = InterruptedCleanup(source: header.source, date: header.date,
+                                                     planned: header.planned, recorded: checked.count, review: review)
+                }
                 lastBatch = header.id
                 advance(header.bulk, entries: checked, review: review, now: now)
                 insert(checked, now: now)
@@ -246,7 +262,14 @@ public struct ActivityHistory: Sendable {
         next.retries = retries + self.retries
         next.advance(batch?.header.bulk, entries: entries, now: now)
         next.insert(entries, now: now)
-        if let batch { next.lastBatch = batch.header.id }
+        if let batch {
+            next.lastBatch = batch.header.id
+            if let deletion = batch.deletion, deletion.stage != nil || entries.count < batch.header.planned {
+                // In-session failures start uncertain. A user recheck supplies current exclusions.
+                next.trashInterruptions.insert(TrashInterruption(header: batch.header, entries: entries,
+                                                                 checkpoint: deletion), at: 0)
+            }
+        }
         if next.readable, next.save(), let batch {
             do { try batch.remove() }
             catch { next.warning = "The cleanup log could not be closed. Reopen TidyBeacon before starting another batch." }
@@ -267,6 +290,25 @@ public struct ActivityHistory: Sendable {
         retries = CleanupRetry.retained(retries, records: Array(records.prefix(Self.limit)), now: now)
     }
 
+    public func recheckingTrash(ignoring ignored: IgnoreList) async -> Self {
+        var next = self
+        for index in next.trashInterruptions.indices {
+            next.trashInterruptions[index].recheck(home: file.home, ignoring: ignored)
+        }
+        return next
+    }
+
+    public func returningToTrash(_ review: TrashInterruption, ignoring ignored: IgnoreList) async throws -> Self {
+        func current() throws -> Bool { try file.read().stamp == stamp && journal.read().stamp == nil }
+        guard readable, pending == nil, review.state == .stranded,
+              let index = trashInterruptions.firstIndex(of: review), try current()
+        else { throw TrashInterruption.Failure.changed }
+        var next = self
+        try next.trashInterruptions[index].returnToTrash(home: file.home, ignoring: ignored, stillCurrent: current)
+        next.save()
+        return next
+    }
+
     public func recoverable(cleanupID: UUID?, ignoring ignored: IgnoreList) throws -> [ActivityRecord] {
         var seen = Set(records.compactMap(\.resolvedReceiptID))
         return try records.filter { record in
@@ -280,14 +322,15 @@ public struct ActivityHistory: Sendable {
 
     @discardableResult private mutating func save() -> Bool {
         do {
-            if records.isEmpty && interrupted == nil && paused.isEmpty {
+            if records.isEmpty && interrupted == nil && paused.isEmpty && trashInterruptions.isEmpty {
                 if let stamp { try file.forget(stamp) }
                 stamp = nil
             } else {
                 func encoded(_ queue: RetryQueue?, includePaused: Bool = true) throws -> Data {
                     try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit)),
                                                      lastBatch: lastBatch, interrupted: interrupted, retryQueue: queue,
-                                                     remaining: paused.isEmpty || !includePaused ? nil : Remaining(paused)))
+                                                     remaining: paused.isEmpty || !includePaused ? nil : Remaining(paused),
+                                                     deletions: trashInterruptions.isEmpty ? nil : trashInterruptions))
                 }
                 let data = try encoded(retries.isEmpty ? nil : RetryQueue(retries))
                 if data.count > SupportFile.limit {

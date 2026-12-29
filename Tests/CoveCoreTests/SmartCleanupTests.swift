@@ -66,6 +66,35 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Library/Logs/example.log").path))
     }
 
+    func testLiveSearchAddsConsecutivePagesWithoutResurrectingExcludedOrDuplicateRows() async throws {
+        let (_, cleanup) = try prepare()
+        let pages = cleanup.sections + cleanup.sections
+        let first = try XCTUnwrap(pages.first?.items.first)
+        let excluded = try XCTUnwrap(cleanup.sections.last?.items.last)
+        var rules = IgnoreList()
+        rules.insert(excluded.url)
+        var index = try await CareReviewIndex(sections: [pages[0]], ignoring: rules)
+        let selected = [first.url: first.bytes]
+        let initial = try await index.review(.init(), picks: selected, anchor: first.url)
+        XCTAssertEqual(initial.offset, 0)
+        do {
+            try await index.append(pages.dropFirst(2))
+            XCTFail("Out of order pages")
+        } catch CareRetryError.settingsChanged {}
+        try await index.append(pages.dropFirst())
+        for order in CareReviewIndex.Order.allCases {
+            let next = try await index.review(.init(order: order), picks: selected, anchor: first.url)
+            XCTAssertEqual(next.hidden, 0)
+            XCTAssertEqual(next.rows.count, cleanup.count - 1)
+            XCTAssertEqual(next.rows[try XCTUnwrap(next.offset)].id, first.url)
+            XCTAssertFalse(next.rows.contains { $0.id == excluded.url })
+        }
+        let empty = try await index.review(.init(search: "Nothing matches this"), picks: selected, anchor: first.url)
+        XCTAssertTrue(empty.rows.isEmpty)
+        XCTAssertEqual(empty.hidden, 1)
+        XCTAssertNil(empty.offset)
+    }
+
     func testSmartRetryOnlyRefreshesSkippedToolItems() throws {
         let (home, cleanup) = try prepare()
         let plan = try XCTUnwrap(cleanup.plan(selecting: Set(cleanup.sections.flatMap(\.items).map(\.url))))

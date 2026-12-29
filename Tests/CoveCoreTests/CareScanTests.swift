@@ -203,8 +203,12 @@ final class CareScanTests: XCTestCase {
         let control = CarePacing(busy: { false }) { _, _ in }
         let start = ContinuousClock.now
         let normal = control.previewBudget(at: start)
+        let idle = control.reviewInterval(at: start)
         control.interacting(at: start)
         let active = control.previewBudget(at: start)
+        let duringInput = control.reviewInterval(at: start)
+        XCTAssertGreaterThan(duringInput, idle)
+        XCTAssertEqual(control.reviewInterval(at: start + .milliseconds(221)), idle)
         XCTAssertLessThan(active.pages, normal.pages)
         XCTAssertGreaterThan(active.delayMS, normal.delayMS)
         // At 64 entries per page, don't spend more than 64 ms waiting to deliver 4,096 rows.
@@ -212,6 +216,8 @@ final class CareScanTests: XCTestCase {
         XCTAssertLessThanOrEqual((pages - 1) / max(1, active.pages) * active.delayMS, 64)
         XCTAssertEqual(control.previewBudget(at: start + .milliseconds(221)).pages, normal.pages)
         control.observeLatency(.milliseconds(40))
+        XCTAssertGreaterThan(control.reviewInterval(), duringInput)
+        XCTAssertEqual(control.reviewInterval(at: .now + .seconds(3)), idle)
         XCTAssertLessThan(control.previewBudget(at: start + .seconds(1)).pages, normal.pages)
         XCTAssertEqual(control.previewBudget(at: .now + .seconds(3)).pages, normal.pages)
     }

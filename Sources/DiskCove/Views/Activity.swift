@@ -22,6 +22,7 @@ struct Activity: View {
             let deleted = Set(history.records.compactMap(\.deletedID))
             VStack(alignment: .leading, spacing: 14) {
                 CleanupGoalStatus(workspace: workspace)
+                TrashInterruptionReview(workspace: workspace)
                 if let pending = history.interrupted {
                     interruption(pending)
                 }
@@ -88,7 +89,7 @@ struct Activity: View {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes saved paths, remaining selections, skipped items and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
+                Text("This forgets saved paths, pending deletion reviews, skipped items and recovery options. Files in Trash and staging folders stay in place. Check unresolved items in Finder first.")
             }
         } else { ProgressView("Loading activity…") }
     }

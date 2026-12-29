@@ -1,14 +1,28 @@
 import SwiftUI
 import CoveCore
 
-@MainActor
-struct CareFileSession: Identifiable {
+@MainActor @Observable
+final class CareFileSession: Identifiable {
     let id = UUID()
-    let sections: [SmartCleanup.Section]
+    @ObservationIgnored private(set) var sections: [SmartCleanup.Section]
     let options: CareOptions
-    let date: Date?
-    let selection: Workspace.PreviewSelection
-    let position: CareDraft.Position
+    private(set) var date: Date?
+    private(set) var selection: Workspace.PreviewSelection
+    private(set) var position: CareDraft.Position
+    private(set) var notice: String?
+    var filter: CareReviewIndex.Filter
+    private(set) var matches = [CareReviewIndex.Row]()
+    private(set) var hiddenCount = 0
+    var page = 0
+    var top: URL?
+    private var applied: CareReviewIndex.Filter?
+    @ObservationIgnored private var index: CareReviewIndex?
+    @ObservationIgnored private var indexed = 0
+    @ObservationIgnored private var restoring = true
+    var ready: Bool { applied == filter }
+    var size: Int { SmartCleanup.Section.pageSize }
+    var pages: Int { max(1, (matches.count + size - 1) / size) }
+    var visible: ArraySlice<CareReviewIndex.Row> { matches.dropFirst(page * size).prefix(size) }
 
     init(sections: [SmartCleanup.Section], options: CareOptions, picks: [URL: Int64], date: Date?,
          position: CareDraft.Position = .init()) {
@@ -17,6 +31,65 @@ struct CareFileSession: Identifiable {
         self.date = date
         self.selection = .init(picks)
         self.position = position
+        filter = .init(category: position.category, search: position.search,
+                       order: .init(rawValue: position.sort) ?? .original)
+    }
+
+    func append(_ section: SmartCleanup.Section) {
+        guard date == nil else { return }
+        sections.append(section)
+    }
+
+    var currentPosition: CareDraft.Position {
+        .init(category: filter.category, search: filter.search, sort: filter.order.rawValue,
+              page: page, anchor: top ?? visible.first?.id)
+    }
+
+    func finish(_ report: CareReport, retained: [URL: Int64]) {
+        let kept = selection.picks.filter { retained[$0.key] == $0.value }
+        let dropped = selection.count - kept.count
+        notice = dropped == 0 ? "Scan complete. Marks rechecked. Review your choices before confirming."
+            : "Scan complete. Cleared \(dropped) changed or ineligible marks. Review the remaining choices."
+        position = currentPosition
+        selection = .init(kept)
+        date = report.date
+        sections = report.cleanup.sections
+        matches = []
+        applied = nil
+        index = nil
+        indexed = 0
+        restoring = true
+    }
+
+    /// Keep the last displayed page interactive while newly discovered rows are indexed off the main actor.
+    func refresh(_ request: CareReviewIndex.Filter, rules: IgnoreList) async throws {
+        let start = date
+        let end = sections.count
+        guard !ready || end > indexed else { return }
+        var next: CareReviewIndex
+        if var existing = index {
+            if end > indexed { try await existing.append(sections[indexed..<end]) }
+            next = existing
+        } else {
+            next = try await CareReviewIndex(sections: sections, ignoring: rules)
+        }
+        try Task.checkCancellation()
+        guard start == date, request == filter else { return }
+        let anchor = restoring ? position.anchor : ready ? currentPosition.anchor : nil
+        let result = try await next.review(request, picks: selection.picks, anchor: anchor)
+        try Task.checkCancellation()
+        guard start == date, request == filter else { return }
+        // Don't jump back to an outdated anchor if the user scrolled during sorting.
+        if ready && anchor != currentPosition.anchor { return }
+        let previousPage = restoring ? position.page : ready ? page : 0
+        index = next
+        indexed = end
+        matches = result.rows
+        hiddenCount = result.hidden
+        page = min(pages - 1, result.offset.map { $0 / size } ?? previousPage)
+        top = result.offset == nil ? nil : anchor
+        restoring = false
+        applied = request
     }
 }
 
@@ -33,16 +106,13 @@ private extension CareReviewIndex.Order {
 
 struct CareFileReview: View {
     let workspace: Workspace
-    let review: CareFileSession
+    @Bindable var review: CareFileSession
+    private struct Request: Equatable {
+        let filter: CareReviewIndex.Filter
+        let date: Date?
+        let paused: Bool
+    }
 
-    @State private var filter: CareReviewIndex.Filter
-    @State private var applied: CareReviewIndex.Filter?
-    @State private var index: CareReviewIndex?
-    @State private var matches = [CareReviewIndex.Row]()
-    @State private var page = 0
-    @State private var top: URL?
-    @State private var hiddenCount = 0
-    @State private var restoring = true
     @State private var issue: String?
     @State private var confirmHidden = false
     @State private var protection = false
@@ -52,23 +122,14 @@ struct CareFileReview: View {
     @State private var savedUntil: Date?
     @Environment(\.dismiss) private var dismiss
 
-    init(workspace: Workspace, review: CareFileSession) {
-        self.workspace = workspace
-        self.review = review
-        let start = review.position
-        _filter = State(initialValue: .init(category: start.category, search: start.search,
-                                           order: .init(rawValue: start.sort) ?? .original))
-    }
-
     private var selection: Workspace.PreviewSelection { review.selection }
-    private var size: Int { SmartCleanup.Section.pageSize }
-    private var pages: Int { max(1, (matches.count + size - 1) / size) }
-    private var visible: ArraySlice<CareReviewIndex.Row> { matches.dropFirst(page * size).prefix(size) }
-    private var ready: Bool { applied == filter && index != nil }
+    private var ready: Bool {
+        review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan
+    }
     private var categories: [SmartCleanup.Category] {
         var seen = Set<SmartCleanup.Category>()
         var result = review.sections.map(\.id).filter { seen.insert($0).inserted }
-        if let saved = review.position.category, !seen.contains(saved) { result.append(saved) }
+        if let saved = review.filter.category, !seen.contains(saved) { result.append(saved) }
         return result
     }
 
@@ -82,39 +143,48 @@ struct CareFileReview: View {
                 }
             }
             if review.date == nil {
-                Text("Early results only. The scan stays paused until you resume. All marks will be checked again.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else if let notice = workspace.previewNotice {
+                HStack {
+                    Text(workspace.stoppingSmartScan ? "Stopping scan…" : workspace.recheckingPreview ? "Rechecking marked files…"
+                        : workspace.deepPaused ? "Scan paused. Resume after closing this review."
+                        : "Scanning · Results may change. All marks will be checked again.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel Scan") { workspace.cancel() }
+                        .disabled(workspace.stoppingSmartScan)
+                        .help("Stop the scan and discard early choices.")
+                }
+            } else if let notice = review.notice ?? workspace.previewNotice {
                 Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                TextField("Filename, app or path", text: $filter.search).textFieldStyle(.roundedBorder)
+                TextField("Filename, app or path", text: $review.filter.search).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Search cleanup files")
-                Picker("Category", selection: $filter.category) {
+                Picker("Category", selection: $review.filter.category) {
                     Text("All categories").tag(SmartCleanup.Category?.none)
                     ForEach(categories, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }.labelsHidden().fixedSize()
-                Picker("Sort", selection: $filter.order) {
+                Picker("Sort", selection: $review.filter.order) {
                     ForEach(CareReviewIndex.Order.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.labelsHidden().fixedSize()
-                Button("Reset") { filter = .init() }
+                Button("Reset") { review.filter = .init() }
             }
             if let issue { Text(issue).foregroundStyle(.orange) }
-            if ready {
-                pageControls
-                if matches.isEmpty {
+            if review.ready {
+                pageControls.disabled(!ready)
+                if review.matches.isEmpty {
                     ContentUnavailableView("No matches", systemImage: "magnifyingglass",
                                            description: Text("Try a different search or reset the filters. Your marks are preserved."))
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(visible) { row in
-                                resultRow(row).overlay(alignment: .bottom) { Divider() }
+                            let sections = review.sections
+                            ForEach(review.visible) { row in
+                                resultRow(row, in: sections[row.section]).disabled(!ready).overlay(alignment: .bottom) { Divider() }
                             }
                         }.scrollTargetLayout()
                     }
-                    .scrollPosition(id: $top, anchor: .top)
-                    .id(page)
+                    .scrollPosition(id: $review.top, anchor: .top)
+                    .onChange(of: review.top) { workspace.interactingWithPreview() }
                 }
                 totals
             } else {
@@ -132,7 +202,7 @@ struct CareFileReview: View {
                 }
                 Spacer()
                 Button("Keep Selection") {
-                    if hiddenCount > 0 { confirmHidden = true } else { workspace.applyCareFiles(review) }
+                    if review.hiddenCount > 0 { confirmHidden = true } else { workspace.applyCareFiles(review) }
                 }.buttonStyle(.borderedProminent).disabled(!ready)
             }
         }
@@ -150,9 +220,13 @@ struct CareFileReview: View {
             Button("Cancel", role: .cancel) {}
             Button("Keep All Marks") { workspace.applyCareFiles(review) }
         } message: {
-            Text("\(hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
+            Text("\(review.hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
         }
-        .task(id: filter) { await update(filter) }
+        .task(id: request) { await update(request) }
+    }
+
+    private var request: Request {
+        Request(filter: review.filter, date: review.date, paused: workspace.deepPaused)
     }
 
     private var protectionNotes: some View {
@@ -171,32 +245,49 @@ struct CareFileReview: View {
         HStack {
             Text("\(selection.count.formatted()) marked · \(bytes(selection.bytes)) across all pages").bold()
             Spacer()
-            if hiddenCount > 0 { Text("\(hiddenCount) outside filter").foregroundStyle(.orange) }
+            if review.hiddenCount > 0 { Text("\(review.hiddenCount) outside filter").foregroundStyle(.orange) }
         }.monospacedDigit()
     }
 
     private var pageControls: some View {
-        let items = visible.map(\.item)
-        let marked = items.count { selection[$0.url] != nil }
+        let items = review.visible.map(\.item)
+        let session = selection
+        let marked = items.count { session[$0.url] != nil }
         return HStack {
-            Text("\(matches.count.formatted()) matches · \(marked) of \(items.count) marked here").monospacedDigit()
+            Text("\(review.matches.count.formatted()) matches · \(marked) of \(items.count) marked here").monospacedDigit()
             Spacer()
-            Button("Mark Page") { selection.set(items, selected: true) }.disabled(marked == items.count)
-            Button("Unmark Page") { selection.set(items, selected: false) }.disabled(marked == 0)
-            Button { top = nil; page -= 1 } label: { Image(systemName: "chevron.left") }
-                .accessibilityLabel("Previous page").disabled(page == 0)
-            Text("\(page + 1) / \(pages)").monospacedDigit()
-            Button { top = nil; page += 1 } label: { Image(systemName: "chevron.right") }
-                .accessibilityLabel("Next page").disabled(page + 1 >= pages)
+            Button("Mark Page") { mark(items, in: session, selected: true) }.disabled(marked == items.count)
+            Button("Unmark Page") { mark(items, in: session, selected: false) }.disabled(marked == 0)
+            Button { changePage(-1) } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Previous page").disabled(review.page == 0)
+            Text("\(review.page + 1) / \(review.pages)").monospacedDigit()
+            Button { changePage(1) } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel("Next page").disabled(review.page + 1 >= review.pages)
         }
     }
 
-    private func resultRow(_ row: CareReviewIndex.Row) -> some View {
+    private func mark(_ items: [SmartCleanup.Entry], in session: Workspace.PreviewSelection, selected: Bool) {
+        guard ready, selection === session,
+              items.elementsEqual(review.visible, by: { $0.url == $1.id }) else { return }
+        workspace.interactingWithPreview()
+        session.set(items, selected: selected)
+    }
+
+    private func changePage(_ delta: Int) {
+        workspace.interactingWithPreview()
+        review.page = min(max(review.page + delta, 0), review.pages - 1)
+        review.top = review.visible.first?.id
+    }
+
+    private func resultRow(_ row: CareReviewIndex.Row, in section: SmartCleanup.Section) -> some View {
         let file = row.item
-        let section = review.sections[row.section]
+        let session = selection
         return HStack {
-            Toggle(isOn: Binding(get: { selection[file.url] != nil },
-                                 set: { selection.set([file], selected: $0) })) {
+            Toggle(isOn: Binding(get: { session[file.url] != nil }, set: { value in
+                guard ready, selection === session, review.visible.contains(where: { $0.id == file.url }) else { return }
+                workspace.interactingWithPreview()
+                session.set([file], selected: value)
+            })) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.title).fontWeight(.medium)
                     Text(shortPath(file.url)).help(file.url.path)
@@ -228,8 +319,7 @@ struct CareFileReview: View {
                     confirmingSave = true
                     return
                 }
-                let position = CareDraft.Position(category: filter.category, search: filter.search,
-                                                  sort: filter.order.rawValue, page: page, anchor: top ?? visible.first?.id)
+                let position = review.currentPosition
                 let saved = try await scanner.saveCareDraft(sections: review.sections, picks: selection.picks,
                                                             options: review.options, position: position, replacing: previous)
                 savedUntil = saved.expires
@@ -237,26 +327,17 @@ struct CareFileReview: View {
         }
     }
 
-    private func update(_ requested: CareReviewIndex.Filter) async {
+    private func update(_ request: Request) async {
         do {
             issue = nil
-            if index == nil {
-                let built = try await CareReviewIndex(sections: review.sections, ignoring: workspace.ignored)
+            workspace.interactingWithPreview()
+            if !request.filter.search.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+            repeat {
                 try Task.checkCancellation()
-                index = built
-            }
-            guard let index else { return }
-            if !requested.search.isEmpty { try await Task.sleep(for: .milliseconds(140)) }
-            let start = review.position
-            let result = try await index.review(requested, picks: selection.picks, anchor: restoring ? start.anchor : nil)
-            try Task.checkCancellation()
-            guard requested == filter else { return }
-            matches = result.rows
-            hiddenCount = result.hidden
-            page = restoring ? min(pages - 1, result.offset.map { $0 / size } ?? start.page) : 0
-            top = result.offset == nil ? nil : start.anchor
-            restoring = false
-            applied = requested
+                try await review.refresh(request.filter, rules: workspace.ignored)
+                guard request.date == nil, !request.paused, workspace.busy == .overview else { return }
+                try await Task.sleep(for: .milliseconds(workspace.reviewInterval))
+            } while true
         } catch is CancellationError {
         } catch { issue = error.localizedDescription }
     }

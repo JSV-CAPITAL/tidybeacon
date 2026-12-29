@@ -65,6 +65,15 @@ public final class CarePacing: @unchecked Sendable {
         return limited ? (12, 6) : (16, 4)
     }
 
+    /// Coalesce search updates while scrolling or when the event queue is slow.
+    public func reviewInterval(at now: ContinuousClock.Instant = .now) -> Int {
+        condition.lock()
+        defer { condition.unlock() }
+        if now < slowUntil { return 400 }
+        if now < interactingUntil { return 250 }
+        return limited ? 180 : 100
+    }
+
     func observeLatency(_ duration: Duration) {
         guard duration >= .milliseconds(25) else { return }
         condition.lock()

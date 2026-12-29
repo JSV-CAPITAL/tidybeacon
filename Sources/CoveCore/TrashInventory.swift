@@ -128,7 +128,7 @@ public struct TrashInventory: Sendable {
     }
 
     // Only look up volume properties after the kernel identifies a local, browsable mount.
-    private static func externalVolumes() -> [URL]? {
+    static func externalVolumes() -> [URL]? {
         var buffer: UnsafeMutablePointer<statfs>?
         let count = getmntinfo_r_np(&buffer, MNT_NOWAIT)
         guard count > 0, let buffer else { return nil }

@@ -27,10 +27,13 @@ public struct TrashDeletion: Identifiable, Sendable {
         }
     }
 
-    public func execute(ignoring ignored: IgnoreList, shouldStop: @Sendable () -> Bool,
+    public func execute(ignoring ignored: IgnoreList, journal: CleanupJournal, shouldStop: @Sendable () -> Bool,
                         record: @Sendable (ActivityRecord) -> Void = { _ in },
                         progress: @Sendable (Int, String) -> Void) -> [ActivityRecord] {
         var results = [ActivityRecord]()
+        guard count == journal.header.planned, !journal.resumable else { return [] }
+        do { try journal.prepareDeletion(at: 0) }
+        catch { return [] }
         let blocked = conflicts(with: ignored)
         var remaining = items[...]
         while let first = remaining.first, !shouldStop(), !Task.isCancelled {
@@ -44,25 +47,27 @@ public struct TrashDeletion: Identifiable, Sendable {
                 busy = Result { try FileUseChecks.query(["+f", "--", bulk.mount], shouldStop: shouldStop, stopOnMatch: false) }
             }
             for item in batch {
-                if shouldStop() || Task.isCancelled { return results }
+                if journal.failed || shouldStop() || Task.isCancelled { return results }
                 progress(results.count, "Checking and deleting selected files from Trash")
                 let failure: String?
-                var detail = item.id.path
+                var unresolved = false
                 do {
                     guard !blocked else { throw Failure.ignored }
-                    try Self.delete(item, flags: bulk?.flags ?? 0, busy: busy.get(), shouldStop: shouldStop)
+                    try Self.delete(item, journal: journal, index: results.count, flags: bulk?.flags ?? 0, busy: busy.get(), shouldStop: shouldStop)
                     failure = nil
                 } catch is CancellationError { return results }
                 catch FileUseFailure.cancelled { return results }
                 catch let error as Failure {
                     failure = error.localizedDescription
-                    // Activity persists detail, but discards generic diagnostic strings on relaunch.
-                    if case .interrupted = error { detail += "\n" + error.localizedDescription }
+                    if case .interrupted = error { unresolved = true }
                 } catch { failure = error.localizedDescription }
-                let result = ActivityRecord(.permanent, title: item.id.lastPathComponent, detail: detail,
+                var result = ActivityRecord(.permanent, title: item.id.lastPathComponent, detail: item.id.path,
                                             bytes: item.bytes, failure: failure, receipt: item.receipt)
+                if unresolved { result.unresolvedDeletion = true }
+                journal.record(result)
                 results.append(result)
                 record(result)
+                if unresolved || journal.failed { return results }
             }
         }
         return results
@@ -100,7 +105,7 @@ public struct TrashDeletion: Identifiable, Sendable {
         }
     }
 
-    private static func delete(_ item: TrashReport.Item, flags: Int32, busy: Set<ino_t>,
+    private static func delete(_ item: TrashReport.Item, journal: CleanupJournal, index: Int, flags: Int32, busy: Set<ino_t>,
                                shouldStop: () -> Bool) throws {
         let parent = item.id.deletingLastPathComponent()
         let name = item.id.lastPathComponent
@@ -131,7 +136,8 @@ public struct TrashDeletion: Identifiable, Sendable {
 
         // unlinkat can't match an inode. Isolate the name first, then compare it to the open file.
         // If interrupted, the original filename remains inside a visible folder in this same Trash.
-        let folder = "DiskCove Review \(UUID().uuidString)"
+        let token = UUID()
+        let folder = TrashStage.folder(token)
         guard mkdirat(bin, folder, 0o700) == 0 else { throw Failure.unavailable }
         let staging = openat(bin, folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard staging >= 0 else { throw Failure.unavailable }
@@ -154,6 +160,10 @@ public struct TrashDeletion: Identifiable, Sendable {
             }
         }
         guard !shouldStop(), !Task.isCancelled else { throw CancellationError() }
+        guard stillPrivate() else { throw Failure.unavailable }
+        let receipt = TrashStage(item: item, before: before, token: token, staging: staged)
+        try journal.prepareDeletion(receipt, at: index)
+        guard !shouldStop(), !Task.isCancelled else { throw CancellationError() }
         var target = stat(), held = stat()
         guard stillPrivate(),
               let currentParent = directoryInfo(parent), TrashRecovery.sameObject(item.bin, currentParent),
@@ -169,7 +179,8 @@ public struct TrashDeletion: Identifiable, Sendable {
               FileItem.eligible(target), Stamp(target) == Stamp(held), target.st_blocks == before.st_blocks,
               unlinkat(staging, name, flags) == 0 else {
             // Never overwrite a replacement or leave a newly swapped item unreported.
-            guard fstatat(staging, name, &target, AT_SYMLINK_NOFOLLOW) == 0,
+            guard stillPrivate(), let parentNow = directoryInfo(parent), TrashRecovery.sameObject(item.bin, parentNow),
+                  fstatat(staging, name, &target, AT_SYMLINK_NOFOLLOW) == 0,
                   TrashRecovery.sameObject(Stamp(before), target),
                   renameatx_np(staging, name, bin, name, UInt32(RENAME_EXCL)) == 0 else {
                 throw Failure.interrupted(folder)

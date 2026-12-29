@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Retain one batch of candidates, and only the active directory prefixes between batches.
+/// Keep just the latest batch of candidates in memory. Prior rows live in the temporary review index.
 public struct ExplorerFolderReview: Identifiable, Sendable {
     // Restarting batch one must also invalidate in-flight filtering of the previous batch one.
     public let id = UUID()
@@ -21,7 +21,9 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
     let start: Checkpoint
     private let end: Checkpoint
     let ignored: IgnoreList
-    private let limit: Int
+    let limit: Int
+    let index: ExplorerReviewIndex
+    public let issues: [String]
     private let checks: [URL: TrashRetry.Reference]
     public let folder: URL
     public let report: Report
@@ -44,8 +46,9 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
 
     private static let depth = 80
 
-    init(_ folder: URL, scanner: Scanner, limit: Int, start: Checkpoint = Checkpoint()) throws {
+    init(_ folder: URL, scanner: Scanner, limit: Int, previous: Self? = nil) throws {
         try Task.checkCancellation()
+        let start = previous?.end ?? Checkpoint()
         guard (1...50_000).contains(limit), scanner.permitsExplorerFolder(folder),
               let root = directoryInfo(folder) else { throw SpaceInventory.Failure.inaccessible }
         var report = Report(scope: .space(folder), home: scanner.home)
@@ -87,47 +90,54 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
             guard let name = try Self.nextName(directory) else { stack.removeLast(); continue }
             if remaining == 0 { end.positions = position; break }
             remaining -= 1
-            if name.hasPrefix(".") { continue }
-            let url = directory.directory.appending(component: name, directoryHint: .notDirectory)
-            if scanner.ignored.contains(url) { report.ignored += 1; continue }
-            report.examined += 1
-            guard let info = metadata(url) else {
-                if errno == EACCES || errno == EPERM { report.accessDenied += 1 }
-                report.skip("Couldn’t inspect \(url.path).")
-                continue
-            }
-            guard info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else {
+            if name.hasPrefix(".") {
+                report.examined += 1
                 report.excluded += 1
                 continue
             }
-            if info.st_mode & S_IFMT == S_IFDIR {
-                let child = directory.directory.appending(component: name, directoryHint: .isDirectory)
-                guard scanner.permitsExplorerFolder(child) else {
-                    if directoryInfo(child) == nil, errno == EACCES || errno == EPERM {
-                        report.accessDenied += 1
-                        report.skip("Access denied · \(child.path)")
-                    } else { report.excluded += 1 }
-                    continue
+            // Drafts can re-scan many batches in one task. Release temporary URL and metadata objects as we go.
+            try autoreleasepool {
+                let url = directory.directory.appending(component: name, directoryHint: .notDirectory)
+                if scanner.ignored.contains(url) { report.ignored += 1; return }
+                report.examined += 1
+                guard let info = metadata(url) else {
+                    if errno == EACCES || errno == EPERM { report.accessDenied += 1 }
+                    report.skip("Couldn’t inspect \(url.path).")
+                    return
                 }
-                guard stack.count < Self.depth, let dir = WatchDirectory(child, expected: info, moved: false) else {
-                    report.skip("Couldn’t open \(child.path).")
-                    continue
+                guard info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS | UF_HIDDEN) == 0 else {
+                    report.excluded += 1
+                    return
                 }
-                stack.append(dir)
-                continue
+                if info.st_mode & S_IFMT == S_IFDIR {
+                    let child = directory.directory.appending(component: name, directoryHint: .isDirectory)
+                    guard scanner.permitsExplorerFolder(child) else {
+                        if directoryInfo(child) == nil, errno == EACCES || errno == EPERM {
+                            report.accessDenied += 1
+                            report.skip("Access denied · \(child.path)")
+                        } else { report.excluded += 1 }
+                        return
+                    }
+                    guard stack.count < Self.depth, let dir = WatchDirectory(child, expected: info, moved: false) else {
+                        report.skip("Couldn’t open \(child.path).")
+                        return
+                    }
+                    stack.append(dir)
+                    return
+                }
+                let kind = SpaceCategory.file(url.pathExtension.lowercased())
+                guard kind == .media || kind == .documents, let file = FileItem(url, info: info),
+                      scanner.permitsExplorer(file),
+                      let ref = TrashRetry.Reference(explorer: file, root: folder, directory: stamp) else {
+                    report.excluded += 1
+                    return
+                }
+                guard file.allocated >= 0, file.allocated <= Int64.max - total, checks[file.url] == nil
+                else { throw SpaceInventory.Failure.changed }
+                checks[file.url] = ref
+                report.files.append(file)
+                total += file.allocated
             }
-            let kind = SpaceCategory.file(url.pathExtension.lowercased())
-            guard kind == .media || kind == .documents, let file = FileItem(url, info: info),
-                  scanner.permitsExplorer(file),
-                  let ref = TrashRetry.Reference(explorer: file, root: folder, directory: stamp) else {
-                report.excluded += 1
-                continue
-            }
-            guard file.allocated >= 0, file.allocated <= Int64.max - total, checks[file.url] == nil
-            else { throw SpaceInventory.Failure.changed }
-            checks[file.url] = ref
-            report.files.append(file)
-            total += file.allocated
         }
         guard directoryInfo(folder).map(Stamp.init) == stamp, scanner.permitsExplorerFolder(folder),
               stack.allSatisfy({ directoryInfo($0.directory).map(Stamp.init) == $0.position.directory }),
@@ -142,6 +152,10 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
         end.denied += report.accessDenied
         end.skipped += report.skipped
         end.bytes += total
+        let index = try previous?.index ?? ExplorerReviewIndex()
+        try index.append(report, checks: checks, batch: end.batches, id: id, after: previous?.id)
+        self.index = index
+        issues = Array(((previous?.issues ?? []) + report.issues).prefix(12))
         self.start = start
         self.end = end
         self.folder = folder
@@ -153,8 +167,12 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
     }
 
     public func continuing(using scanner: Scanner) async throws -> Self {
+        try advance(using: scanner)
+    }
+
+    func advance(using scanner: Scanner) throws -> Self {
         guard limited, scanner.home == report.home, scanner.ignored == ignored else { throw SpaceInventory.Failure.changed }
-        return try Self(folder, scanner: scanner, limit: limit, start: end)
+        return try autoreleasepool { try Self(folder, scanner: scanner, limit: limit, previous: self) }
     }
 
     public func restarting(using scanner: Scanner) async throws -> Self {

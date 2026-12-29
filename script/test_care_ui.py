@@ -23,12 +23,13 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
-                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build") else []),
+                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build") else []),
+                    *(["-D", "LIVE_REVIEW"] if product == "build" else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
 
 
-def measure(run, binary, load, large, trace=None, clicks=False):
+def measure(run, binary, load, large, trace=None, clicks=False, live=False):
     def preferences():
         return plistlib.loads(subprocess.check_output(["/usr/bin/defaults", "export", binary.name, "-"]))
 
@@ -43,6 +44,8 @@ def measure(run, binary, load, large, trace=None, clicks=False):
                 flags.append("--large")
             if clicks:
                 flags.append("--clicks")
+            if live:
+                flags.append("--live")
             if trace:
                 require(not os.path.lexists(trace), "Use a fresh run for profiling")
                 variables = [arg for key, value in env.items() for arg in ("--env", f"{key}={value}")]
@@ -71,15 +74,18 @@ def measure(run, binary, load, large, trace=None, clicks=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.52 debug products in build52")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.53 debug products in build53")
     parser.add_argument("--clicks", action="store_true", help="Exercise the page and scan controls in v0.52 or newer")
     parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
-    parser.add_argument("--include-49", action="store_true", help="Also include build49 and build50 in comparisons")
+    parser.add_argument("--include-49", action="store_true", help="Also include build49 through build51 in comparisons")
+    parser.add_argument("--live", action="store_true", help="Exercise live search, sort and revalidation in the current build")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
     parser.add_argument("--large", action="store_true", help="20,000 files, 4096 logs, 96 marks and 16 redraws")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
+    if args.live and (args.compare or args.baseline or args.profile or args.clicks):
+        parser.error("--live is a separate current-build check")
     if args.clicks and args.include_49:
         parser.error("--clicks requires the page controls introduced in v0.52")
     if args.include_49 and not args.compare:
@@ -92,11 +98,9 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     preflight()
     with harness(args.run) as root, tempfile.TemporaryDirectory(dir=root) as directory:
-        products = ["build52" if args.baseline else "build"]
+        products = ["build53" if args.baseline else "build"]
         if args.compare:
-            products = ["build52", "build"]
-            if not args.clicks:
-                products = (["build49", "build50"] if args.include_49 else []) + ["build51"] + products
+            products = (["build49", "build50", "build51"] if args.include_49 else []) + ["build52", "build53", "build"]
         binaries = {}
         for product in products:
             preflight()
@@ -113,5 +117,5 @@ if __name__ == "__main__":
                       f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
                       f"large={args.large} clicks={args.clicks} domain={executable.name}", flush=True)
                 trace = root / ("baseline.trace" if args.baseline else "current.trace") if args.profile else None
-                measure(root, executable, load, args.large, trace, args.clicks)
+                measure(root, executable, load, args.large, trace, args.clicks, args.live)
             products.append(products.pop(0))

@@ -4,6 +4,15 @@ import os
 import XCTest
 @testable import CoveCore
 
+extension XCTestCase {
+    func deletionJournal(_ home: URL, for deletion: TrashDeletion) throws -> CleanupJournal {
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"),
+                                                withIntermediateDirectories: true)
+        let file = SupportFile(home: home, filename: UUID().uuidString + ".jsonl")
+        return try CleanupJournal(file: file, source: "Trash Review", planned: deletion.count)
+    }
+}
+
 final class TrashDeletionTests: XCTestCase {
     private let fm = FileManager.default
 
@@ -39,7 +48,7 @@ final class TrashDeletionTests: XCTestCase {
         }
         XCTAssertNil(TrashDeletion(report: report, selection: []))
         let plan = try XCTUnwrap(TrashDeletion(report: report, selection: [b]))
-        let records = plan.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })
+        let records = plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })
         XCTAssertEqual(records.map(\.kind), [.permanent])
         XCTAssertEqual(records.map(\.failed), [false])
         XCTAssertFalse(fm.fileExists(atPath: b.path))
@@ -56,8 +65,8 @@ final class TrashDeletionTests: XCTestCase {
         let plan = try XCTUnwrap(TrashDeletion(report: before, selection: [file]))
         let ignore = IgnoreList(paths: [file.path])
         XCTAssertTrue(plan.conflicts(with: ignore))
-        XCTAssertTrue(plan.execute(ignoring: ignore, shouldStop: { false }, progress: { _, _ in })[0].failed)
-        XCTAssertTrue(plan.execute(ignoring: .init(), shouldStop: { true }, progress: { _, _ in }).isEmpty)
+        XCTAssertTrue(plan.execute(ignoring: ignore, journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })[0].failed)
+        XCTAssertTrue(plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { true }, progress: { _, _ in }).isEmpty)
         XCTAssertTrue(fm.fileExists(atPath: file.path))
 
         let source = try self.file(home, "Outside")
@@ -67,7 +76,7 @@ final class TrashDeletionTests: XCTestCase {
         try fm.createDirectory(at: bin, withIntermediateDirectories: false)
         try fm.createSymbolicLink(at: file, withDestinationURL: source)
         XCTAssertNil(item.previewURL())
-        XCTAssertTrue(plan.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })[0].failed)
+        XCTAssertTrue(plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })[0].failed)
         XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: file.path), source.path)
         XCTAssertTrue(fm.fileExists(atPath: source.path))
         XCTAssertTrue(fm.fileExists(atPath: moved.appending(path: "Sample.txt").path))
@@ -75,7 +84,7 @@ final class TrashDeletionTests: XCTestCase {
         let snapshot = try TrashInventory(home: home, mounts: []).scan()
         let changed = try XCTUnwrap(TrashDeletion(report: snapshot, selection: [next]))
         try Data("replacement".utf8).write(to: next, options: .atomic)
-        XCTAssertTrue(changed.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })[0].failed)
+        XCTAssertTrue(changed.execute(ignoring: .init(), journal: try deletionJournal(home, for: changed), shouldStop: { false }, progress: { _, _ in })[0].failed)
         XCTAssertEqual(try Data(contentsOf: next), Data("replacement".utf8))
     }
 
@@ -92,7 +101,7 @@ final class TrashDeletionTests: XCTestCase {
         XCTAssertNil(TrashDeletion(report: report, selection: [unrelated]))
         let plan = try XCTUnwrap(TrashDeletion(report: report, selection: [local, open, external]))
         XCTAssertEqual(plan.count, 3)
-        let results = plan.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })
+        let results = plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })
         XCTAssertEqual(results.filter(\.failed).compactMap(\.detail), [open.path])
         XCTAssertTrue(fm.fileExists(atPath: open.path))
         XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
@@ -121,7 +130,7 @@ final class TrashDeletionTests: XCTestCase {
         let log = OSAllocatedUnfairLock(initialState: [UUID]())
         let reader = OSAllocatedUnfairLock(initialState: FileHandle?.none)
         defer { reader.withLock { try? $0?.close() } }
-        let records = plan.execute(ignoring: .init(), shouldStop: { log.withLock { $0.count == 2 } }, record: { record in
+        let records = plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { log.withLock { $0.count == 2 } }, record: { record in
             log.withLock { $0.append(record.id) }
             if log.withLock({ $0.count == 1 }) {
                 reader.withLock { $0 = try? FileHandle(forReadingFrom: second) }
@@ -151,7 +160,7 @@ final class TrashDeletionTests: XCTestCase {
         var expected = Set([preserved.id])
         if !fm.isReadableFile(atPath: unreadable.path) { expected.insert(unreadable) }
         let start = ContinuousClock.now
-        let records = plan.execute(ignoring: .init(), shouldStop: { false }, progress: { _, _ in })
+        let records = plan.execute(ignoring: .init(), journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })
         print("DiskCove benchmark trash files=\(count) time=\(start.duration(to: .now))")
         XCTAssertEqual(records.count, count)
         let failures = Set(records.filter(\.failed).compactMap(\.detail))
@@ -191,7 +200,7 @@ final class TrashDeletionTests: XCTestCase {
             XCTAssertTrue(try inventory.scan(ignoring: ignored, history: history).bins[0].items.isEmpty)
             let plan = try XCTUnwrap(TrashDeletion(report: report, selection: [renamed]))
             XCTAssertTrue(plan.conflicts(with: ignored))
-            XCTAssertTrue(plan.execute(ignoring: ignored, shouldStop: { false }, progress: { _, _ in })[0].failed)
+            XCTAssertTrue(plan.execute(ignoring: ignored, journal: try deletionJournal(home, for: plan), shouldStop: { false }, progress: { _, _ in })[0].failed)
             XCTAssertTrue(fm.fileExists(atPath: renamed.path))
         }
         try fm.moveItem(at: renamed, to: target)

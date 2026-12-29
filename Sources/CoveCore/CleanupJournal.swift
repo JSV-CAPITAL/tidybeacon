@@ -67,11 +67,14 @@ public final class CleanupJournal: Sendable {
         let date: Date
         let planned: Int
         var bulk: BulkCleanup? = nil
+        // Rebuilt from synchronized journal lines, never trusted from the header.
+        var deletion: TrashCheckpoint? = nil
+        private enum CodingKeys: CodingKey { case id, source, date, planned, bulk }
     }
 
     let header: Header
     private let file: SupportFile
-    private let state: OSAllocatedUnfairLock<(stamp: Stamp?, count: Int)>
+    private let state: OSAllocatedUnfairLock<(stamp: Stamp?, count: Int, deletion: TrashCheckpoint?)>
     public var failed: Bool { state.withLock { $0.stamp == nil } }
     public var count: Int { state.withLock { $0.count } }
 
@@ -90,7 +93,7 @@ public final class CleanupJournal: Sendable {
         self.file = file
         self.continuing = continuing
         header = Header(id: UUID(), source: source, date: .now, planned: planned, bulk: bulk)
-        state = OSAllocatedUnfairLock(initialState: (try file.write(Self.line(header), replacing: nil), 0))
+        state = OSAllocatedUnfairLock(initialState: (try file.write(Self.line(header), replacing: nil), 0, nil))
     }
 
     private static func line(_ value: some Encodable) throws -> Data {
@@ -125,10 +128,25 @@ public final class CleanupJournal: Sendable {
               metadata(source).map(Stamp.init) == ticket.file else { throw SupportFile.Failure.stale }
     }
 
+    var deletion: TrashCheckpoint? { state.withLock { $0.deletion } }
+
+    func prepareDeletion(_ stage: TrashStage? = nil, at index: Int) throws {
+        try state.withLock { state in
+            guard let old = state.stamp, index == state.count, index < header.planned,
+                  (stage == nil ? (index == 0 && state.deletion == nil) : state.deletion != nil),
+                  state.deletion?.stage == nil else { throw SupportFile.Failure.stale }
+            let checkpoint = TrashCheckpoint(batch: header.id, index: index, stage: stage)
+            state.stamp = try? file.append(Self.line(checkpoint), after: old, synchronize: true)
+            guard state.stamp != nil else { throw SupportFile.Failure.storage }
+            state.deletion = checkpoint
+        }
+    }
+
     public func record(_ entry: ActivityRecord) {
         state.withLock { state in
             guard let old = state.stamp else { return }
-            state.stamp = try? file.append(Self.line(entry), after: old)
+            state.stamp = try? file.append(Self.line(entry), after: old, synchronize: state.deletion != nil)
+            if entry.unresolvedDeletion != true { state.deletion?.stage = nil }
             state.count += 1
         }
     }
@@ -144,7 +162,7 @@ public final class CleanupJournal: Sendable {
         let lines = data[..<end].split(separator: 10, omittingEmptySubsequences: false)
         let decoder = JSONDecoder()
         guard let first = lines.first else { throw SupportFile.Failure.storage }
-        let header = try decoder.decode(Header.self, from: first)
+        var header = try decoder.decode(Header.self, from: first)
         guard header.planned > 0, !header.source.isEmpty,
               header.source.utf8.count <= 128 else { throw SupportFile.Failure.storage }
         var entries = [ActivityRecord]()
@@ -153,10 +171,24 @@ public final class CleanupJournal: Sendable {
             guard entries.count < header.planned else { throw SupportFile.Failure.storage }
             if let entry = try? decoder.decode(ActivityRecord.self, from: line) {
                 if let pending, entry.kind != .trash || entry.detail != pending.path { throw SupportFile.Failure.storage }
+                if let checkpoint = header.deletion {
+                    guard entry.kind == .permanent, entry.failed || checkpoint.stage != nil,
+                          entries.last?.unresolvedDeletion != true,
+                          checkpoint.stage.map({ $0.original.path == entry.detail }) != false,
+                          entry.unresolvedDeletion != true || (entry.failed && checkpoint.stage != nil)
+                    else { throw SupportFile.Failure.storage }
+                    if entry.unresolvedDeletion != true { header.deletion?.stage = nil }
+                }
                 entries.append(entry)
                 pending = nil
+            } else if let checkpoint = try? decoder.decode(TrashCheckpoint.self, from: line) {
+                guard pending == nil, header.bulk == nil, checkpoint.batch == header.id,
+                      checkpoint.index == entries.count, header.deletion?.stage == nil,
+                      (checkpoint.stage == nil ? (entries.isEmpty && header.deletion == nil) : header.deletion != nil)
+                else { throw SupportFile.Failure.storage }
+                header.deletion = checkpoint
             } else {
-                guard pending == nil else { throw SupportFile.Failure.storage }
+                guard pending == nil, header.deletion == nil else { throw SupportFile.Failure.storage }
                 pending = try decoder.decode(PendingMove.self, from: line)
             }
         }
