@@ -91,16 +91,33 @@ public enum SimilarImages {
         return left.close(to: right, radius: 2) && a.isCurrent() && b.isCurrent()
     }
 
-    struct Index<Item> {
+    struct Index<Item: Sendable>: Sendable {
         private(set) var groups: [[Item]] = []
         private var anchors: [Fingerprint] = []
         private var index: [Int: [Int]] = [:]
 
-        mutating func insert(_ item: Item, image: Fingerprint, screenshot: Bool) {
-            // Limit work in crowded buckets. A half-radius around one anchor keeps every pair close.
-            let keys = (0..<4).map { band in
+        private static func keys(_ image: Fingerprint, screenshot: Bool) -> [Int] {
+            (0..<4).map { band in
                 (screenshot ? 1 << 19 : 0) | (band << 16) | Int((image.hash >> (band * 16)) & 0xffff)
             }
+        }
+
+        // Carry whole groups with their original anchors. Re-clustering could split a verified set.
+        func retaining(_ keep: Set<Int>, screenshot: (Item) -> Bool) -> Self {
+            var result = Self()
+            for id in groups.indices where keep.contains(id) {
+                for key in Self.keys(anchors[id], screenshot: screenshot(groups[id][0])) {
+                    result.index[key, default: []].append(result.groups.count)
+                }
+                result.anchors.append(anchors[id])
+                result.groups.append(groups[id])
+            }
+            return result
+        }
+
+        mutating func insert(_ item: Item, image: Fingerprint, screenshot: Bool) {
+            // Limit work in crowded buckets. A half-radius around one anchor keeps every pair close.
+            let keys = Self.keys(image, screenshot: screenshot)
             var match: Int?
             for key in keys {
                 if let id = index[key]?.suffix(128).first(where: { anchors[$0].close(to: image, radius: 1) }) {
@@ -127,7 +144,7 @@ public enum SimilarImages {
         var examined = 0
         var skipped = 0
         for file in files {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             guard extensions.contains(file.url.pathExtension.lowercased()) else { continue }
             examined += 1
             if examined.isMultiple(of: 8) { progress(examined) }

@@ -49,11 +49,11 @@ public enum Duplicates {
 
     static func find(in files: [FileItem], issue: (FileItem, Issue) -> Void, progress: @Sendable (Int) -> Void) throws
         -> (groups: [[FileItem]], skipped: Int) {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         var sizes: [Int64: [FileItem]] = [:]
         var seen = Set<URL>()
         for file in files where file.size > 0 && seen.insert(file.url).inserted {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             sizes[file.size, default: []].append(file)
         }
 
@@ -61,7 +61,7 @@ public enum Duplicates {
         var skipped = 0
         var examined = 0
         for filesBySize in sizes.values {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             var candidates = filesBySize
             if filesBySize.count > 1, let size = filesBySize.first?.size, size >= 4 * 1024 * 1024 {
                 // Reject obvious mismatches cheaply. A sample never establishes a match.
@@ -71,7 +71,7 @@ public enum Duplicates {
                         let digest = try withFile(file) { handle, _ in
                             var hash = SHA256()
                             for offset in [Int64(0), size - 32_768] {
-                                try Task.checkCancellation()
+                                try CarePacing.checkpoint()
                                 guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
                                       let data = try? handle.read(upToCount: 32_768), data.count == 32_768
                                 else { throw Unreadable(file, .read) }
@@ -132,7 +132,7 @@ public enum Duplicates {
                 }
                 for match in matches where match.count > 1 {
                     let current = try match.filter { file in
-                        try Task.checkCancellation()
+                        try CarePacing.checkpoint()
                         do { try validate(file); return true }
                         catch let error as Unreadable { issue(file, error.reason); return false }
                     }
@@ -146,7 +146,7 @@ public enum Duplicates {
             }
         }
         progress(examined)
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         func savings(_ group: [FileItem]) -> (UInt64, UInt64) {
             UInt64(group[0].size).multipliedFullWidth(by: UInt64(group.count - 1))
         }
@@ -219,7 +219,7 @@ public enum Duplicates {
     }
 
     private static func sameBytes(_ a: FileItem, _ b: FileItem, checkMetadata: Bool = false) throws -> Bool {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         guard a.url != b.url, a.size > 0, a.size == b.size else { return false }
         return try withFile(a) { first, left in
             try withFile(b) { second, right in
@@ -240,7 +240,9 @@ public enum Duplicates {
     }
 
     private static func chunk(_ file: FileItem, _ handle: FileHandle, _ offset: Int64) throws -> Data {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
+        let start = CarePacing.current == nil ? nil : ContinuousClock.now
+        defer { if let start { CarePacing.current?.observeRead(start.duration(to: .now)) } }
         let count = min(chunkSize, Int(file.size - offset))
         guard let data = try? handle.read(upToCount: count), data.count == count else {
             throw Unreadable(file, .read)
@@ -255,7 +257,7 @@ public enum Duplicates {
     }
 
     static func withFile<T>(_ file: FileItem, _ read: (FileHandle, stat) throws -> T) throws -> T {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         try validate(file)
         let fd = file.url.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC) } ?? -1

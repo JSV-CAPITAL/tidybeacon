@@ -4,7 +4,7 @@ import Foundation
 /// remain in their own stores, independent of snoozing or clearing the inbox.
 public struct AlertInbox: Codable, Sendable, Equatable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
-        case malware, storage, thermal, integrity, coverage, updates
+        case malware, storage, thermal, integrity, coverage, updates, backgroundLoss
         case rapidStorage, growth, cpu, memory, appLoad, unresponsive
 
         public init(_ signal: HealthSignal) {
@@ -33,7 +33,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         fileprivate var liveOnly: Bool {
             switch self {
             case .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: true
-            case .malware, .storage, .thermal, .integrity, .coverage, .updates: false
+            case .malware, .storage, .thermal, .integrity, .coverage, .updates, .backgroundLoss: false
             }
         }
     }
@@ -66,9 +66,15 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         didSet { if !afterQuit { deliveryFailed = false } }
     }
     public internal(set) var deliveryFailed = false
-    // Earlier helpers decode the shared record using a closed enum.
+    // Omitted in legacy inboxes. Enabling this never enables notification delivery.
+    private var diskLoss: Bool?
+    public var warnOnDiskLoss: Bool {
+        get { diskLoss == true }
+        set { diskLoss = newValue ? true : nil }
+    }
+    // Keep the legacy layout when reading summaries during migration.
     private enum CodingKeys: String, CodingKey {
-        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries
+        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
@@ -91,7 +97,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     public init() {}
 
     var valid: Bool {
-        !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly } &&
+        !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&
             liveEntries?.contains { !$0.kind.liveOnly || $0.fromHelper } != true &&
             (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&
             entries.count <= Kind.allCases.count && entries.count == Set(entries.map(\.kind)).count
@@ -147,6 +153,9 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     }
 
     mutating func observe(_ status: BackgroundProtection.Status) {
+        if warnOnDiskLoss, let warning = status.disk?.warning {
+            observe(.backgroundLoss, active: warning, helper: true, at: status.date, urgent: warning && status.lowSpace)
+        }
         if status.freeBytes != nil {
             observe(.storage, active: status.lowSpace, helper: true, at: status.date)
         }

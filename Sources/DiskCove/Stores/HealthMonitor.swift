@@ -16,8 +16,12 @@ final class HealthMonitor {
     func loadInbox(_ helper: BackgroundProtection) {
         self.helper = helper
         do {
+            try helper.prepareForApp()
             inbox = try helper.inbox()
             inboxProblem = nil
+        } catch BackgroundProtection.ProtocolError.incompatible {
+            inbox = nil
+            inboxProblem = "This version can’t read the helper’s records. Open a matching, up-to-date copy of TidyBeacon. Saved alerts are untouched."
         } catch {
             inbox = nil
             inboxProblem = "Couldn’t read Alert Inbox. Check Application Support access and try again."

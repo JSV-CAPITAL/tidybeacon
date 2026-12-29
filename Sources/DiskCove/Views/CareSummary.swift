@@ -66,7 +66,7 @@ struct DeepScanPrompt: View {
                     .font(.headline)
                 Text(resuming
                      ? "Only a reminder was saved. Deep Scan checks again with current Scan Options. No selections or approvals are restored."
-                     : "Review app and browser caches, logs, startup items and running apps. Deep Scan checks again and includes selected folders, apps and your optional checks.")
+                     : "Review your enabled local checks. Deep Scan checks again and includes your selected folders and optional checks.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -172,7 +172,7 @@ struct CareSummary: View {
                 Text(category.rawValue).font(.headline).lineLimit(1)
                 HStack(spacing: 4) {
                     if partial { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("Partial") }
-                    Text(count == 0 ? (partial ? "Incomplete" : "No findings") : "\(count) \(count == 1 ? "check" : "checks") to review")
+                    Text(checks.allSatisfy { $0.status == .off } ? "Off" : count == 0 ? (partial ? "Incomplete" : "No findings") : "\(count) \(count == 1 ? "check" : "checks") to review")
                 }.font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity).frame(height: 80)

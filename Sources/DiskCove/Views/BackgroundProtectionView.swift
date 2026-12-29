@@ -72,6 +72,25 @@ struct HelperAlertReview: View {
     }
 }
 
+struct HelperCompatibility: View {
+    let status: BackgroundProtection.Status?
+
+    var body: some View {
+        if let status, status.compatible, (0...1800).contains(Date.now.timeIntervalSince(status.date)) {
+            Text("Compatible helper reported at \(status.date.formatted()).").foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                if let status {
+                    Text(status.compatible ? "Last helper report is stale." : "Last report came from a different helper version.")
+                } else {
+                    Text("Waiting for a compatible helper check.")
+                }
+                Text("Checks run only while the app is closed. If a report is still missing after 30 minutes awake and signed in, check Login Items. An older helper can’t write new records. Disable and re-enable Protection after quit from this copy to update registration.")
+            }.foregroundStyle(.orange)
+        }
+    }
+}
+
 struct BackgroundProtectionView: View {
     let maintenance: Maintenance
     @Environment(\.scenePhase) private var phase
@@ -118,8 +137,11 @@ struct BackgroundProtectionView: View {
                 Spacer()
                 Text(title).foregroundStyle(.secondary)
             }
-            Text("Optional helper · Every 15 minutes while TidyBeacon is closed. Checks free space, temperature warnings and the protection options you enable. Opt into notifications separately in System Monitor → Alert Inbox.")
+            Text("Optional helper · About every 15 minutes while TidyBeacon is closed. Checks free space, temperature warnings and the protection options you enable. Choose disk loss warnings and notifications separately in System Monitor → Alert Inbox.")
                 .foregroundStyle(.secondary)
+            if mode == .enabled && state == .approved {
+                HelperCompatibility(status: maintenance.helperStatus)
+            }
             if state == .unknown {
                 Text("macOS reports no service record. You can request registration here. Checks require approval.")
                     .foregroundStyle(.secondary)

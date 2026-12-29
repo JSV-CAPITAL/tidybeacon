@@ -20,6 +20,161 @@ final class AlertInboxTests: XCTestCase {
         }
     }
 
+    func testUpgradeSealsLegacyInboxAndRefusesNewerWriters() throws {
+        struct Legacy: Codable {
+            var mode = BackgroundProtection.Mode.enabled
+            var inbox: AlertInbox
+            var partialIntegrity = false
+        }
+        let (helper, home) = try fixtureHelper()
+        let file = SupportFile(home: home, filename: "BackgroundProtection.json")
+        var box = AlertInbox()
+        let now = Date.now
+        box.afterQuit = true
+        for kind in [AlertInbox.Kind.cpu, .rapidStorage, .updates, .storage] {
+            box.observe(kind, active: true, helper: kind == .storage, at: now - 5)
+            let entry = try XCTUnwrap(box.entries.first { $0.kind == kind })
+            if kind == .cpu || kind == .storage { box.acknowledge(entry) }
+            else { box.snooze(entry, at: now) }
+        }
+        let legacy = try JSONEncoder().encode(Legacy(inbox: box))
+        let original = try file.write(legacy, replacing: nil)
+        do {
+            let writer = try XCTUnwrap(InstanceLock(at: home.appending(path: "Library/Application Support/org.diskcove.app.helper-state.lock")))
+            try withExtendedLifetime(writer) {
+                XCTAssertThrowsError(try helper.prepareForApp())
+                XCTAssertEqual(try file.read().data, legacy)
+            }
+        }
+        try helper.prepareForApp()
+        let upgraded = try file.read()
+        XCTAssertNotEqual(upgraded.stamp, original)
+        XCTAssertThrowsError(try JSONDecoder().decode(Legacy.self, from: XCTUnwrap(upgraded.data)))
+        XCTAssertThrowsError(try file.write(legacy, replacing: original))
+        try helper.prepareForApp()
+        XCTAssertEqual(try file.read().stamp, upgraded.stamp)
+        XCTAssertEqual(try helper.inbox(), box)
+        XCTAssertEqual(helper.mode, .enabled)
+        XCTAssertFalse(try XCTUnwrap(helper.inbox()).warnOnDiskLoss)
+        try check(helper, home)
+        XCTAssertEqual(helper.status?.compatible, true)
+        let saved = try XCTUnwrap(BackgroundProtection(home: home).inbox())
+        for entry in box.entries { XCTAssertTrue(saved.entries.contains(entry)) }
+        let future = Data(#"{"revision":99,"state":{},"mode":"enabled","partialIntegrity":false}"#.utf8)
+        _ = try file.write(future, replacing: file.read().stamp)
+        XCTAssertThrowsError(try helper.prepareForApp()) {
+            XCTAssertTrue($0 is BackgroundProtection.ProtocolError)
+        }
+        XCTAssertEqual(helper.mode, .off)
+        XCTAssertThrowsError(try helper.setMode(.enabled))
+        try check(helper, home)
+        XCTAssertEqual(try file.read().data, future)
+    }
+
+    func testDiskLossRequiresComparableReadingsAndResetsOnPause() throws {
+        let (helper, home) = try fixtureHelper()
+        try helper.setMode(.enabled)
+        var box = AlertInbox()
+        box.warnOnDiskLoss = true
+        try helper.saveInbox(box, replacing: nil)
+        let scanner = MalwareScanner(home: home, bin: home.appending(path: "absent"))
+        let gib: Int64 = 1_073_741_824
+        let volume = UUID()
+        var date = Date.now
+        func sample(_ free: Int64, gap: Double = 900, id: UUID? = nil, total: Int64 = 500,
+                    reserve: Int = 60) throws -> Bool? {
+            date += gap
+            try helper.check(preferences: ["healthStorageGiB": reserve], now: date, freeBytes: free * gib,
+                             volume: id ?? volume, totalBytes: total * gib, thermal: .nominal, scanner: scanner) {
+                _, _ in XCTFail(); return .init()
+            }
+            return helper.status?.disk?.warning
+        }
+        XCTAssertNil(try sample(200))
+        XCTAssertNil(try sample(190, gap: 1801))
+        XCTAssertNil(try sample(180, gap: 599))
+        XCTAssertNil(try sample(170, gap: -900))
+        XCTAssertNil(try sample(160, id: UUID()))
+        XCTAssertNil(try sample(150))
+        XCTAssertNil(try sample(140, total: 501))
+        XCTAssertNil(try sample(130))
+        XCTAssertNil(try sample(120, reserve: 50))
+        XCTAssertNil(try sample(110))
+        XCTAssertEqual(try sample(108, gap: 1800), false)
+        XCTAssertEqual(try sample(107), false)
+        XCTAssertTrue(try XCTUnwrap(helper.inbox()).entries.isEmpty)
+        try helper.setMode(.paused)
+        XCTAssertNil(helper.status?.disk)
+        try helper.setMode(.enabled)
+        XCTAssertNil(try sample(95))
+        XCTAssertEqual(try sample(90), true)
+        XCTAssertNil(try sample(80, gap: 3600))
+        XCTAssertTrue(try XCTUnwrap(helper.inbox()?.entries.first).active)
+        XCTAssertEqual(try sample(85), false)
+        XCTAssertFalse(try XCTUnwrap(helper.inbox()?.entries.first).active)
+        XCTAssertNil(try sample(81, total: 0))
+        XCTAssertEqual(helper.status?.incomplete, true)
+        try helper.setMode(.off)
+        XCTAssertFalse(try XCTUnwrap(helper.inbox()).warnOnDiskLoss)
+    }
+
+    @MainActor
+    func testDiskLossConsentReserveAndSimulatedBackgroundDelivery() async throws {
+        let (helper, home) = try fixtureHelper()
+        let gib: Int64 = 1_073_741_824
+        let volume = UUID()
+        let now = Date.now
+        let scanner = MalwareScanner(home: home, bin: home.appending(path: "absent"))
+        let prefs: [String: Any] = ["healthStorageGiB": 60, "healthNotifications": true]
+        func sample(_ date: Date, _ free: Int64) throws {
+            try helper.check(preferences: prefs, now: date, freeBytes: free * gib, volume: volume, totalBytes: 500 * gib,
+                             thermal: .nominal, scanner: scanner) { _, _ in XCTFail(); return .init() }
+        }
+        var box = AlertInbox()
+        box.warnOnDiskLoss = true
+        XCTAssertThrowsError(try helper.saveInbox(box, replacing: nil))
+        try helper.setMode(.enabled)
+        try helper.saveInbox(AlertInbox(), replacing: nil)
+        try sample(now - 1800, 70)
+        XCTAssertNil(helper.status?.disk)
+        try helper.saveInbox(box, replacing: AlertInbox())
+        try sample(now - 900, 64)
+        XCTAssertNil(helper.status?.disk?.warning)
+        try sample(now, 61)
+        XCTAssertEqual(helper.status?.disk?.warning, true)
+        XCTAssertEqual(helper.status?.lowSpace, false)
+        XCTAssertEqual(helper.status?.disk?.drop, 3 * gib)
+        let local = try XCTUnwrap(helper.inbox())
+        XCTAssertEqual(local.entries.map(\.kind), [.backgroundLoss])
+        var sent = 0
+        func deliver() async throws {
+            try await helper.deliverAlerts(since: now - 1, preferences: { prefs }, authorized: { true }) { sent += 1 }
+        }
+        try await deliver()
+        XCTAssertEqual(sent, 0)
+        box = local
+        box.afterQuit = true
+        try helper.saveInbox(box, replacing: local)
+        try await deliver()
+        try await deliver()
+        XCTAssertEqual(sent, 1)
+        try sample(now + 900, 58)
+        XCTAssertEqual(helper.status?.lowSpace, true)
+        let urgent = try XCTUnwrap(helper.inbox()?.entries.first { $0.kind == .backgroundLoss })
+        XCTAssertEqual(urgent.urgentAt, now + 900)
+        let raw = try String(contentsOf: home.appending(path: "Library/Application Support/DiskCove/BackgroundProtection.json"),
+                             encoding: .utf8)
+        XCTAssertFalse(raw.contains(volume.uuidString))
+        XCTAssertFalse(raw.contains(home.path))
+        let stored = try XCTUnwrap(helper.inbox())
+        box = stored
+        box.warnOnDiskLoss = false
+        try helper.saveInbox(box, replacing: stored)
+        XCTAssertNil(helper.status?.disk)
+        try helper.setMode(.off)
+        XCTAssertFalse(try XCTUnwrap(helper.inbox()).afterQuit)
+    }
+
     @MainActor func testUpdateSummariesStayLocalAndTheHelperDoesNotSendThem() async throws {
         let (helper, home) = try fixtureHelper()
         let start = Date()

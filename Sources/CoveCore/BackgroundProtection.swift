@@ -6,6 +6,32 @@ import Foundation
 /// The helper has its own checkpoints. It never consumes events or advances the app's history.
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
+    public enum ProtocolError: Error { case incompatible }
+    private static let revision = 2
+
+    /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
+    public struct DiskComparison: Codable, Sendable {
+        private let fingerprint: Data
+        public private(set) var drop: Int64?
+        public private(set) var minutes: Double?
+        public var warning: Bool? {
+            guard let drop, let minutes, (10...30).contains(minutes) else { return nil }
+            return drop >= 2 * 1_073_741_824 && Double(drop) / minutes >= 100_000_000
+        }
+
+        fileprivate init?(volume: UUID?, total: Int64?, free: Int64?, reserve: StorageReserve,
+                          date: Date, previous: Status?) {
+            guard let volume, let total, total > 0, let free, (0...total).contains(free) else { return nil }
+            let key = "\(volume.uuidString):\(total):\(reserve.bytes)"
+            fingerprint = Data(SHA256.hash(data: Data(key.utf8)))
+            guard let previous, previous.disk?.fingerprint == fingerprint,
+                  let before = previous.freeBytes, (0...total).contains(before) else { return }
+            let elapsed = date.timeIntervalSince(previous.date) / 60
+            guard (10...30).contains(elapsed) else { return }
+            drop = max(0, before - free)
+            minutes = elapsed
+        }
+    }
 
     public struct Alert: Codable, Sendable, Equatable, Identifiable {
         public enum State: String, Codable, Sendable {
@@ -43,6 +69,9 @@ public struct BackgroundProtection: Sendable {
 
     public struct Status: Codable, Sendable {
         public let date: Date
+        fileprivate var writerRevision: Int?
+        public var compatible: Bool { writerRevision == BackgroundProtection.revision }
+        public fileprivate(set) var disk: DiskComparison?
         public fileprivate(set) var freeBytes: Int64?
         public fileprivate(set) var lowSpace = false
         public fileprivate(set) var thermalWarning = false
@@ -98,6 +127,30 @@ public struct BackgroundProtection: Sendable {
         var partialIntegrity = false
     }
 
+    // Legacy readers require a top-level mode. Nest it so their decode fails before
+    // they can overwrite unrecognized fields. Future incompatible writers must bump revision.
+    private struct Envelope: Codable {
+        let revision: Int
+        let state: Record
+
+        init(_ state: Record) {
+            self.state = state
+            revision = BackgroundProtection.revision
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            if !values.contains(.revision) && !values.contains(.state) {
+                revision = 1
+                state = try Record(from: decoder)
+                return
+            }
+            revision = try values.decode(Int.self, forKey: .revision)
+            guard revision == BackgroundProtection.revision else { throw ProtocolError.incompatible }
+            state = try values.decode(Record.self, forKey: .state)
+        }
+    }
+
     // At most six folder cursors of 64 KiB, plus counts, consent and recent coverage.
     private static let recordLimit = 512 * 1024
     private let home: URL
@@ -128,27 +181,35 @@ public struct BackgroundProtection: Sendable {
     public var status: Status? { try? read().record.status }
     public func inbox() throws -> AlertInbox? { try read().record.inbox }
 
+    /// Seal the existing record before the GUI releases ownership to a scheduled helper.
+    public func prepareForApp() throws {
+        if try read().legacy { try update { _, _ in } }
+    }
+
     public func saveInbox(_ value: AlertInbox?, replacing old: AlertInbox?) throws {
         try update { record, _ in
             guard record.inbox == old, value?.valid != false,
+                  value?.warnOnDiskLoss != true || old?.warnOnDiskLoss == true || record.mode == .enabled,
                   value?.afterQuit != true || old?.afterQuit == true || record.mode == .enabled else {
                 throw CocoaError(.fileWriteUnknown)
             }
+            if value?.warnOnDiskLoss != true { record.status?.disk = nil }
             record.inbox = value
         }
     }
 
-    private func read() throws -> (record: Record, stamp: Stamp?) {
+    private func read() throws -> (record: Record, stamp: Stamp?, legacy: Bool) {
         let saved = try file.read()
-        guard let stamp = saved.stamp else { return (Record(), nil) }
+        guard let stamp = saved.stamp else { return (Record(), nil, false) }
         guard let data = saved.data, data.count <= Self.recordLimit else { throw CocoaError(.fileReadCorruptFile) }
-        let record = try JSONDecoder().decode(Record.self, from: data)
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        let record = envelope.state
         let reviews = record.status?.reviews ?? []
         guard record.inbox?.valid != false, reviews.count <= 12, Set(reviews.map(\.id)).count == reviews.count,
               Set(reviews.map(\.target)).count == reviews.count,
               reviews.allSatisfy({ (1...100_000).contains($0.count) && $0.scope.count == 32 && $0.target != .integrity })
         else { throw CocoaError(.fileReadCorruptFile) }
-        return (record, stamp)
+        return (record, stamp, envelope.revision == 1)
     }
 
     // The short writer lock serializes control changes with checkpoint replacement. A pass
@@ -159,7 +220,7 @@ public struct BackgroundProtection: Sendable {
         defer { withExtendedLifetime(writer) {} }
         var saved = try read()
         try edit(&saved.record, saved.stamp)
-        let data = try JSONEncoder().encode(saved.record)
+        let data = try JSONEncoder().encode(Envelope(saved.record))
         guard data.count <= Self.recordLimit else { throw CocoaError(.fileWriteOutOfSpace) }
         return try file.write(data, replacing: saved.stamp)
     }
@@ -167,10 +228,12 @@ public struct BackgroundProtection: Sendable {
     public func setMode(_ mode: Mode) throws {
         try update { record, _ in
             record.mode = mode
+            if mode != .enabled { record.status?.disk = nil }
             if mode == .off {
                 let old = record.status
                 record = Record(inbox: record.inbox)
                 record.inbox?.afterQuit = false
+                record.inbox?.warnOnDiskLoss = false
                 record.inbox?.deliveryFailed = false
                 if let old, old.flagged > 0 || old.integrityChanges > 0 {
                     record.status = Status(date: old.date, keepingAlertsFrom: old)
@@ -244,8 +307,12 @@ public struct BackgroundProtection: Sendable {
         let deadline = ContinuousClock.now + .seconds(600)
         let work = Task.detached(priority: .background) {
             let settings = UserDefaults.standard.persistentDomain(forName: Self.appID) ?? [:]
-            let bytes = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-            try check(preferences: settings, now: .now, freeBytes: bytes.map { Int64($0) },
+            var keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey]
+            if try inbox()?.warnOnDiskLoss == true { keys.formUnion([.volumeTotalCapacityKey, .volumeUUIDStringKey]) }
+            let volume = try? home.resourceValues(forKeys: keys)
+            try check(preferences: settings, now: .now, freeBytes: volume?.volumeAvailableCapacity.map { Int64($0) },
+                      volume: volume?.volumeUUIDString.flatMap(UUID.init(uuidString:)),
+                      totalBytes: volume?.volumeTotalCapacity.map { Int64($0) },
                       thermal: ProcessInfo.processInfo.thermalState, scanner: MalwareScanner(home: home)) { history, rules in
                 try history.refreshing(applications: Applications(), startup: StartupItems(), verifier: AppIntegrity(),
                                        ignoring: rules, changes: MalwareChanges(), full: true)
@@ -276,7 +343,7 @@ public struct BackgroundProtection: Sendable {
         }
         guard allowed(), let owner = try InstanceLock(at: lock("helper")) else { return }
         defer { withExtendedLifetime(owner) {} }
-        let (record, stamp) = try read()
+        let (record, stamp, _) = try read()
         guard record.mode == .enabled, let status = record.status, status.date >= start,
               (0...900).contains(Date.now.timeIntervalSince(status.date)),
               var inbox = record.inbox, inbox.afterQuit else { return }
@@ -284,6 +351,7 @@ public struct BackgroundProtection: Sendable {
             guard inbox.due(kind) else { return false }
             switch kind {
             case .storage: return status.lowSpace
+            case .backgroundLoss: return inbox.warnOnDiskLoss && status.disk?.warning == true
             case .thermal: return status.thermalWarning
             case .malware: return status.flagged > 0
             case .integrity: return status.integrityChanges > 0
@@ -306,14 +374,16 @@ public struct BackgroundProtection: Sendable {
         try saveInbox(inbox, replacing: record.inbox)
     }
 
-    func check(preferences: [String: Any], now: Date, freeBytes: Int64?, thermal: ProcessInfo.ThermalState,
+    func check(preferences: [String: Any], now: Date, freeBytes: Int64?, volume: UUID? = nil,
+               totalBytes: Int64? = nil, thermal: ProcessInfo.ThermalState,
                scanner: MalwareScanner, inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
         guard mode == .enabled, !occupied("instance"), let owner = try InstanceLock(at: lock("helper")) else { return }
         defer { withExtendedLifetime(owner) {} }
-        var (record, stamp) = try read()
+        var (record, stamp, _) = try read()
         guard record.mode == .enabled else { return }
         let previous = record.status
         var result = Status(date: now, keepingAlertsFrom: previous)
+        result.writerRevision = Self.revision
         result.coverage = previous?.coverage ?? ProtectionCoverage()
         let monitorIntegrity = preferences["monitorIntegrity"] as? Bool == true
         let cadence = Cadence(rawValue: preferences["malwareCadence"] as? String ?? "") ?? .off
@@ -340,12 +410,19 @@ public struct BackgroundProtection: Sendable {
 
         try mayContinue()
         var health = HealthWatch()
-        health.sample(at: now, freeBytes: freeBytes, reserve: StorageReserve(preferences: preferences),
+        let reserve = StorageReserve(preferences: preferences)
+        let free = freeBytes.flatMap { $0 >= 0 ? $0 : nil }
+        health.sample(at: now, freeBytes: free, reserve: reserve,
                       cpu: nil, thermal: thermal, memoryWarning: false)
-        result.freeBytes = freeBytes
+        result.freeBytes = free
         result.lowSpace = health.active[.storage] != nil
         result.thermalWarning = health.active[.thermal] != nil
-        result.incomplete = freeBytes == nil
+        result.incomplete = free == nil
+        if record.inbox?.warnOnDiskLoss == true {
+            result.disk = DiskComparison(volume: volume, total: totalBytes, free: free, reserve: reserve,
+                                         date: now, previous: previous)
+            if result.disk == nil { result.incomplete = true }
+        }
         try save()
 
         guard let paths = (preferences["ignoredPaths"] ?? [String]()) as? [String],

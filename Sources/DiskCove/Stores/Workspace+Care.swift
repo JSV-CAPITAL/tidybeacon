@@ -12,7 +12,8 @@ extension Workspace {
     }
 
     var eligibleHelpers: [StartupItem] {
-        care?.startup?.items.filter {
+        guard care?.options.enabledChecks.contains(.agents) == true else { return [] }
+        return care?.startup?.items.filter {
             $0.enabled == true && $0.source == .userAgent && !$0.needsReview &&
                 $0.blocked == nil && $0.program != nil && !ignored.overlaps($0.url)
         } ?? []

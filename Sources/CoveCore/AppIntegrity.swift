@@ -10,7 +10,7 @@ public struct IntegrityReport: Sendable {
 
     func revalidated(in applications: Applications) throws -> Self {
         let current = try rows.map { row in
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             if row.status == .unavailable || applications.unchangedForReview(row.app) { return row }
             return IntegrityRow(app: row.app, status: .unavailable)
         }
@@ -68,7 +68,7 @@ public struct AppIntegrity: Sendable {
               progress: @Sendable (String, Int) -> Void) throws -> IntegrityReport {
         var rows = [IntegrityRow]()
         for app in inventory.apps {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             progress("Checking \(app.name)", rows.count)
             rows.append(try check(app, in: applications))
         }

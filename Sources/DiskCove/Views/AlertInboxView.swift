@@ -28,6 +28,7 @@ struct AlertInboxView: View {
                 }
                 if let inbox = health.inbox {
                     controls(inbox)
+                    diskLoss(inbox)
                     if inbox.entries.isEmpty {
                         Text("No alerts recorded yet. Check Monitoring coverage to see what was checked.")
                             .foregroundStyle(.secondary)
@@ -61,7 +62,7 @@ struct AlertInboxView: View {
 
     private func controls(_ inbox: AlertInbox) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Storage trends, CPU, memory, app incidents and update checks require the app to be open. Response checks require opt-in and Accessibility access. Escalation can reopen review once per episode.")
+            Text("Live trends, CPU, memory, app incidents and update checks require the app to be open. Response checks require opt-in and Accessibility access. Escalation can reopen review once per episode.")
                 .foregroundStyle(.secondary)
             Toggle("Notify me after quitting TidyBeacon", isOn: Binding(get: { health.inbox?.afterQuit == true }, set: {
                 if $0 { refresh() }
@@ -72,7 +73,9 @@ struct AlertInboxView: View {
             Text("While signed in, the optional helper can send a generic notice after a check, usually every 15 minutes. Alerts are grouped, at most once per category per hour. Checks can be delayed.")
                 .foregroundStyle(.secondary)
             if !approved {
-                Text("After-quit delivery is inactive. Check Protection after quit and Login Items.")
+                Text("After-quit checks are inactive. Check Protection after quit and Login Items.")
+            } else {
+                HelperCompatibility(status: maintenance.helperStatus)
             }
             if !health.notifications {
                 Text("Local alerts are on. Enable macOS notifications in Health for banners.")
@@ -97,11 +100,38 @@ struct AlertInboxView: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(14).panel()
     }
 
+    private func diskLoss(_ inbox: AlertInbox) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Warn about rapid disk loss after quit", isOn: Binding(get: { health.inbox?.warnOnDiskLoss == true }, set: {
+                if $0 { refresh() }
+                guard var next = health.inbox, !$0 || approved else { return }
+                next.warnOnDiskLoss = $0
+                health.saveInbox(next)
+                maintenance.helperStatus = maintenance.helper.status
+            })).toggleStyle(.switch).disabled(!inbox.warnOnDiskLoss && !approved)
+            Text("When enabled, the helper checks your \(health.reserve.label) reserve. This option also warns of drops of at least 2 GiB averaging 100 MB/min or more. Banners need separate approval.")
+            Text("Compares checks 10–30 minutes apart on the same volume and reserve. Keeps the latest comparison and a local volume fingerprint. Sleep or delays can interrupt coverage. Losses between checks can go undetected.")
+                .foregroundStyle(.secondary)
+            if inbox.warnOnDiskLoss, approved {
+                if let status = maintenance.helperStatus, let disk = status.disk {
+                    if let drop = disk.drop, let minutes = disk.minutes {
+                        Text("At \(status.date.formatted()) · \(bytes(drop)) lost over \(minutes, format: .number.precision(.fractionLength(1))) min")
+                    } else {
+                        Text("Baseline at \(status.date.formatted()). Waiting for a comparable check.")
+                    }
+                } else {
+                    Text("No baseline available. A helper check needs free space, volume size and identity.")
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(14).panel()
+    }
+
     private func row(_ entry: AlertInbox.Entry, now: Date, improvements: [MacHealth.Change]) -> some View {
         let urgent = entry.urgentAt != nil || [.storage, .thermal, .malware].contains(entry.kind)
         let title: String = switch entry.kind {
         case .storage: "Below your free-space target"
         case .rapidStorage: "Free space falling quickly"
+        case .backgroundLoss: "Rapid disk loss between background checks"
         case .growth: "Unusual storage growth"
         case .cpu: "Sustained CPU load"
         case .memory: "Memory pressure"
@@ -130,7 +160,7 @@ struct AlertInboxView: View {
             if let ended = entry.endedAt {
                 if let change = improvements.first(where: { $0.id == entry.kind.signal && $0.date == ended }) {
                     Text("Improved · \(change.before) → \(change.after) · \(ended.formatted())")
-                } else if entry.kind.signal != nil || [.appLoad, .unresponsive, .growth, .rapidStorage].contains(entry.kind) {
+                } else if entry.kind.signal != nil || [.appLoad, .unresponsive, .growth, .rapidStorage, .backgroundLoss].contains(entry.kind) {
                     Text("Alert ended \(ended.formatted()). Recovery unconfirmed.")
                         .foregroundStyle(.secondary)
                 }
@@ -147,7 +177,7 @@ struct AlertInboxView: View {
                 switch entry.kind {
                 case .storage:
                     Button("Refresh Storage") { metrics.refresh(); workspace.monitorTab = .storage }
-                case .rapidStorage, .growth:
+                case .rapidStorage, .growth, .backgroundLoss:
                     Button("Investigate Storage…") { metrics.refresh(); workspace.monitorTab = .storage }
                 case .cpu, .memory, .appLoad, .unresponsive:
                     Button("Review Running Apps…") {

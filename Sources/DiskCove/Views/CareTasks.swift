@@ -15,7 +15,7 @@ struct CareUpdates: View {
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if updates.isEmpty {
             if workspace.care?.options.includeUpdates != true || !(workspace.includeBrew || workspace.includePublishers) {
-                Text("Enable online checks and at least one installation source under Other checks, then run a new Smart Scan.")
+                Text("Enable online checks and at least one installation source under Optional checks, then run a new Smart Scan.")
                 ScanOptions(workspace: workspace)
             } else {
                 Text("No eligible updates in this scan. Check App Updates for details.")

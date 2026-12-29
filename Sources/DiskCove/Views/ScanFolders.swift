@@ -16,7 +16,7 @@ struct ScanFolders: View {
         let paths = Set(standard.map(\.path))
         return VStack(alignment: .leading, spacing: 10) {
             Text("Compare files across folders").font(.headline)
-            Text("Manual scans look for large or old files and exact copies across all selected folders. macOS may request access.")
+            Text("Enabled file checks use these locations. Quick Cleanup also checks for old installers when Downloads is selected for Deep Scan. macOS may request access.")
                 .foregroundStyle(.secondary)
             ForEach(standard, id: \.self) { url in
                 Toggle(url.lastPathComponent, isOn: Binding(get: {

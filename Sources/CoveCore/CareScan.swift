@@ -21,9 +21,14 @@ public struct CareOptions: Sendable, Equatable {
     public var includePublishers = false
     public var ignoredUpdates: Set<String> = []
 
+    /// Standard checks start on. Optional checks still require their individual opt-ins.
+    public var excluded = Set<CareTool>()
+    public static let standard: Set<CareTool> = [.cleanup, .browser, .startup, .agents, .running,
+                                                .unused, .leftovers, .developer, .files, .duplicates]
+
     public var enabledChecks: Set<CareTool> {
         var checks: Set<CareTool> = [.cleanup, .browser, .startup, .agents, .running]
-        if isQuick { return checks }
+        if isQuick { return checks.subtracting(excluded) }
         checks.formUnion([.unused, .leftovers, .developer])
         if includeMail { checks.insert(.mail) }
         if includeAdvanced { checks.insert(.advanced) }
@@ -35,7 +40,7 @@ public struct CareOptions: Sendable, Equatable {
             checks.formUnion([.files, .duplicates])
             if includeSimilar { checks.insert(.similar) }
         }
-        return checks
+        return checks.subtracting(excluded)
     }
 
     public init(includeMail: Bool = false, includeUpdates: Bool = false, includeIntegrity: Bool = true,
@@ -79,6 +84,8 @@ public enum CareTool: String, CaseIterable, Sendable {
     case duplicates = "Duplicate files"
     case similar = "Similar images"
     case developer = "Xcode build data"
+
+    static let folderChecks: Set<Self> = [.files, .duplicates, .similar]
 
     public var category: CareCategory {
         switch self {
@@ -150,13 +157,21 @@ public extension Scanner {
                   processContext: @MainActor @Sendable () -> CarePerformance.Context = { .init() },
                   visibleApps: @MainActor @Sendable () -> ProcessReport.Applications = { ProcessReport.visibleApps(excluding: getpid()) },
                   progress: @Sendable (String, Int) -> Void = { _, _ in }) async throws -> CareReport {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         if let retry {
             try retry.report.validateRetry(retry.tool, options: options, home: home, ignored: ignored, usedBrew: brew != nil)
         }
         let previous = retry?.report
-        let tools = retry?.tool.retryGroup ?? (options.isQuick ? options.enabledChecks : Set(CareTool.allCases))
+        let enabled = options.enabledChecks
+        guard !enabled.isEmpty else { throw CareRetryError.empty }
+        let tools = retry.map { $0.tool.retryGroup.intersection(enabled) } ?? enabled
         var checks = Dictionary(uniqueKeysWithValues: (previous?.checks ?? []).map { ($0.id, $0) })
+        if previous == nil && !options.isQuick {
+            for tool in CareTool.allCases where !enabled.contains(tool) {
+                let noFolders = CareTool.folderChecks.contains(tool) && options.fileFolders?.isEmpty == true
+                checks[tool] = CareCheck(tool, .off, noFolders ? "No personal folders selected." : "Off in Scan Options.")
+            }
+        }
         func record(_ check: CareCheck) {
             checks[check.id] = check
             if check.status != .off, !Task.isCancelled { onPreview?(.check(check)) }
@@ -164,9 +179,9 @@ public extension Scanner {
         }
 
         func begin(_ tool: CareTool) throws {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             progress(tool.rawValue, -1)
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
         }
 
         let reviewing = previous == nil && !options.isQuick && onPreview != nil
@@ -178,21 +193,20 @@ public extension Scanner {
             if reviewing, let browserReport {
                 preview(.browser, browserReport.items.compactMap { SmartCleanup.Entry.tool($0) })
             }
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
         }
 
         // Finish independent reviews before comparing personal files. Quick never enters personal folders.
+        if reviewing, tools.contains(.browser), !tools.contains(.cleanup) { try checkBrowsers() }
         let smart = try smartScan(fileFolders: options.isQuick ? [] : options.fileFolders, includeSimilar: options.includeSimilar,
                                   copySelection: options.copySelection, previous: previous?.smart, tools: tools,
                                   previewCleanup: reviewing, completed: { check in
             record(check)
-            if reviewing, check.id == .cleanup { try checkBrowsers() }
+            if reviewing, tools.contains(.browser), check.id == .cleanup { try checkBrowsers() }
         }, progress: progress)
-        if tools.contains(.files) {
-            if smart.files == nil { record(.noFolders(.files, smart)) }
-            if smart.duplicates == nil { record(.noFolders(.duplicates, smart)) }
-            record(.similar(smart, enabled: options.includeSimilar))
-        }
+        if tools.contains(.files), smart.files == nil { record(.noFolders(.files, smart)) }
+        if tools.contains(.duplicates), smart.duplicates == nil { record(.noFolders(.duplicates, smart)) }
+        if tools.contains(.similar) { record(.similar(smart, enabled: true)) }
 
         // Failures in an optional inventory must not discard successful reviews.
         if !reviewing, tools.contains(.browser) { try checkBrowsers() }
@@ -248,7 +262,7 @@ public extension Scanner {
                     record(CareCheck(.malware, report.partial ? .partial : .complete, report.summary,
                                      count: report.findings.count))
                 } catch {
-                    try Task.checkCancellation()
+                    try CarePacing.checkpoint()
                     threats = nil
                     record(CareCheck(.malware, .unavailable, error.localizedDescription))
                 }
@@ -258,12 +272,14 @@ public extension Scanner {
         }
         var helpers = previous?.startup
         var flags = previous?.startupFlags ?? []
-        if tools.contains(.startup) {
-            try begin(.startup)
+        if !tools.isDisjoint(with: [.startup, .agents]) {
+            try begin(tools.contains(.startup) ? .startup : .agents)
             helpers = try? startup.scan()
-            flags = helpers?.items.filter { $0.enabled == true && $0.needsReview } ?? []
-            record(.startup(helpers, flagged: flags.count))
-            record(.agents(helpers))
+            if tools.contains(.startup) {
+                flags = helpers?.items.filter { $0.enabled == true && $0.needsReview } ?? []
+                record(.startup(helpers, flagged: flags.count))
+            }
+            if tools.contains(.agents) { record(.agents(helpers)) }
         }
         var performance = previous?.performance ?? CarePerformance()
         if tools.contains(.running) {
@@ -300,9 +316,9 @@ public extension Scanner {
             remnants = report?.items ?? []
             record(.leftovers(report))
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         let cleanup: SmartCleanup
-        if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer, .browser, .mail, .advanced]) {
+        if let previous, tools.isDisjoint(with: [.cleanup, .files, .duplicates, .similar, .developer, .browser, .mail, .advanced]) {
             cleanup = previous.cleanup
         } else {
             let xcodeBusy = !smart.xcode.isEmpty && (tools.contains(.developer) ? XcodeStorage.isBusy() : checks[.developer]?.status == .unavailable)
@@ -313,12 +329,12 @@ public extension Scanner {
             cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
                                        advanced: advanced?.entries ?? [], xcodeBusy: xcodeBusy)
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         if tools.contains(.integrity) {
             signatures = try signatures?.revalidated(in: applications)
             record(.integrity(signatures, enabled: options.includeIntegrity))
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         return CareReport(smart: smart, cleanup: cleanup, options: options, browsers: browserReport, mail: mailReport, integrity: signatures,
                           malware: threats, startup: helpers, startupFlags: flags, performance: performance, updates: updates,
                           unusedApps: unused, usageInventory: usageInventory, leftovers: remnants, checks: CareTool.allCases.compactMap { checks[$0] },

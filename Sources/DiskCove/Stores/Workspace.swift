@@ -225,6 +225,16 @@ final class Workspace {
     var moving = false
     private(set) var previewChecks = [CareCheck]()
     private(set) var deepChecks = Set<CareTool>()
+    private var deepControl: CarePacing?
+    private(set) var deepPaused = false
+    private(set) var deepWaiting = false
+    private(set) var deepLimited = false
+    private var droppedOnResume = 0
+    var resumeNotice: String? {
+        guard droppedOnResume > 0 else { return nil }
+        return "Cleared \(droppedOnResume) changed or ineligible \(droppedOnResume == 1 ? "choice" : "choices") on resume."
+    }
+    private var resuming: Task<[URL: Int64], Error>?
     private(set) var previewSections = [SmartCleanup.Section]()
     private(set) var previewPicks = [URL: Int64]()
     private(set) var recheckingPreview = false
@@ -372,7 +382,45 @@ final class Workspace {
         previewPicks = [:]
     }
 
-    private func freezePreview() throws -> ([URL: Int64], [SmartCleanup.Section]) {
+    func toggleDeepPause() {
+        guard let control = deepControl, !stoppingSmartScan, !recheckingPreview else { return }
+        if !deepPaused {
+            deepPaused = true
+            control.setPaused(true)
+            return
+        }
+        guard rulesAreCurrent(), deepChecks == scanOptions(background: false).enabledChecks else {
+            error = "Scan settings changed. Start a new Smart Scan."
+            cancel()
+            return
+        }
+        recheckingPreview = true
+        let choices = previewPicks
+        let job = Task.detached(priority: .userInitiated) { [previewSections, ignored, browsers, home = maintenance.home] in
+            try CareReport.recheckPreview(choices, sections: previewSections, home: home, ignored: ignored,
+                                          browsers: browsers, isRunning: appIsRunning)
+        }
+        resuming = job
+        Task {
+            let result = await job.result
+            guard control === deepControl, !stoppingSmartScan else { return }
+            resuming = nil
+            guard case .success(let valid) = result else { cancel(); return }
+            previewPicks = valid
+            droppedOnResume += choices.count - valid.count
+            recheckingPreview = false
+            deepPaused = false
+            deepWaiting = false
+            control.setPaused(false)
+        }
+    }
+
+    private func freezePreview() async throws -> ([URL: Int64], [SmartCleanup.Section]) {
+        // Pause can arrive between the final worker checkpoint and this main-actor hop.
+        while deepPaused {
+            deepWaiting = true
+            try await Task.sleep(for: .milliseconds(40))
+        }
         try Task.checkCancellation()
         recheckingPreview = true
         if !previewPicks.isEmpty {
@@ -385,7 +433,11 @@ final class Workspace {
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
     private func scanOptions(background: Bool, quick: Bool = false) -> CareOptions {
-        if quick { return .quick }
+        if quick {
+            var options = CareOptions.quick
+            options.excluded = maintenance.skippedChecks.intersection(options.enabledChecks)
+            return options
+        }
         var settings = maintenance.options(background: background)
         settings.includeStore = !background && settings.includeUpdates && includeStore
         settings.includePublishers = !background && settings.includeUpdates && includePublishers
@@ -411,6 +463,10 @@ final class Workspace {
 
     func startSmartScan(replacingSelection: Bool = false, openPlanner: Bool = false, quick: Bool = false) {
         guard !locked, rulesAreCurrent() else { return }
+        guard !scanOptions(background: false, quick: quick).enabledChecks.isEmpty else {
+            error = quick ? "Enable a Quick Scan check in Scan Options." : "Enable at least one check in Scan Options."
+            return
+        }
         if !quick && maintenance.malware && maintenance.protection.refreshing {
             error = "A signature update is in progress. Wait for it to finish before including ClamAV in Smart Scan."
             return
@@ -443,9 +499,9 @@ final class Workspace {
                 self.maintenance.completed(result, background: false, ignoring: self.ignored)
             }
             self.accept(result)
-            let hadDraft = !self.previewPicks.isEmpty
+            let hadDraft = !self.previewPicks.isEmpty || self.droppedOnResume > 0
             if hadDraft {
-                let dropped = self.previewPicks.count - retained.count
+                let dropped = self.previewPicks.count - retained.count + self.droppedOnResume
                 self.picks[.overview] = retained
                 self.previewNotice = dropped == 0 ? "Early choices rechecked. Review your selection before confirming."
                     : "Cleared \(dropped.formatted()) changed or ineligible \(dropped == 1 ? "choice" : "choices"). Review the final list before confirming."
@@ -500,7 +556,7 @@ final class Workspace {
         showingCoverage = false
         coverageNotice = nil
         care = result
-        careCategory = .cleanup
+        careCategory = result.checks.first { $0.status != .off }?.category ?? .cleanup
         showingSuggestions = false
         showingSummary = true
         acceptChecks(result)
@@ -541,9 +597,9 @@ final class Workspace {
         if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
     }
 
-    func scanLibrary(dates: Range<Date>? = nil, continuing next: PhotoLibrary.Batch? = nil) {
+    func scanLibrary(dates: Range<Date>? = nil, continuing previous: LibraryScan? = nil) {
         runScan(.photos) { _, progress in
-            try await LibraryScan.scan(dates: dates, continuing: next, progress: progress)
+            try await LibraryScan.scan(dates: dates, continuing: previous, progress: progress)
         } receive: {
             self.libraryScan = $0
             self.libraryPicks.removeAll()
@@ -734,7 +790,16 @@ final class Workspace {
         count = 0
         let id = UUID()
         token = id
-        let job = Task.detached(priority: .userInitiated) { [self, scanner] in
+        if !deepChecks.isEmpty {
+            deepControl = CarePacing { [weak self] waiting, limited in
+                Task { @MainActor in
+                    guard let self, self.token == id else { return }
+                    self.deepWaiting = self.deepPaused && waiting
+                    self.deepLimited = limited
+                }
+            }
+        }
+        let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
             var active = scanner
             if destination == .overview || destination == .space {
                 active.onPreview = { [weak self] preview in
@@ -753,9 +818,11 @@ final class Workspace {
                     }
                 }
             }
-            return try await operation(active) { phase, count in
-                Task { @MainActor in
-                    if self.token == id { self.phase = phase; self.count = count }
+            return try await CarePacing.$current.withValue(deepControl) {
+                try await operation(active) { phase, count in
+                    Task { @MainActor in
+                        if self.token == id { self.phase = phase; self.count = count }
+                    }
                 }
             }
         }
@@ -787,6 +854,12 @@ final class Workspace {
         token = nil
         previewChecks = []
         deepChecks = []
+        deepControl = nil
+        deepPaused = false
+        deepLimited = false
+        deepWaiting = false
+        resuming = nil
+        droppedOnResume = 0
         previewSections = []
         previewPicks = [:]
         recheckingPreview = false
@@ -807,6 +880,7 @@ final class Workspace {
     func cancel() {
         guard let busy = self.busy else { return }
         scanTask?.cancel()
+        resuming?.cancel()
         if manualScanID != nil {
             finishScan()
             protectionNotice = maintenance.protection.checkpoint == nil

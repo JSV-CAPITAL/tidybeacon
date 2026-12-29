@@ -26,20 +26,19 @@ struct LibraryReview: View {
         case .rescan:
             workspace.scanLibrary(dates: scan.batch.dates)
         case .next:
-            if let next = scan.batch.next { workspace.scanLibrary(continuing: next) }
+            if scan.batch.next != nil { workspace.scanLibrary(continuing: scan) }
         }
     }
 
     private func control(_ action: Action, scan: LibraryScan) -> some View {
         Button(action.rawValue) {
-            if workspace.libraryPicks.isEmpty { perform(action, scan: scan) }
+            if workspace.libraryPicks.isEmpty && (action != .next || scan.leavingReview == 0) { perform(action, scan: scan) }
             else { pending = action; replacing = true }
         }.disabled(workspace.locked)
     }
 
     private func scope(_ batch: PhotoLibrary.Batch) -> String {
-        let first = batch.positions.isEmpty ? 0 : batch.positions.lowerBound + 1
-        let page = "\(first.formatted())–\(batch.positions.upperBound.formatted()) of \(batch.total.formatted())"
+        let page = "\(batch.positions.upperBound.formatted()) of \(batch.total.formatted()) scanned"
         guard let dates = batch.dates else { return "All dates · \(page)" }
         let last = dates.upperBound.addingTimeInterval(-1)
         return "\(dates.lowerBound.formatted(date: .abbreviated, time: .omitted)) – \(last.formatted(date: .abbreviated, time: .omitted)) · \(page)"
@@ -56,14 +55,18 @@ struct LibraryReview: View {
                     control(.close, scan: scan)
                 }
                 HStack {
-                    Text("\(scan.groups.count.formatted()) preview groups · \(scan.originals.count.formatted()) exact sets · \(scan.skipped.formatted()) previews skipped")
+                    Text("\(scan.groups.count.formatted()) preview groups · \(scan.originals.count.formatted()) exact sets · \(scan.originals.unchecked.formatted()) originals unchecked")
                     Spacer()
                     Button("Coverage…") { coverage = true }.popover(isPresented: $coverage) {
                         LibraryCoverage(scan: scan)
                     }
                 }
-                Text((scan.limited ? "Limited Photos access. " : "") + "Only this batch was compared. Exact sets share original bytes. Keep one in each set. Other matches use previews only.")
+                Text((scan.limited ? "Limited Photos access. " : "") + "Scan Older compares against retained batches. Keep one copy of each exact set. Select Extras skips unchecked originals.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                if scan.skipped + scan.evicted + scan.stale > 0 {
+                    Label("\(scan.skipped) skipped · \(scan.evicted) outside the index · \(scan.stale) excluded after changes. See Coverage.", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if scan.groups.isEmpty {
                     ContentUnavailableView("No similar groups in the images checked", systemImage: "photo.stack",
                         description: Text("Photos without a usable local preview are skipped. Library scans never request iCloud downloads."))
@@ -83,7 +86,9 @@ struct LibraryReview: View {
                     }
                 }
             }.id(scan.date)
-            .confirmationDialog("Clear your photo selections and continue?", isPresented: $replacing, titleVisibility: .visible) {
+            .confirmationDialog(pending == .next && scan.leavingReview > 0
+                ? "The next batch will drop \(scan.leavingReview.formatted()) matched images from this review to limit memory and clear any selections. Continue?"
+                : "Clear your photo selections and continue?", isPresented: $replacing, titleVisibility: .visible) {
                 Button(pending.rawValue) { perform(pending, scan: scan) }
                 Button("Cancel", role: .cancel) {}
             }
@@ -91,7 +96,7 @@ struct LibraryReview: View {
             VStack(spacing: 16) {
                 ScanEmblem(symbol: Page.photos.icon)
                 Text("Find similar photos and screenshots").font(.title.bold())
-                Text("Compare local previews in batches of 10,000, newest first. Matching previews can be checked against local originals. Favorites, edits and Live Photos stay protected.")
+                Text("Compare local previews in batches of 10,000, newest first. Each batch can match up to 20,000 earlier images. Favorites, edits and Live Photos stay protected.")
                     .frame(maxWidth: 435)
                 Text("Photos may ask for read and write access. Nothing changes until you review and confirm. Removing a photo can affect every device using iCloud Photos.")
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
@@ -120,11 +125,13 @@ private struct LibraryCoverage: View {
         let originals = scan.originals
         VStack(alignment: .leading, spacing: 10) {
             Text("Comparison coverage").font(.headline)
-            Text("\(scan.examined.formatted()) images checked · \(scan.unavailable) local previews unavailable · \(scan.unsupported) unsupported or changed · \(scan.lowDetail) low detail")
-            Text("Each batch covers up to 10,000 accessible images. Matches can be missed across batches or in crowded groups where only the last 128 candidates per bucket are checked. Rescan starts over with the same dates.")
+            Text("\(scan.examined.formatted()) images across \(scan.batchNumber) batch\(scan.batchNumber == 1 ? "" : "es") · \(scan.unavailable) local previews unavailable · \(scan.unsupported) unsupported or changed · \(scan.lowDetail) low detail")
+            Text("Each batch compares up to 10,000 images with up to 20,000 earlier images. The index favors new groups, then earlier matches. Crowded searches check only the last 128 candidates per bucket.")
+            Text("\(scan.evicted.formatted()) left the index to limit memory. \(scan.stale.formatted()) left because a photo in their group changed or became inaccessible. Try a narrower date range to check gaps.")
             Divider()
-            Text("Original bytes").font(.headline)
+            Text("Original bytes in retained groups").font(.headline)
             Text("\(originals.checked) checked · \(originals.matchedImages) in exact sets · \(originals.protected) protected · \(originals.unavailable) unavailable or too large · \(originals.capped) over budget")
+            Text("Across all batches, \(originals.totalChecked.formatted()) originals checked and \(originals.totalUnchecked.formatted()) unchecked in preview groups.")
             Text("Only eligible preview matches are compared. Each batch allows 512 local resource reads including repeat checks, up to 32 MiB each and 512 MiB total. Exact sets require matching bytes. Albums and Photos metadata can differ.")
             Text("No iCloud downloads requested. Close Results to choose different dates.")
         }.font(.callout).padding(18).frame(width: 400).fixedSize(horizontal: false, vertical: true)
@@ -154,11 +161,7 @@ struct LibraryConfirmation: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     PhotoPreview(file: item, large: false)
                                     Text(item.name).lineLimit(1).truncationMode(.middle).help(item.name)
-                                    if let id = item.asset?.id, let number = scan.originals.number(id) {
-                                        Text("Exact set \(number)").font(.caption)
-                                    } else {
-                                        Text("Similar preview only").font(.caption)
-                                    }
+                                    if let id = item.asset?.id { Text(scan.originals.description(for: id)).font(.caption) }
                                     Label(remove ? "Remove" : "Keep", systemImage: remove ? "trash" : "checkmark.circle")
                                         .foregroundStyle(remove ? Color.red : Color.ocean)
                                 }

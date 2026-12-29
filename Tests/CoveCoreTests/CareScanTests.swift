@@ -56,6 +56,91 @@ final class CareScanTests: XCTestCase {
             }, isKnown: { _ in false }, processContext: processContext, visibleApps: { [:] }, progress: progress)
     }
 
+    func testIndividualCategoriesAndSharedInventoryRetries() async throws {
+        let home = try prepare()
+        for chosen in CareOptions.standard {
+            var options = CareOptions(includeIntegrity: false)
+            options.excluded = CareOptions.standard.subtracting([chosen])
+            let seen = OSAllocatedUnfairLock(initialState: [CareTool]())
+            let result = try await Self.scan(home, options: options, preview: { preview in
+                if case .check(let reading) = preview { seen.withLock { $0.append(reading.id) } }
+            })
+            XCTAssertEqual(seen.withLock { $0 }, [chosen])
+            XCTAssertEqual(result.checks.filter { $0.status != .off }.map(\.id), [chosen])
+            XCTAssertEqual(result.smart.files != nil, chosen == .files)
+            XCTAssertEqual(result.smart.duplicates != nil, chosen == .duplicates)
+            XCTAssertEqual(result.smart.coverage.isEmpty, ![.files, .duplicates].contains(chosen))
+            XCTAssertEqual(result.browsers != nil, chosen == .browser)
+            XCTAssertEqual(result.startupFlags.isEmpty, chosen != .startup)
+            XCTAssertEqual(result.cleanup.sections.contains { $0.id == .copies }, chosen == .duplicates)
+            let retry = try await Self.scan(home, options: options, retry: (result, chosen))
+            XCTAssertEqual(retry.checks.filter { $0.checkedAt != nil }.map(\.id), [chosen])
+            XCTAssertEqual(retry.smart.duplicates != nil, chosen == .duplicates)
+        }
+        var onlyImages = CareOptions(includeIntegrity: false, includeSimilar: true)
+        onlyImages.excluded = CareOptions.standard
+        let images = try await Self.scan(home, options: onlyImages)
+        XCTAssertNotNil(images.smart.similar)
+        XCTAssertNil(images.smart.duplicates)
+        XCTAssertNil(images.smart.files)
+        var quick = CareOptions.quick
+        quick.excluded = CareOptions.standard.subtracting([.agents])
+        let result = try await Self.scan(home, options: quick)
+        XCTAssertEqual(result.checks.map(\.id), [.agents])
+        quick.excluded.insert(.agents)
+        do {
+            _ = try await Self.scan(home, options: quick)
+            XCTFail("An empty scan must not look successful")
+        } catch CareRetryError.empty {}
+    }
+
+    func testDeepPauseResumesSameScanAndCancelWakesPausedWorker() async throws {
+        let home = try prepare()
+        for cancel in [false, true] {
+            let waiting = OSAllocatedUnfairLock(initialState: false)
+            let events = OSAllocatedUnfairLock(initialState: [CareTool]())
+            let control = CarePacing(busy: { false }) { paused, _ in waiting.withLock { $0 = paused } }
+            defer { control.setPaused(false) }
+            let task = Task.detached {
+                try await CarePacing.$current.withValue(control) {
+                    try await Self.scan(home, preview: { preview in
+                        if case .check(let check) = preview {
+                            events.withLock { $0.append(check.id) }
+                            if check.id == .cleanup { control.setPaused(true) }
+                        }
+                    })
+                }
+            }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !waiting.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(waiting.withLock { $0 })
+            XCTAssertEqual(events.withLock { $0 }, [.cleanup])
+            if cancel {
+                task.cancel()
+                do { _ = try await task.value; XCTFail("Paused scan returned a report") }
+                catch is CancellationError {}
+            } else {
+                control.setPaused(false)
+                let report = try await task.value
+                XCTAssertEqual(events.withLock { $0.filter { $0 == .cleanup }.count }, 1)
+                XCTAssertEqual(report.smart.duplicates?.groups.count, 1)
+            }
+        }
+    }
+
+    func testAdaptiveCheckpointsLimitOnlyBusyOrSlowReads() throws {
+        for busy in [true, false] {
+            let limited = OSAllocatedUnfairLock(initialState: false)
+            let control = CarePacing(busy: { busy }) { _, slow in limited.withLock { $0 = slow } }
+            if !busy { control.observeRead(.milliseconds(40)) }
+            try CarePacing.$current.withValue(control) { try CarePacing.checkpoint() }
+            XCTAssertTrue(limited.withLock { $0 })
+            XCTAssertNil(CarePacing.current)
+        }
+    }
+
     func testQuickReviewExcludesPersonalFilesAndNeverChecksOnline() async throws {
         let home = try prepare()
         let log = home.appending(path: "Library/Logs/old.log")

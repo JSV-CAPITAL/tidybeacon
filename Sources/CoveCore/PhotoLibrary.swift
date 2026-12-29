@@ -186,6 +186,26 @@ public enum PhotoLibrary {
         return (unsupported, unavailable)
     }
 
+    /// Access can narrow without leaving limited mode. Check metadata again before using prior previews.
+    static func changed(_ items: [Item], limited: Bool, progress: (Int) -> Void) throws -> Set<String> {
+        var stale = Set<String>()
+        for start in stride(from: 0, to: items.count, by: 128) {
+            try Task.checkCancellation()
+            guard try limitedAccess() == limited else { throw Problem.access }
+            progress(start)
+            autoreleasepool {
+                let page = items[start..<min(items.endIndex, start + 128)]
+                var missing = Set(page)
+                let current = PHAsset.fetchAssets(withLocalIdentifiers: page.map(\.id), options: nil)
+                for index in 0..<current.count {
+                    if let item = snapshot(current.object(at: index)) { missing.remove(item) }
+                }
+                stale.formUnion(missing.map(\.id))
+            }
+        }
+        return stale
+    }
+
     private struct Transfer {
         var id: PHAssetResourceDataRequestID?
         var data: Data? = Data()

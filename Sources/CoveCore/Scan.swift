@@ -151,7 +151,7 @@ public struct Scanner: Sendable {
                 let files = try walk(root, kind: kind, report: &report, progress: progress)
                 if previewCleanup, kind == .caches || kind == .logs {
                     preview(kind == .caches ? .caches : .logs, SmartCleanup.Entry.files(files))
-                    try Task.checkCancellation()
+                    try CarePacing.checkpoint()
                 }
                 let buckets = Dictionary(grouping: files) { file in
                     file.url.pathComponents[root.pathComponents.count]
@@ -169,7 +169,7 @@ public struct Scanner: Sendable {
                 report.files = files.sorted { $0.allocated > $1.allocated }
             }
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         report.date = Date()
         return report
     }
@@ -194,7 +194,7 @@ public struct Scanner: Sendable {
             result = try Duplicates.find(in: retry ?? files, issue: { coverage.record($0, $1) }) { progress(phase, $0) }
         }
         report.groups = try result.groups.map { files in
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             let protection = kind == .copies ? try Duplicates.protection(in: files) : nil
             if protection == .unavailable { coverage.record(files[0], .metadata) }
             return Group(kind: kind, title: files[0].url.lastPathComponent, files: files, copyProtection: protection)
@@ -212,7 +212,7 @@ public struct Scanner: Sendable {
         } else if result.skipped > 0 {
             report.issues.append("\(result.skipped) files couldn’t be compared.")
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
     }
 
     public func allowed(_ root: URL) -> Bool {
@@ -314,7 +314,7 @@ public struct Scanner: Sendable {
         var stack = [root]
         var found: [FileItem] = []
         while let dir = stack.popLast() {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             guard let parent = readableDirectory(dir, accessDenied: &report.accessDenied), parent.st_dev == base.st_dev else {
                 report.skip("Couldn’t read \(dir.path).")
                 continue
@@ -338,7 +338,7 @@ public struct Scanner: Sendable {
             }) { continue }
             let partialFolder = checkTransfer && Downloads.hasPartialComponent(dir)
             for url in entries {
-                try Task.checkCancellation()
+                try CarePacing.checkpoint()
                 if ignored.contains(url) { report.ignored += 1; continue }
                 report.examined += 1
                 if report.examined.isMultiple(of: 512) { progress(phase, report.examined) }

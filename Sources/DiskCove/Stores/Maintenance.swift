@@ -313,6 +313,9 @@ final class Maintenance {
     var folders: [URL] {
         didSet { defaults.set(folders.map(\.path), forKey: "smartFolders") }
     }
+    var skippedChecks: Set<CareTool> {
+        didSet { defaults.set(skippedChecks.map(\.rawValue).sorted(), forKey: "smartSkippedChecks") }
+    }
     var compareImages: Bool { didSet { defaults.set(compareImages, forKey: "smartImages") } }
     var copySelection: CopySelection {
         didSet { defaults.set(try? JSONEncoder().encode(copySelection), forKey: "smartCopySelection") }
@@ -350,6 +353,8 @@ final class Maintenance {
         folders = (defaults.stringArray(forKey: "smartFolders") ?? [home.appending(path: "Downloads").path])
             .filter { $0.hasPrefix("/") && !$0.contains("\0") }
             .map { URL(filePath: $0, directoryHint: .isDirectory) }
+        skippedChecks = Set((defaults.stringArray(forKey: "smartSkippedChecks") ?? [])
+            .compactMap(CareTool.init(rawValue:))).intersection(CareOptions.standard)
         compareImages = defaults.bool(forKey: "smartImages")
         copySelection = defaults.data(forKey: "smartCopySelection").flatMap {
             try? JSONDecoder().decode(CopySelection.self, from: $0)
@@ -400,10 +405,12 @@ final class Maintenance {
     }
 
     func options(background: Bool) -> CareOptions {
-        CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures,
+        var options = CareOptions(includeMail: !background && mail, includeUpdates: !background && updates, includeIntegrity: signatures,
                     includeMalware: !background && malware,
                     fileFolders: background ? folders.filter { $0.path == home.appending(path: "Downloads").path } : folders,
                     includeSimilar: !background && compareImages, copySelection: copySelection)
+        options.excluded = skippedChecks
+        return options
     }
 
     func start(workspace: Workspace, metrics: Metrics) {

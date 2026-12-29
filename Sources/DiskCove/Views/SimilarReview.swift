@@ -130,7 +130,9 @@ struct PhotoGallery: View {
                 }
             }.font(.callout)
             if let originals {
-                Text(originals.label(group)).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                let spanning = group.first?.batchNumber != group.last?.batchNumber
+                Text(originals.label(group) + (spanning ? " · Across batches" : ""))
+                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 12)], alignment: .leading, spacing: 12) {
                 ForEach(group.indices, id: \.self) { index in
@@ -143,8 +145,8 @@ struct PhotoGallery: View {
                         } label: {
                             PhotoPreview(file: file, large: false)
                         }.buttonStyle(.plain).accessibilityLabel("Compare \(file.name)")
-                        if let asset = file.asset {
-                            Text(originals?.number(asset.id).map { "Exact set \($0)" } ?? "Similar preview only")
+                        if let asset = file.asset, let originals {
+                            Text(originals.description(for: asset.id))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         HStack(spacing: 5) {
@@ -253,8 +255,8 @@ private struct PhotoComparison: View {
                 }
             }
             PhotoPreview(file: file, large: true).id(file.id)
-            if let asset = file.asset {
-                Text(workspace.libraryScan?.originals.number(asset.id).map { "Exact set \($0)" } ?? "Similar preview only")
+            if let asset = file.asset, let originals = workspace.libraryScan?.originals {
+                Text(originals.description(for: asset.id))
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let date = file.date {

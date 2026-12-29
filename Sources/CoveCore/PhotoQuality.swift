@@ -82,20 +82,23 @@ public struct PhotoCandidate: Identifiable, Sendable {
     public let quality: PhotoQuality
     public let id: ID
     public let name: String
+    public let batchNumber: Int?
     public var date: Date? { file?.modified ?? asset?.created }
     public var size: Int64? { file?.allocated ?? asset?.bytes }
     public var protection: String? { asset?.protection }
 
     init(file: FileItem, quality: PhotoQuality) {
         id = .file(file.url)
+        batchNumber = nil
         name = file.url.lastPathComponent
         self.file = file
         asset = nil
         self.quality = quality
     }
 
-    init(asset: PhotoLibrary.Item, quality: PhotoQuality) {
+    init(asset: PhotoLibrary.Item, quality: PhotoQuality, batchNumber: Int = 1) {
         id = .asset(asset.id)
+        self.batchNumber = batchNumber
         name = asset.name
         self.asset = asset
         file = nil
@@ -115,6 +118,48 @@ extension Report {
     }
 }
 
+// Only fingerprints, metadata and quality scores survive between batches. No image data is cached.
+struct PhotoCarry: Sendable {
+    typealias Index = SimilarImages.Index<PhotoCandidate>
+    let index: Index
+    let dropped: Int
+    let droppedMatches: Int
+
+    init(_ source: Index, firstNewGroup: Int, limit: Int = 20_000) {
+        // Preserve the newest anchors first, then whole review groups, then older singletons.
+        var keep = Set<Int>()
+        var remaining = limit
+        var dropped = 0, matched = 0
+        let older = source.groups.indices.prefix(firstNewGroup).reversed()
+        let newest = source.groups.indices.dropFirst(firstNewGroup).reversed()
+        for id in Array(newest) + older.filter({ source.groups[$0].count > 1 }) + older.filter({ source.groups[$0].count == 1 }) {
+            let count = source.groups[id].count
+            if count <= remaining {
+                remaining -= count
+                keep.insert(id)
+            } else {
+                dropped += count
+                if count > 1 { matched += count }
+            }
+        }
+        self.dropped = dropped
+        droppedMatches = matched
+        index = source.retaining(keep) { $0.quality.screenshot }
+    }
+
+    func revalidated(changed: Set<String>) -> (index: Index, excluded: Int) {
+        guard !changed.isEmpty else { return (index, 0) }
+        var excluded = 0
+        var keep = Set<Int>()
+        for (id, group) in index.groups.enumerated() {
+            if group.contains(where: { $0.asset.map { changed.contains($0.id) } ?? true }) {
+                excluded += group.count
+            } else { keep.insert(id) }
+        }
+        return (index.retaining(keep) { $0.quality.screenshot }, excluded)
+    }
+}
+
 public struct LibraryScan: Sendable {
     public let groups: [[PhotoCandidate]]
     public let batch: PhotoLibrary.Batch
@@ -122,7 +167,12 @@ public struct LibraryScan: Sendable {
     public let unsupported: Int
     public let unavailable: Int
     public let lowDetail: Int
-    public var examined: Int { batch.positions.count }
+    private let carry: PhotoCarry
+    public let batchNumber: Int
+    public let evicted: Int
+    public let stale: Int
+    public var leavingReview: Int { carry.droppedMatches }
+    public var examined: Int { batch.positions.upperBound }
     public var skipped: Int { unsupported + unavailable + lowDetail }
     public var limited: Bool { batch.limited }
     public let date = Date()
@@ -132,22 +182,37 @@ public struct LibraryScan: Sendable {
                                       originals: originals, limited: limited)
     }
 
-    public static func scan(dates: Range<Date>? = nil, continuing next: PhotoLibrary.Batch? = nil,
+    public static func scan(dates: Range<Date>? = nil, continuing previous: LibraryScan? = nil,
                             progress: @Sendable (String, Int) -> Void) async throws -> Self {
         progress("Waiting for Photos access", 0)
         let limited = try await PhotoLibrary.requestAccess()
         try Task.checkCancellation()
-        let batch = next ?? PhotoLibrary.Batch.first(dates: dates, limited: limited)
-        guard batch.limited == limited else { throw PhotoLibrary.Problem.access }
-        var index = SimilarImages.Index<PhotoCandidate>()
-        var lowDetail = 0
+        let batch: PhotoLibrary.Batch
+        let batchNumber = (previous?.batchNumber ?? 0) + 1
+        var index = PhotoCarry.Index()
+        var stale = previous?.stale ?? 0
+        if let previous {
+            guard previous.limited == limited else { throw PhotoLibrary.Problem.access }
+            guard let next = previous.batch.next else { throw PhotoLibrary.Problem.changed }
+            batch = next
+            let items = previous.carry.index.groups.flatMap { $0.compactMap(\.asset) }
+            let changed = try PhotoLibrary.changed(items, limited: limited) { progress("Rechecking earlier photos", $0) }
+            let valid = previous.carry.revalidated(changed: changed)
+            stale += valid.excluded
+            index = valid.index
+        } else {
+            batch = PhotoLibrary.Batch.first(dates: dates, limited: limited)
+        }
+        let firstNewGroup = index.groups.count
+        var lowDetail = previous?.lowDetail ?? 0
         let stats = try PhotoLibrary.scan(batch, visit: { item, image in
             guard let fingerprint = SimilarImages.Fingerprint(image, width: item.width, height: item.height) else {
                 lowDetail += 1
                 return
             }
             let quality = PhotoQuality(image, width: item.width, height: item.height, screenshot: item.isScreenshot)
-            index.insert(PhotoCandidate(asset: item, quality: quality), image: fingerprint, screenshot: item.isScreenshot)
+            let candidate = PhotoCandidate(asset: item, quality: quality, batchNumber: batchNumber)
+            index.insert(candidate, image: fingerprint, screenshot: item.isScreenshot)
         }, progress: { checked, total in
             if checked <= 1 || checked.isMultiple(of: 10) || checked == total {
                 progress("Comparing Apple Photos · \(total.formatted()) images", checked)
@@ -156,9 +221,15 @@ public struct LibraryScan: Sendable {
         try Task.checkCancellation()
         let groups = index.groups.filter { $0.count > 1 }
         progress("Checking local originals in matching groups", 0)
-        let originals = try await PhotoOriginals.compare(groups.map { $0.compactMap(\.asset) }, read: PhotoLibrary.original)
+        let originals = try await PhotoOriginals.compare(groups.map { $0.compactMap(\.asset) },
+                                                        continuing: previous?.originals, read: PhotoLibrary.original)
+        let carry = PhotoCarry(index, firstNewGroup: firstNewGroup)
+        try Task.checkCancellation()
         guard try PhotoLibrary.limitedAccess() == limited else { throw PhotoLibrary.Problem.access }
-        return Self(groups: groups, batch: batch, originals: originals, unsupported: stats.unsupported,
-                    unavailable: stats.unavailable, lowDetail: lowDetail)
+        return Self(groups: groups, batch: batch, originals: originals,
+                    unsupported: stats.unsupported + (previous?.unsupported ?? 0),
+                    unavailable: stats.unavailable + (previous?.unavailable ?? 0), lowDetail: lowDetail,
+                    carry: carry, batchNumber: batchNumber,
+                    evicted: (previous?.evicted ?? 0) + (previous?.carry.dropped ?? 0), stale: stale)
     }
 }

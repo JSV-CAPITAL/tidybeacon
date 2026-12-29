@@ -34,7 +34,7 @@ public struct SmartReport: Sendable {
             var files = [FileItem]()
             var keepers = [URL: FileItem]()
             for group in groups where group.kind == kind {
-                try Task.checkCancellation()
+                try CarePacing.checkpoint()
                 if kind == .copies {
                     // Keep installers in their own review, even if an identical file has a different extension.
                     guard !group.files.contains(where: { Downloads.category(of: $0) == .installers }),
@@ -82,49 +82,56 @@ extension Scanner {
     func smartScan(fileFolders: [URL]?, includeSimilar: Bool, copySelection: CopySelection, previous: SmartReport?, tools: Set<CareTool>,
                    previewCleanup: Bool = false, completed: (CareCheck) throws -> Void = { _ in },
                    progress: @Sendable (String, Int) -> Void) throws -> SmartReport {
-        try Task.checkCancellation()
-        if let previous, tools.isDisjoint(with: [.cleanup, .files, .developer]) { return previous }
+        try CarePacing.checkpoint()
+        let readingFolders = !tools.isDisjoint(with: CareTool.folderChecks)
+        if let previous, !readingFolders, tools.isDisjoint(with: [.cleanup, .developer]) { return previous }
         let roots = fileFolders ?? [downloadsRoot]
         let cleanup: Report
-        if let previous, !tools.contains(.cleanup) {
-            cleanup = previous.cleanup
+        if !tools.contains(.cleanup) {
+            cleanup = previous?.cleanup ?? Report(scope: .cleanup, home: home)
         } else {
             let installers = roots.contains {
                 $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
             }
             cleanup = try scan(.cleanup, includeInstallers: installers, previewCleanup: previewCleanup, progress: progress)
             try completed(.cleanup(cleanup, installers: installers))
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
         }
         let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
         var duplicates: Report?, similar: Report?
         var count = 0
         var bytes: Int64 = 0
-        if let previous, !tools.contains(.files) {
+        if !readingFolders, let previous {
             inventory = (previous.files, previous.downloads, previous.coverage)
             duplicates = previous.duplicates
             similar = previous.similar
             (count, bytes) = previous.largeOrOld
+        } else if !readingFolders {
+            inventory = (nil, nil, [])
         } else {
             // A failed retry must clear the previous comparison and its suggested extra copies.
             inventory = try fileInventory(roots, progress: progress)
             if let files = inventory.files, let root = files.roots.first {
-                for file in files.files {
-                    try Task.checkCancellation()
-                    if FileQuery.Filter.candidates.includes(file, on: files.date) {
-                        count += 1
-                        bytes += file.allocated
+                if tools.contains(.files) {
+                    for file in files.files {
+                        try CarePacing.checkpoint()
+                        if FileQuery.Filter.candidates.includes(file, on: files.date) {
+                            count += 1
+                            bytes += file.allocated
+                        }
                     }
+                    try completed(.files(files, count: count, bytes: bytes))
+                    try CarePacing.checkpoint()
                 }
-                try completed(.files(files, count: count, bytes: bytes))
-                try Task.checkCancellation()
-                var copies = try comparison(files, scope: .duplicates(root), retrying: previous?.duplicates, progress: progress)
-                copies.duplicateCoverage?.requestedRoots = roots
-                copies.copySelection = copySelection
-                duplicates = copies
-                try completed(.duplicates(copies))
-                try Task.checkCancellation()
-                if includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
+                if tools.contains(.duplicates) {
+                    var copies = try comparison(files, scope: .duplicates(root), retrying: previous?.duplicates, progress: progress)
+                    copies.duplicateCoverage?.requestedRoots = roots
+                    copies.copySelection = copySelection
+                    duplicates = copies
+                    try completed(.duplicates(copies))
+                    try CarePacing.checkpoint()
+                }
+                if tools.contains(.similar), includeSimilar { similar = try comparison(files, scope: .similar(root), progress: progress) }
             }
         }
         let xcode: (items: [ToolItem], skipped: Int)
@@ -136,15 +143,15 @@ extension Scanner {
             catch is CancellationError { throw CancellationError() }
             catch { xcode = ([], 1) }
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         let suggestions = try [
             SmartReport.Suggestion(.caches, groups: cleanup.groups),
             SmartReport.Suggestion(.logs, groups: cleanup.groups),
             SmartReport.Suggestion(.copies, groups: duplicates?.groups ?? [], copySelection: copySelection)
         ].filter { !$0.files.isEmpty }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,
-                           files: inventory.files, downloads: inventory.downloads, duplicates: duplicates, similar: similar,
+                           files: readingFolders && !tools.contains(.files) ? nil : inventory.files, downloads: inventory.downloads, duplicates: duplicates, similar: similar,
                            xcode: xcode.items, xcodeSkipped: xcode.skipped, date: previous?.date ?? .now,
                            largeOrOld: (count, bytes))
     }
@@ -191,7 +198,7 @@ extension Scanner {
         let phase = roots.count == 1 && roots.first?.path == downloadsRoot.path ? "Reading Downloads" : "Reading selected folders"
         // Visit parents before children. Check folder identity too, for alternate casing on APFS.
         for requested in roots.sorted(by: { $0.pathComponents.count < $1.pathComponents.count }) {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             let root = requested.hasDirectoryPath ? requested : requested.appendingPathComponent("", isDirectory: true)
             guard seen.insert(root).inserted else { continue }
             var part = Report(scope: .files(root), home: home)

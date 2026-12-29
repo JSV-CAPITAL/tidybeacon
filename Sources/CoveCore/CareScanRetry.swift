@@ -15,10 +15,12 @@ public extension CareTool {
 enum CareRetryError: LocalizedError {
     case settingsChanged
     case disabled
+    case empty
 
     var errorDescription: String? {
         switch self {
         case .settingsChanged: "Scan settings changed. Start a new Smart Scan."
+        case .empty: "Choose at least one check in Scan Options for this scan."
         case .disabled: "This check was off. Enable it and start a new Smart Scan."
         }
     }
@@ -46,10 +48,18 @@ extension CareReport {
         guard !picks.isEmpty, !options.isQuick, sections.allSatisfy({ $0.home == smart.cleanup.home }) else { return [:] }
         let matches = matchingPicks(picks, from: sections)
         guard let plan = cleanup.plan(selecting: Set(matches.keys)), !plan.conflicts(with: ignored) else { return [:] }
-        let scanner = Scanner(home: smart.cleanup.home)
+        return try Self.recheckPreview(matches, sections: plan.sections, home: smart.cleanup.home,
+                                       ignored: ignored, browsers: browsers, isRunning: isRunning)
+    }
+
+    public static func recheckPreview(_ picks: [URL: Int64], sections: [SmartCleanup.Section], home: URL,
+                                      ignored: IgnoreList, browsers: BrowserStorage,
+                                      isRunning: (String) -> Bool) throws -> [URL: Int64] {
+        guard !picks.isEmpty else { return [:] }
+        let scanner = Scanner(home: home)
         var result = [URL: Int64]()
-        for section in plan.sections {
-            for entry in section.items {
+        for section in sections where section.home == home {
+            for entry in section.items where picks[entry.url] == entry.bytes && !ignored.overlaps(entry.url) {
                 try Task.checkCancellation()
                 switch section.id {
                 case .caches, .logs:

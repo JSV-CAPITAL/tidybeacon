@@ -16,21 +16,54 @@ struct ScanOptions: View {
                         Button("Done") { open = false }.keyboardShortcut(.defaultAction)
                     }
                     Picker("Options", selection: $locations) {
-                        Text("File locations").tag(true)
-                        Text("Other checks").tag(false)
+                        Text("Checks").tag(0)
+                        Text("File locations").tag(1)
+                        Text("Optional checks").tag(2)
                     }.pickerStyle(.segmented).labelsHidden()
                     ScrollView {
-                        if locations { ScanFolders(workspace: workspace) }
+                        if locations == 0 { standard }
+                        else if locations == 1 { ScanFolders(workspace: workspace) }
                         else { checks }
                     }
                     Divider()
-                    Text("Settings are saved on this Mac. Quick Scan uses only its five local checks.")
+                    Text("Settings stay on this Mac. Changes apply to future scans.")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(22).frame(width: 482, height: 515)
             }
     }
 
-    @State private var locations = true
+    @State private var locations = 0
+
+    private var standard: some View {
+        let maintenance = workspace.maintenance
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Quick Scan uses the marked local checks. Deep and scheduled scans also use the remaining enabled checks within their allowed locations.")
+                .foregroundStyle(.secondary)
+            ForEach(CareCategory.allCases) { category in
+                Text(category.rawValue).font(.headline)
+                ForEach(CareTool.allCases.filter { $0.category == category && CareOptions.standard.contains($0) }, id: \.self) { tool in
+                    HStack {
+                        Toggle(tool.rawValue, isOn: Binding(get: { !maintenance.skippedChecks.contains(tool) },
+                            set: { enabled in
+                                if enabled { maintenance.skippedChecks.remove(tool) }
+                                else { maintenance.skippedChecks.insert(tool) }
+                            }))
+                        Spacer()
+                        if CareOptions.quick.enabledChecks.contains(tool) {
+                            Label("Quick", systemImage: "bolt").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if CareOptions.quick.enabledChecks.isSubset(of: maintenance.skippedChecks) {
+                Text("Quick Scan needs at least one enabled Quick check.").foregroundStyle(.orange)
+            }
+            Text("Startup checks and enabled helpers share a list. File checks share one folder inventory. Each runs only the analyses you choose.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button("Restore standard checks") { maintenance.skippedChecks = [] }.disabled(maintenance.skippedChecks.isEmpty)
+        }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(2)
+    }
+
     private var checks: some View {
         @Bindable var maintenance = workspace.maintenance
         return VStack(alignment: .leading, spacing: 12) {

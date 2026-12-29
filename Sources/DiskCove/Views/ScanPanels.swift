@@ -217,7 +217,7 @@ private struct DeepProgress: View {
                 Text("\(workspace.previewPicks.count.formatted()) marked").monospacedDigit()
                 Button("Clear") { workspace.clearPreview() }.disabled(workspace.previewPicks.isEmpty || workspace.recheckingPreview)
             }
-            Text("Mark items while other checks finish. Final results drop overlaps and recheck your choices. You’ll confirm before anything moves.")
+            Text(workspace.resumeNotice ?? "Mark items while other checks finish. Final results drop overlaps and recheck your choices. You’ll confirm before anything moves.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
@@ -308,6 +308,16 @@ struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var scanGuidance: String {
+        if workspace.deepPaused {
+            if workspace.recheckingPreview { return "Rechecking marked files before resuming…" }
+            return workspace.deepWaiting ? "Paused. Keep TidyBeacon open to resume with these choices."
+                : "Pausing at the next checkpoint. The current request may need to finish."
+        }
+        if workspace.deepLimited { return "Slowing down while your Mac is busy or conserving power. All selected checks still run." }
+        return "You can switch views while this scan runs. Scanning leaves files in place."
+    }
+
     private var activeStep: CareCategory? {
         guard workspace.busy == .overview else { return nil }
         switch workspace.phase {
@@ -385,7 +395,7 @@ struct ProgressPanel: View {
                     Text("Keep TidyBeacon open until this finishes.").foregroundStyle(.secondary)
                 }
             } else {
-                Text("You can switch views while this scan runs. Scanning leaves files in place.")
+                Text(scanGuidance)
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if workspace.manualScanID != nil {
                     if let saved = workspace.maintenance.protection.checkpoint {
@@ -396,6 +406,10 @@ struct ProgressPanel: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 HStack {
+                    if !workspace.deepChecks.isEmpty {
+                        Button(workspace.deepPaused ? "Resume Deep Scan" : "Pause Deep Scan") { workspace.toggleDeepPause() }
+                            .disabled(workspace.recheckingPreview)
+                    }
                     if workspace.continuingDeepScan {
                         Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
                             .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
