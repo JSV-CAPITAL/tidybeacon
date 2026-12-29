@@ -81,8 +81,8 @@ struct ContentView: View {
             CareFileReview(workspace: workspace, review: review)
         }
         .sheet(isPresented: $workspace.reviewingPhotos) {
-            if let scan = workspace.libraryScan {
-                LibraryConfirmation(workspace: workspace, scan: scan, ids: workspace.libraryPicks)
+            if let scan = workspace.libraryScan, let review = workspace.photoReview {
+                LibraryConfirmation(workspace: workspace, scan: scan, review: review)
             }
         }
         .sheet(isPresented: $workspace.settingGoal) {

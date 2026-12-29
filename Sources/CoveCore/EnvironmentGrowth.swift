@@ -86,7 +86,9 @@ struct EnvironmentSnapshot: Codable, Sendable {
 
 // The after-quit record must never contain resource names or paths.
 struct BackgroundResources: Codable, Sendable {
-    static let limit = 16
+    static let limit = 32
+    // Retain a wider comparison pool until the low point is known.
+    static let pool = EnvironmentSnapshot.limit
     struct Entry: Codable, Sendable {
         let id: Data
         let bytes: Int64
@@ -94,8 +96,8 @@ struct BackgroundResources: Codable, Sendable {
     let folder: TrackedFolder
     let root: Stamp
     let date: Date
-    let partial: Bool
-    let entries: [Entry]
+    private(set) var partial: Bool
+    private(set) var entries: [Entry]
 
     static func key(_ id: EnvironmentSnapshot.Identity) -> Data {
         let value = "\(id.device):\(id.inode):\(id.birth):\(id.nanos)"
@@ -108,7 +110,7 @@ struct BackgroundResources: Codable, Sendable {
         self.date = date
         var seen = Set<Data>()
         let sorted = snapshot.entries.sorted { $0.bytes == $1.bytes ? $0.name < $1.name : $0.bytes > $1.bytes }
-        entries = sorted.prefix(Self.limit).compactMap { entry in
+        entries = sorted.prefix(Self.pool).compactMap { entry in
             let id = Self.key(entry.identity)
             guard seen.insert(id).inserted else { return nil }
             return Entry(id: id, bytes: entry.bytes)
@@ -116,9 +118,15 @@ struct BackgroundResources: Codable, Sendable {
         self.partial = partial || snapshot.partial || entries.count != sorted.count
     }
 
+    mutating func retain(_ ids: Set<Data>) {
+        let count = entries.count
+        entries.removeAll { !ids.contains($0.id) }
+        partial = partial || entries.count != count
+    }
+
     func valid(for inbox: AlertInbox, at endpoint: Date) -> Bool {
         inbox.detailedFolders.contains(folder) && folder.managed && inbox.folderRoots?[folder] == root &&
-            (0...20).contains(date.timeIntervalSince(endpoint)) && entries.count <= Self.limit &&
+            (0...20).contains(date.timeIntervalSince(endpoint)) && entries.count <= Self.pool &&
             entries.allSatisfy { $0.bytes >= 0 && $0.id.count == 16 } &&
             Set(entries.map(\.id)).count == entries.count &&
             (entries.isEmpty || CleanupOutcome.total(entries.map { Optional($0.bytes) }) != nil)

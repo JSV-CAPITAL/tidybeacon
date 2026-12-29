@@ -73,7 +73,7 @@ final class SmartCleanupTests: XCTestCase {
         let excluded = try XCTUnwrap(cleanup.sections.last?.items.last)
         var rules = IgnoreList()
         rules.insert(excluded.url)
-        var index = try await CareReviewIndex(sections: [pages[0]], ignoring: rules)
+        let index = try await CareReviewIndex(sections: [pages[0]], ignoring: rules)
         let selected = [first.url: first.bytes]
         let initial = try await index.review(.init(), picks: selected, anchor: first.url)
         XCTAssertEqual(initial.offset, 0)
@@ -93,6 +93,64 @@ final class SmartCleanupTests: XCTestCase {
         XCTAssertTrue(empty.rows.isEmpty)
         XCTAssertEqual(empty.hidden, 1)
         XCTAssertNil(empty.offset)
+    }
+
+    func testLiveReviewMergesSortedPagesAndRetainsStableTiesAcrossEdits() async throws {
+        let home = try fixture()
+        func page(_ directory: String, _ names: [String]) throws -> SmartCleanup.Section {
+            let root = home.appending(path: "Library/Logs/\(directory)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let files = try names.map { name in
+                let url = root.appending(path: name)
+                try Data(repeating: 1, count: 4096).write(to: url)
+                return try XCTUnwrap(FileItem.capture(url))
+            }
+            let items = SmartCleanup.Entry.files(files)
+            return .init(id: .logs, items: items, bytes: items.reduce(0) { $0 + $1.bytes }, home: home)
+        }
+        let first = try page("One Café", ["Session 20", "Other", "Session 1"])
+        let second = try page("Two Cafe", ["Session 20", "Session 3"])
+        let all = [first, second]
+        let anchor = first.items[0]
+        let hidden = first.items[1]
+        let selected = [anchor.url: anchor.bytes, hidden.url: hidden.bytes]
+        for order in CareReviewIndex.Order.allCases {
+            let index = CareReviewIndex(ignoring: .init())
+            let prior = try await index.review(.init(search: "sé", order: order), picks: selected,
+                                               anchor: anchor.url, including: [first])
+            let query = CareReviewIndex.Filter(category: .logs, search: " SESSION ", order: order)
+            let merged = try await index.review(query, picks: selected, anchor: anchor.url, including: all)
+            let reference = try await CareReviewIndex(sections: all, ignoring: .init())
+            let expected = try await reference.results(for: query)
+            XCTAssertEqual(merged.rows.map(\.id), expected.map(\.id))
+            XCTAssertEqual(merged.rows.count, 4)
+            XCTAssertEqual(merged.hidden, 1)
+            let oldRow = prior.rows[try XCTUnwrap(prior.offset)]
+            XCTAssertTrue(merged.rows[try XCTUnwrap(merged.offset)] === oldRow)
+            if order == .name {
+                XCTAssertEqual(merged.rows.map(\.id), [first.items[2], second.items[1], anchor, second.items[0]].map(\.url))
+            }
+            let broadened = try await index.results(for: .init(search: "cafe/", order: order))
+            XCTAssertEqual(broadened.count, 5)
+            let erased = try await index.review(.init(), picks: selected, anchor: nil, including: all)
+            XCTAssertEqual(erased.hidden, 0)
+            XCTAssertEqual(erased.rows.map(\.id), all.flatMap(\.items).map(\.url))
+        }
+    }
+
+    func testCancelledLiveSearchCanResumeOnTheSameIndex() async throws {
+        let (_, cleanup) = try prepare()
+        let index = CareReviewIndex(ignoring: .init())
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await index.review(.init(order: .name), picks: [:], anchor: nil, including: cleanup.sections)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled search should not publish results")
+        } catch is CancellationError {}
+        let fresh = try await index.review(.init(), picks: [:], anchor: nil, including: cleanup.sections)
+        XCTAssertEqual(fresh.rows.map(\.id), cleanup.sections.flatMap(\.items).map(\.url))
     }
 
     func testSmartRetryOnlyRefreshesSkippedToolItems() throws {

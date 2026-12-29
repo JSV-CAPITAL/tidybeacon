@@ -206,7 +206,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
 
     func sampleFolder(_ folder: TrackedFolder, home: URL, ignoring rules: IgnoreList, sample: Date,
                       started: Date, preflight: Bool = false, subfolder: URL? = nil, entryLimit: Int = 50_000,
-                      budget: Duration = .seconds(4),
+                      budget: Duration = .seconds(4), pass: FolderSurvey.Pass? = nil,
                       detail: ((BackgroundResources) -> Void)? = nil) throws -> StorageTrend.Measurement {
         typealias Issue = SpaceInventory.CoverageIssue
         try Task.checkCancellation()
@@ -240,28 +240,31 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         if let pinned, !TrashRecovery.sameObject(pinned, root) { throw Issue.replaced }
         guard root.st_uid == getuid(), root.st_dev == directoryInfo(home)?.st_dev,
               root.st_flags & UInt32(SF_DATALESS) == 0 else { throw Issue.unsupported }
-        let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: deadline)
+        let limit = SpaceInventory.AggregateLimit(root: Stamp(root), entries: entryLimit, deadline: deadline, pass: pass)
         let inventory: SpaceInventory
         let tracking = !preflight && detail != nil && detailedFolders.contains(folder) ? folder : nil
         func record(_ resources: EnvironmentSnapshot?, partial: Bool, end: Date) throws {
-            guard let tracking, let resources, let detail else { return }
             try Task.checkCancellation()
             guard began <= end, end.timeIntervalSince(started) <= 20 else { throw Issue.unaligned }
-            guard directoryInfo(url).map(Stamp.init) == limit.root else { throw Issue.changed }
+            guard directoryInfo(url).map(Stamp.init) == limit.root,
+                  directoryInfo(preset).map(Stamp.init) == Stamp(parent) else { throw Issue.changed }
+            guard let tracking, let resources, let detail else { return }
             detail(BackgroundResources(tracking, root: pinned ?? limit.root, snapshot: resources,
-                                       date: sample + end.timeIntervalSince(started), partial: partial))
+                                       date: sample + end.timeIntervalSince(started),
+                                       partial: partial || pass?.resumed == true))
         }
         do {
             inventory = try SpaceInventory(url, home: home, rules: rules, aggregate: limit, tracking: tracking) { _, _ in }
         } catch let failure as SpaceInventory.PartialAggregate {
             try record(failure.resources, partial: true, end: .now)
             throw failure.issue
+        } catch let issue as Issue {
+            if pass?.survey.batch != nil { try record(nil, partial: true, end: .now) }
+            throw issue
         } catch SpaceInventory.Failure.changed { throw Issue.changed }
         catch is SpaceInventory.Failure { throw Issue.inaccessible }
         try Task.checkCancellation()
         let end = Date.now
-        guard directoryInfo(url).map(Stamp.init) == limit.root, directoryInfo(preset).map(Stamp.init) == Stamp(parent)
-        else { throw Issue.changed }
         let expired = ContinuousClock.now > deadline
         try record(inventory.resources, partial: expired || inventory.protected > 0 || inventory.skipped > 0 ||
                     inventory.ignored > 0, end: end)
@@ -269,7 +272,10 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         guard inventory.protected == 0 else { throw Issue.unsupported }
         guard inventory.skipped == 0 else { throw Issue.inaccessible }
         guard !expired else { throw Issue.timeLimit }
-        guard began <= end, end.timeIntervalSince(started) <= 20 else { throw Issue.unaligned }
+        if let pass, pass.resumed {
+            try pass.finish()
+            throw Issue.multiPass
+        }
         return StorageTrend.Measurement(folder: target, date: sample + end.timeIntervalSince(started),
                                         bytes: inventory.measured, root: preflight ? limit.root : pinned ?? limit.root,
                                         started: sample + began.timeIntervalSince(started))

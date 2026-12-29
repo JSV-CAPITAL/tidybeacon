@@ -42,6 +42,7 @@ public struct StorageTimeline: Sendable {
         public private(set) var event: Event
         private let fingerprint: Data
         private let reserveBytes: Int64
+        public private(set) var reserveMinutes: Double?
         public private(set) var measuredFolders: Set<TrackedFolder>?
         fileprivate var totals: [StorageTrend.Measurement]?
         private(set) var resources: [BackgroundResources]?
@@ -64,13 +65,32 @@ public struct StorageTimeline: Sendable {
             for start in resources where start.date <= id + 20 {
                 guard let low = resources.first(where: { $0.folder == start.folder && $0.root == start.root &&
                     $0.date >= event.low.date }) else { continue }
-                for item in low.entries {
-                    guard let prior = start.entries.first(where: { $0.id == item.id }) else { continue }
-                    rows.append(.init(token: item.id, folder: low.folder, before: prior.bytes, low: item.bytes,
-                                      from: start.date, to: low.date))
+                var prior = [Data: Int64]()
+                for item in start.entries { prior[item.id] = item.bytes }
+                let changes = low.entries.compactMap { item -> ManagedChange? in
+                    guard let bytes = prior[item.id] else { return nil }
+                    return ManagedChange(token: item.id, folder: low.folder, before: bytes, low: item.bytes,
+                                         from: start.date, to: low.date)
                 }
+                rows.append(contentsOf: changes.sorted(by: Self.ranked).prefix(BackgroundResources.limit))
             }
-            return rows.sorted { $0.change == $1.change ? $0.id < $1.id : $0.change > $1.change }
+            return rows.sorted(by: Self.ranked)
+        }
+
+        private static func ranked(_ a: ManagedChange, _ b: ManagedChange) -> Bool {
+            a.change == b.change ? a.id < b.id : a.change > b.change
+        }
+
+        // A later low can change the ranking. Only compact the preceding interval
+        // when opening another, bounding retained history independently of pool size.
+        private mutating func compactResources() {
+            guard var samples = resources else { return }
+            let keep = Dictionary(grouping: managedChanges, by: \.folder)
+            for i in samples.indices {
+                let ids = (keep[samples[i].folder] ?? []).map(\.token)
+                samples[i].retain(Set(ids))
+            }
+            resources = samples
         }
 
         public var managedPartial: Bool {
@@ -143,7 +163,8 @@ public struct StorageTimeline: Sendable {
         }
 
         var valid: Bool {
-            event.valid && event.rapid && event.observedWrites == nil && fingerprint.count == 32 &&
+            event.valid && (event.rapid || reserveMinutes != nil) &&
+            reserveMinutes.map { $0 > 0 && $0 <= 60 } != false && event.observedWrites == nil && fingerprint.count == 32 &&
             (600...1800).contains(warningDate.timeIntervalSince(event.start.date)) &&
             warningDate <= event.low.date && reserveBytes > 0
         }
@@ -185,9 +206,10 @@ public struct StorageTimeline: Sendable {
             }
             interrupt(&drops)
             guard warning else { return }
-            let event = Event(start: before, rapid: true, low: latest, last: latest)
+            if !drops.isEmpty { drops[0].compactResources() }
+            let event = Event(start: before, rapid: disk.rapid, low: latest, last: latest)
             drops.insert(Self(warningDate: latest.date, event: event, fingerprint: disk.fingerprint,
-                              reserveBytes: reserve.bytes), at: 0)
+                              reserveBytes: reserve.bytes, reserveMinutes: disk.reserveMinutes), at: 0)
             if drops.count > 32 { drops.removeLast() }
         }
     }

@@ -1,10 +1,37 @@
 import SwiftUI
 import CoveCore
 
+private struct CareLabels: Sendable {
+    let path: String
+    let size: String
+    let details: String
+    let keeper: String?
+
+    init(_ row: CareReviewIndex.Row) {
+        path = shortPath(row.id)
+        size = bytes(row.item.bytes)
+        details = [row.section.id.rawValue, row.source == row.item.title ? nil : row.source,
+                   row.modified?.formatted(date: .abbreviated, time: .omitted) ?? "Date unknown"]
+            .compactMap { $0 }.joined(separator: " · ")
+        keeper = row.item.keeper.map { shortPath($0.url) }
+    }
+
+    // Keep formatted labels for just the current, previous and next page. No file reads or permission checks.
+    static func prepare(_ rows: ArraySlice<CareReviewIndex.Row>, using cached: [URL: Self]) async -> [URL: Self] {
+        var labels = [URL: Self]()
+        for row in rows {
+            if Task.isCancelled { return [:] }
+            labels[row.id] = cached[row.id] ?? Self(row)
+        }
+        return labels
+    }
+}
+
 @MainActor @Observable
 final class CareFileSession: Identifiable {
     let id = UUID()
     @ObservationIgnored private(set) var sections: [SmartCleanup.Section]
+    private(set) var categories: [SmartCleanup.Category]
     let options: CareOptions
     private(set) var date: Date?
     private(set) var selection: Workspace.PreviewSelection
@@ -19,7 +46,10 @@ final class CareFileSession: Identifiable {
     @ObservationIgnored private var index: CareReviewIndex?
     @ObservationIgnored private var indexed = 0
     @ObservationIgnored private var restoring = true
-    var ready: Bool { applied == filter }
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var labels = [URL: CareLabels]()
+    var ready: Bool { !stopped && applied == filter }
     var size: Int { SmartCleanup.Section.pageSize }
     var pages: Int { max(1, (matches.count + size - 1) / size) }
     var visible: ArraySlice<CareReviewIndex.Row> { matches.dropFirst(page * size).prefix(size) }
@@ -27,6 +57,7 @@ final class CareFileSession: Identifiable {
     init(sections: [SmartCleanup.Section], options: CareOptions, picks: [URL: Int64], date: Date?,
          position: CareDraft.Position = .init()) {
         self.sections = sections
+        categories = Self.categories(in: sections)
         self.options = options
         self.date = date
         self.selection = .init(picks)
@@ -38,7 +69,49 @@ final class CareFileSession: Identifiable {
     func append(_ section: SmartCleanup.Section) {
         guard date == nil else { return }
         sections.append(section)
+        if !categories.contains(section.id) { categories.append(section.id) }
     }
+
+    private static func categories(in sections: [SmartCleanup.Section]) -> [SmartCleanup.Category] {
+        var seen = Set<SmartCleanup.Category>()
+        return sections.compactMap { seen.insert($0.id).inserted ? $0.id : nil }
+    }
+
+    fileprivate func label(for row: CareReviewIndex.Row) -> CareLabels {
+        labels[row.id] ?? CareLabels(row)
+    }
+
+    fileprivate func preparePages() async {
+        let first = max(0, page - 1) * size
+        let last = min(matches.count, (page + 2) * size)
+        let start = date
+        let next = await CareLabels.prepare(matches[first..<last], using: labels)
+        guard !Task.isCancelled, start == date, ready else { return }
+        labels = next
+    }
+
+    /// A replacement request cancels and joins the old one, including any download metadata read.
+    func run(_ operation: @escaping @MainActor () async -> Void) async {
+        guard !stopped, !Task.isCancelled else { return }
+        let previous = worker
+        previous?.cancel()
+        let next = Task {
+            await previous?.value
+            if !Task.isCancelled { await operation() }
+        }
+        worker = next
+        await withTaskCancellationHandler {
+            await next.value
+        } onCancel: { next.cancel() }
+        if worker == next { worker = nil }
+    }
+
+    func stop() {
+        stopped = true
+        worker?.cancel()
+    }
+
+    func waitForWorker() async { await worker?.value }
 
     var currentPosition: CareDraft.Position {
         .init(category: filter.category, search: filter.search, sort: filter.order.rawValue,
@@ -50,11 +123,13 @@ final class CareFileSession: Identifiable {
         let dropped = selection.count - kept.count
         notice = dropped == 0 ? "Scan complete. Marks rechecked. Review your choices before confirming."
             : "Scan complete. Cleared \(dropped) changed or ineligible marks. Review the remaining choices."
-        position = currentPosition
+        position = ready ? currentPosition : .init()
         selection = .init(kept)
         date = report.date
         sections = report.cleanup.sections
-        matches = []
+        categories = Self.categories(in: sections)
+        // Each displayed row keeps its original section until the validated results replace it.
+        labels = [:]
         applied = nil
         index = nil
         indexed = 0
@@ -66,28 +141,27 @@ final class CareFileSession: Identifiable {
         let start = date
         let end = sections.count
         guard !ready || end > indexed else { return }
-        var next: CareReviewIndex
-        if var existing = index {
-            if end > indexed { try await existing.append(sections[indexed..<end]) }
-            next = existing
-        } else {
-            next = try await CareReviewIndex(sections: sections, ignoring: rules)
-        }
         try Task.checkCancellation()
-        guard start == date, request == filter else { return }
+        guard !stopped, request == filter else { return }
+        let next = index ?? CareReviewIndex(ignoring: rules)
+        index = next
         let anchor = restoring ? position.anchor : ready ? currentPosition.anchor : nil
-        let result = try await next.review(request, picks: selection.picks, anchor: anchor)
+        let result = try await next.review(request, picks: selection.picks, anchor: anchor, including: sections)
         try Task.checkCancellation()
-        guard start == date, request == filter else { return }
+        guard !stopped, start == date, request == filter else { return }
+        if ready && matches.count == result.rows.count {
+            indexed = end
+            return
+        }
         // Don't jump back to an outdated anchor if the user scrolled during sorting.
         if ready && anchor != currentPosition.anchor { return }
+        let changedFilter = !restoring && !ready
         let previousPage = restoring ? position.page : ready ? page : 0
-        index = next
         indexed = end
         matches = result.rows
         hiddenCount = result.hidden
         page = min(pages - 1, result.offset.map { $0 / size } ?? previousPage)
-        top = result.offset == nil ? nil : anchor
+        top = changedFilter ? visible.first?.id : result.offset == nil ? nil : anchor
         restoring = false
         applied = request
     }
@@ -113,6 +187,13 @@ struct CareFileReview: View {
         let paused: Bool
     }
 
+    private struct Window: Equatable {
+        let request: Request
+        let page: Int
+        let count: Int
+        let ready: Bool
+    }
+
     @State private var issue: String?
     @State private var confirmHidden = false
     @State private var protection = false
@@ -127,9 +208,8 @@ struct CareFileReview: View {
         review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan
     }
     private var categories: [SmartCleanup.Category] {
-        var seen = Set<SmartCleanup.Category>()
-        var result = review.sections.map(\.id).filter { seen.insert($0).inserted }
-        if let saved = review.filter.category, !seen.contains(saved) { result.append(saved) }
+        var result = review.categories
+        if let saved = review.filter.category, !result.contains(saved) { result.append(saved) }
         return result
     }
 
@@ -138,6 +218,10 @@ struct CareFileReview: View {
             HStack {
                 Text("Review cleanup files").font(.title2.bold())
                 Spacer()
+                if !review.ready && !review.matches.isEmpty && !workspace.stoppingSmartScan && issue == nil {
+                    Label("Updating results…", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)
+                }
                 Button("Protected items") { protection = true }.popover(isPresented: $protection) {
                     protectionNotes.frame(width: 335, alignment: .leading).padding()
                 }
@@ -149,7 +233,7 @@ struct CareFileReview: View {
                         : "Scanning · Results may change. All marks will be checked again.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel Scan") { workspace.cancel() }
+                    Button(workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
                         .disabled(workspace.stoppingSmartScan)
                         .help("Stop the scan and discard early choices.")
                 }
@@ -167,9 +251,9 @@ struct CareFileReview: View {
                     ForEach(CareReviewIndex.Order.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.labelsHidden().fixedSize()
                 Button("Reset") { review.filter = .init() }
-            }
+            }.disabled(workspace.stoppingSmartScan)
             if let issue { Text(issue).foregroundStyle(.orange) }
-            if review.ready {
+            if review.ready || !review.matches.isEmpty {
                 pageControls.disabled(!ready)
                 if review.matches.isEmpty {
                     ContentUnavailableView("No matches", systemImage: "magnifyingglass",
@@ -177,9 +261,8 @@ struct CareFileReview: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            let sections = review.sections
                             ForEach(review.visible) { row in
-                                resultRow(row, in: sections[row.section]).disabled(!ready).overlay(alignment: .bottom) { Divider() }
+                                resultRow(row).disabled(!ready).overlay(alignment: .bottom) { Divider() }
                             }
                         }.scrollTargetLayout()
                     }
@@ -193,7 +276,7 @@ struct CareFileReview: View {
                 Spacer()
             }
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(workspace.stoppingSmartScan)
                 Button("Save Draft…") { save(confirm: false) }.disabled(!ready)
                 if saving { ProgressView().controlSize(.small) }
                 if let savedUntil {
@@ -207,7 +290,7 @@ struct CareFileReview: View {
             }
         }
         .frame(width: 742, height: 498).padding(20)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || workspace.stoppingSmartScan)
         .disabled(saving)
         .alert(previous == nil ? "Save this review for seven days?" : "Replace the saved Smart Care review?",
                isPresented: $confirmingSave) {
@@ -222,7 +305,10 @@ struct CareFileReview: View {
         } message: {
             Text("\(review.hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
         }
-        .task(id: request) { await update(request) }
+        .task(id: request) { [request] in await review.run { await update(request) } }
+        .task(id: Window(request: request, page: review.page, count: review.matches.count, ready: ready)) {
+            if ready { await review.preparePages() }
+        }
     }
 
     private var request: Request {
@@ -274,14 +360,16 @@ struct CareFileReview: View {
     }
 
     private func changePage(_ delta: Int) {
+        guard ready else { return }
         workspace.interactingWithPreview()
         review.page = min(max(review.page + delta, 0), review.pages - 1)
         review.top = review.visible.first?.id
     }
 
-    private func resultRow(_ row: CareReviewIndex.Row, in section: SmartCleanup.Section) -> some View {
+    private func resultRow(_ row: CareReviewIndex.Row) -> some View {
         let file = row.item
         let session = selection
+        let labels = review.label(for: row)
         return HStack {
             Toggle(isOn: Binding(get: { session[file.url] != nil }, set: { value in
                 guard ready, selection === session, review.visible.contains(where: { $0.id == file.url }) else { return }
@@ -290,18 +378,16 @@ struct CareFileReview: View {
             })) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.title).fontWeight(.medium)
-                    Text(shortPath(file.url)).help(file.url.path)
-                    Text([section.id.rawValue, row.source == file.title ? nil : row.source,
-                          row.modified?.formatted(date: .abbreviated, time: .omitted) ?? "Date unknown"]
-                        .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    if let keeper = file.keeper {
-                        Label("Keeping \(shortPath(keeper.url))", systemImage: "lock").font(.callout).help(keeper.url.path)
+                    Text(labels.path).help(file.url.path)
+                    Text(labels.details).font(.caption).foregroundStyle(.secondary)
+                    if let keeper = file.keeper, let path = labels.keeper {
+                        Label("Keeping \(path)", systemImage: "lock").font(.callout).help(keeper.url.path)
                     }
                 }.lineLimit(1).truncationMode(.middle)
             }.toggleStyle(.checkbox)
             Spacer()
-            Text(bytes(file.bytes)).monospacedDigit()
-            InsightButton(url: file.url) { section.insight(for: file) }
+            Text(labels.size).monospacedDigit()
+            InsightButton(url: file.url) { row.section.insight(for: file) }
             RevealButton(url: file.url)
         }.padding(.vertical, 7)
     }
@@ -331,7 +417,7 @@ struct CareFileReview: View {
         do {
             issue = nil
             workspace.interactingWithPreview()
-            if !request.filter.search.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+            if !request.filter.search.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
             repeat {
                 try Task.checkCancellation()
                 try await review.refresh(request.filter, rules: workspace.ignored)

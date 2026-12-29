@@ -97,11 +97,11 @@ private struct BackgroundResourceChanges: View {
         let observed = drop.managedChanges
         let rows = observed.filter { !workspace.ignored.overlaps($0.folder.location(in: workspace.maintenance.home)) }
         VStack(alignment: .leading, spacing: 8) {
-            Text("Individual changes after quit").font(.headline)
+            Text("Confirmed individual changes · ranked by growth").font(.headline)
             Text("Only matching identities from the start and low point are compared. These changes are inspection-only. They never add to folder totals or reduce unexplained loss.")
                 .foregroundStyle(.secondary)
             if drop.managedPartial {
-                Text("Partial coverage. Links are excluded. Some readings were missing, unmatched or limited to the 16 largest observed resources.")
+                Text("Partial coverage. Links are excluded. Some readings were missing or unmatched. Up to 32 changes per folder are shown from a pool of up to 512 readings.")
                     .foregroundStyle(.orange)
             }
             if rows.count != observed.count { Text("Some readings are hidden by your Ignore List.") }
@@ -170,6 +170,9 @@ private struct StorageEventCard: View {
                 Text(background != nil && event.status == .active ? "Recovery unconfirmed" : event.status.rawValue)
                     .foregroundStyle(.secondary)
             }.font(.headline)
+            if let estimate = background?.reserveMinutes {
+                Text("At the warning, the reserve was about \(estimate.rounded(.up), format: .number) min away if the slower of two measured rates continued. Check current space before planning cleanup.")
+            }
             HStack {
                 reading("Free at start", event.start)
                 reading("Lowest free", event.low)
@@ -252,6 +255,11 @@ private struct StorageEventCard: View {
                 ForEach(report.gaps) { gap in
                     LabeledContent(gap.id.name, value: gap.reason)
                     if measured != nil {
+                        if !blocked.contains(gap.id), let survey = workspace.maintenance.helperStatus?.recentSurvey(in: gap.id),
+                           survey.started <= event.low.date, survey.ended >= event.start.date,
+                           let change = survey.change, change > 0 {
+                            Text("Possible contributor · \(bytes(change)) growth between surveys. Latest spans \(survey.started.formatted()) to \(survey.ended.formatted()). Excluded from the estimate.")
+                        }
                         CoverageRetry(metrics: metrics, folder: gap.id).disabled(workspace.locked)
                     }
                 }

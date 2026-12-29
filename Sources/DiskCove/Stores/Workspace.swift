@@ -105,7 +105,11 @@ final class Workspace {
     }
     var libraryScan: LibraryScan?
     var libraryPicks = Set<String>()
-    var reviewingPhotos = false
+    var photoReview: PhotoPage?
+    var reviewingPhotos: Bool {
+        get { photoReview != nil }
+        set { if !newValue { photoReview = nil } }
+    }
     var cloudReport: CloudReport?
     var integrityReport: IntegrityReport?
     var malware = MalwareScanner()
@@ -756,17 +760,37 @@ final class Workspace {
         if fromSummary { reviewTool = CareTool.allCases.first { $0.page == destination } }
     }
 
-    func scanLibrary(dates: Range<Date>? = nil, continuing previous: LibraryScan? = nil) {
+    func scanLibrary(dates: Range<Date>? = nil, continuing previous: LibraryScan? = nil, originalsOnly: Bool = false) {
+        let selected = previous == nil ? [] : libraryPicks
         runScan(.photos) { _, progress in
-            try await LibraryScan.scan(dates: dates, continuing: previous, progress: progress)
+            try await LibraryScan.scan(dates: dates, continuing: previous, selected: selected,
+                                       originalsOnly: originalsOnly, progress: progress)
         } receive: {
-            self.libraryScan = $0
-            self.libraryPicks.removeAll()
+            self.libraryScan = $0.scan
+            self.libraryPicks = $0.selected
+        }
+    }
+
+    func showPhotos(_ filter: PhotoFilter, number: Int) {
+        guard let scan = libraryScan else { return }
+        runScan(.photos) { [libraryPicks] _, progress in
+            progress("Checking matching photos", 0)
+            return try await scan.filtered(filter, number: number, selected: libraryPicks)
+        } receive: { self.libraryScan = $0 }
+    }
+
+    func reviewPhotos() {
+        guard let scan = libraryScan, !libraryPicks.isEmpty else { return }
+        runScan(.photos) { [libraryPicks] _, progress in
+            progress("Rechecking selections and retained copies", 0)
+            return try await scan.review(selected: libraryPicks)
+        } receive: {
+            if self.page == .photos, self.libraryPicks == $0.matches { self.photoReview = $0 }
         }
     }
 
     func removePhotos(_ ids: Set<String>, from scan: LibraryScan) {
-        guard reviewingPhotos, !moving, !scanning, scan.date == libraryScan?.date,
+        guard photoReview?.matches == ids, !moving, !scanning, scan.id == libraryScan?.id,
               !ids.isEmpty, ids == libraryPicks else { return }
         reviewingPhotos = false
         beginOperation("Verifying images with Apple Photos")
@@ -989,6 +1013,7 @@ final class Workspace {
             guard token == id else { return }
             if stoppingSmartScan {
                 if let resuming { _ = await resuming.result }
+                await careFiles?.waitForWorker()
                 guard token == id else { return }
                 retrying = nil
                 finishScan()
@@ -1073,7 +1098,10 @@ final class Workspace {
 
     func cancel() {
         guard let busy = self.busy, !stoppingSmartScan else { return }
-        if busy == .overview { stoppingSmartScan = true }
+        if busy == .overview {
+            stoppingSmartScan = true
+            careFiles?.stop()
+        }
         scanTask?.cancel()
         deepControl?.setPaused(false)
         resuming?.cancel()

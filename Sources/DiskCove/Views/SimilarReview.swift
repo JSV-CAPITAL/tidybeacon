@@ -33,7 +33,11 @@ extension Workspace {
         case .file(let url): picks[.similar, default: [:]][url] = on ? photo.size : nil
         case .asset(let id):
             if on {
-                guard let scan = libraryScan, !scan.originals.mustKeep(id, selected: libraryPicks) else { return }
+                guard let page = libraryScan?.page, libraryPicks.count < PhotoPage.selectionLimit,
+                      page.matches.contains(id), page.originals.checked(id),
+                      !page.originals.mustKeep(id, selected: libraryPicks),
+                      let group = page.groups.first(where: { $0.contains(where: { $0.id == photo.id }) }),
+                      group.contains(where: { $0.id != photo.id && !picked($0) }) else { return }
                 libraryPicks.insert(id)
             } else { libraryPicks.remove(id) }
         }
@@ -58,22 +62,22 @@ struct PhotoGallery: View {
         let picks = library ? Set(workspace.libraryPicks.map(PhotoCandidate.ID.asset))
             : Set((workspace.picks[.similar] ?? [:]).keys.map(PhotoCandidate.ID.file))
         let suggested = preference.extras(in: visible, keeping: picks)
-        let extras = library ? workspace.libraryScan?.originals.safeExtras(suggested) ?? [] : suggested
-        let hidden = screenshotsOnly ? picks.count - visible.reduce(0) { $0 + $1.filter { picks.contains($0.id) }.count } : 0
+        let extras = eligible(suggested)
+        let hidden = picks.count - visible.reduce(0) { $0 + $1.filter { picks.contains($0.id) }.count }
         HStack {
             Picker("Prefer", selection: $preference) {
                 ForEach(PhotoPreference.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.fixedSize()
-            Toggle("Screenshots only", isOn: $screenshotsOnly).toggleStyle(.checkbox)
+            if !library { Toggle("Screenshots only", isOn: $screenshotsOnly).toggleStyle(.checkbox) }
             Spacer()
             Button("Select Extras (\(extras.count))") {
                 for item in extras { workspace.select(item, true) }
-            }.disabled(extras.isEmpty || workspace.locked)
+            }.disabled(extras.isEmpty || workspace.locked || exceedsLimit(extras))
                 .help("Select other eligible images in visible groups with no previous choices. Keep the suggested image.")
         }
         Text(guidance).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if hidden > 0 {
-            Label("\(hidden) selected outside this filter. Review includes them.", systemImage: "eye.slash")
+            Label("\(hidden) selected outside this view. Review includes them.", systemImage: "eye.slash")
                 .foregroundStyle(.orange).font(.callout)
         }
         if visible.isEmpty {
@@ -92,6 +96,16 @@ struct PhotoGallery: View {
         }
     }
 
+    private func eligible(_ suggestions: [PhotoCandidate]) -> [PhotoCandidate] {
+        guard library else { return suggestions }
+        guard let page = workspace.libraryScan?.page else { return [] }
+        return page.originals.safeExtras(suggestions.filter { $0.asset.map { page.matches.contains($0.id) } == true })
+    }
+
+    private func exceedsLimit(_ extras: [PhotoCandidate]) -> Bool {
+        library && extras.count + workspace.libraryPicks.count > PhotoPage.selectionLimit
+    }
+
     private var guidance: String {
         switch preference {
         case .balanced: "Suggestions weigh pixel count and edge detail. Click to compare before choosing. Select Extras skips groups you’ve started."
@@ -106,8 +120,8 @@ struct PhotoGallery: View {
         let picked = group.filter { workspace.picked($0) }
         let suggestion = preference.keeper(in: group)
         let proposed = group.filter { $0.id != suggestion?.id && $0.protection == nil }
-        let originals = library ? workspace.libraryScan?.originals : nil
-        let others = originals?.safeExtras(proposed) ?? proposed
+        let originals = library ? workspace.libraryScan?.page.originals : nil
+        let others = eligible(proposed)
         let maximum = group.map(\.quality.detail).max() ?? 0
         let minimum = group.map(\.quality.detail).min() ?? 0
         let estimate = CleanupOutcome.total((picked.isEmpty ? others : picked).map(\.size))
@@ -127,6 +141,7 @@ struct PhotoGallery: View {
                     Button("Clear Group") { for item in picked { workspace.select(item, false) } }
                 } else if suggestion != nil && !others.isEmpty {
                     Button("Select Group Extras") { for item in others { workspace.select(item, true) } }
+                        .disabled(exceedsLimit(others))
                 }
             }.font(.callout)
             if let originals {
@@ -189,14 +204,20 @@ private struct PhotoChoice: View {
         if let protection = file.protection {
             Label(protection, systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
                 .help("\(file.name) · \(protection)")
+        } else if let asset = file.asset, !workspace.libraryPicks.contains(asset.id),
+                  workspace.libraryScan?.page.matches.contains(asset.id) != true {
+            Label("Comparison copy", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary).help(file.name)
+        } else if let asset = file.asset, workspace.libraryScan?.page.originals.checked(asset.id) != true {
+            Label("Unchecked", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary).help(file.name)
         } else {
+            let atLimit = file.asset != nil && !workspace.picked(file) && workspace.libraryPicks.count >= PhotoPage.selectionLimit
             let exactKeeper = file.asset.map {
-                workspace.libraryScan?.originals.mustKeep($0.id, selected: workspace.libraryPicks) == true
+                workspace.libraryScan?.page.originals.mustKeep($0.id, selected: workspace.libraryPicks) == true
             } ?? false
             Toggle(label, isOn: Binding(
                 get: { workspace.picked(file) }, set: { workspace.select(file, $0) }
             ))
-            .toggleStyle(.checkbox).disabled(keep || exactKeeper).lineLimit(1).truncationMode(.middle)
+            .toggleStyle(.checkbox).disabled(keep || exactKeeper || atLimit).lineLimit(1).truncationMode(.middle)
             .accessibilityLabel("Select \(file.name) for \(file.asset == nil ? "Trash" : "removal in Apple Photos")")
             if keep || exactKeeper {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary)
@@ -255,7 +276,7 @@ private struct PhotoComparison: View {
                 }
             }
             PhotoPreview(file: file, large: true).id(file.id)
-            if let asset = file.asset, let originals = workspace.libraryScan?.originals {
+            if let asset = file.asset, let originals = workspace.libraryScan?.page.originals {
                 Text(originals.description(for: asset.id))
                     .font(.callout).foregroundStyle(.secondary)
             }

@@ -187,7 +187,7 @@ public struct SpaceInventory: Sendable {
     }
 
     public enum CoverageIssue: String, Error, Codable, Sendable {
-        case missing, inaccessible, excluded, replaced, changed, unsupported, entryLimit, timeLimit, unaligned, interrupted, volume, approval
+        case missing, inaccessible, excluded, replaced, changed, unsupported, entryLimit, timeLimit, unaligned, interrupted, volume, approval, multiPass
 
         var canNarrow: Bool {
             switch self {
@@ -206,6 +206,7 @@ public struct SpaceInventory: Sendable {
             case .unsupported: "Protected, linked, nonlocal or shared items prevented a full total."
             case .entryLimit: "Over 50,000 entries."
             case .timeLimit: "Four-second measurement limit reached."
+            case .multiPass: "Measured across several checks. No total at this disk reading."
             case .unaligned: "Outside the 20-second disk comparison window."
             case .interrupted: "Check interrupted before a result was saved."
             case .volume: "No comparable disk reading."
@@ -219,6 +220,7 @@ public struct SpaceInventory: Sendable {
         let root: Stamp
         let entries: Int
         let deadline: ContinuousClock.Instant
+        var pass: FolderSurvey.Pass?
     }
 
     // A partial walk may identify complete individual resources, never a usable folder total.
@@ -271,7 +273,7 @@ public struct SpaceInventory: Sendable {
         } catch let issue as CoverageIssue where aggregate != nil && tracking != nil {
             throw PartialAggregate(issue: issue, resources: walk.snapshot)
         }
-        if walk.linked {
+        if walk.linked || aggregate?.pass?.linked == true {
             throw PartialAggregate(issue: .unsupported, resources: walk.snapshot)
         }
         guard let tree = measuredTree, let end = directoryInfo(url), info.st_dev == end.st_dev, info.st_ino == end.st_ino,
@@ -429,13 +431,24 @@ private struct Walk {
         var current = stat()
         guard fstat(fd, &current) == 0, current.st_dev == device, current.st_ino == expected.st_ino else { return nil }
         if aggregate != nil && Stamp(current) != Stamp(expected) { throw SpaceInventory.Failure.changed }
+        let pass = aggregate?.pass
+        let frame = try pass?.enter(Stamp(current))
+        defer { pass?.leave() }
         var result = Node(name: url.lastPathComponent, children: [])
         var eligible: Bool?
+        func boundary(_ limit: SpaceInventory.CoverageIssue) -> SpaceInventory.CoverageIssue {
+            if ignored > 0 { return .excluded }
+            if protected > 0 { return .unsupported }
+            if skipped > 0 { return .inaccessible }
+            pass?.pause(entries: examined, linked: linked)
+            return limit
+        }
         while true {
             try Task.checkCancellation()
-            if let aggregate, ContinuousClock.now >= aggregate.deadline { throw SpaceInventory.CoverageIssue.timeLimit }
+            if let aggregate, ContinuousClock.now >= aggregate.deadline { throw boundary(.timeLimit) }
             errno = 0
             guard let next = readdir(stream) else {
+                if frame?.replaying == true { throw SpaceInventory.CoverageIssue.changed }
                 if errno != 0 { skip(url) }
                 break
             }
@@ -443,18 +456,27 @@ private struct Walk {
             let component = withUnsafeBytes(of: &next.pointee.d_name) { String(bytes: $0.prefix(count), encoding: .utf8) }
             guard let name = component else { skip(url); continue }
             if name == "." || name == ".." { continue }
-            examined += 1
-            if let aggregate, examined > aggregate.entries { throw SpaceInventory.CoverageIssue.entryLimit }
-            if examined.isMultiple(of: 4096) { progress("Measuring storage", examined) }
+            let reopening = frame?.replaying == true
+            if reopening, let frame {
+                try frame.record(name)
+                if frame.replaying || !frame.reopensChild { continue }
+            } else {
+                if let aggregate, examined >= aggregate.entries { throw boundary(.entryLimit) }
+                try frame?.record(name)
+                examined += 1
+                if examined.isMultiple(of: 4096) { progress("Measuring storage", examined) }
+            }
             if hasRules && rules.contains(url.appending(component: name, directoryHint: .notDirectory)) {
                 ignored += 1
                 continue
             }
             var info = stat()
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if reopening { throw SpaceInventory.CoverageIssue.changed }
                 skip(url.appending(component: name, directoryHint: .notDirectory))
                 continue
             }
+            if reopening, info.st_mode & S_IFMT != S_IFDIR { throw SpaceInventory.CoverageIssue.changed }
             guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS) == 0 else {
                 if aggregate != nil { throw SpaceInventory.CoverageIssue.unsupported }
                 ambiguous += 1
@@ -485,7 +507,7 @@ private struct Walk {
                                               depth: depth + 1, progress: progress) else { skip(folderURL); continue }
                 if depth == 0, let tracking, tracking == .runs || tracking == .worktrees {
                     var after = stat()
-                    if prior == ambiguous + protected + ignored + skipped, tracking.acceptsResource(name),
+                    if !reopening, prior == ambiguous + protected + ignored + skipped, tracking.acceptsResource(name),
                        fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) == 0, Stamp(after) == Stamp(info) {
                         snapshot.append(name, info: info, bytes: nested.allocated)
                     } else { snapshot.partial = true }
@@ -509,6 +531,7 @@ private struct Walk {
                 if aggregate != nil {
                     guard info.st_nlink == 1, info.st_blocks >= 0, info.st_blocks <= (Int64.max - result.allocated) / 512
                     else { throw SpaceInventory.CoverageIssue.unsupported }
+                    try pass?.add(info.st_blocks * 512)
                     result.allocated += info.st_blocks * 512
                     result.count += 1
                     continue

@@ -13,6 +13,7 @@ struct LibraryReview: View {
     @State private var start = Calendar.current.date(byAdding: .year, value: -1, to: .now) ?? .now
     @State private var end = Date.now
     @State private var coverage = false
+    @State private var filtering = false
 
     private var dates: Range<Date>? {
         chooseDates ? PhotoLibrary.dateRange(from: start, through: end) : nil
@@ -32,7 +33,7 @@ struct LibraryReview: View {
 
     private func control(_ action: Action, scan: LibraryScan) -> some View {
         Button(action.rawValue) {
-            if workspace.libraryPicks.isEmpty && (action != .next || scan.leavingReview == 0) { perform(action, scan: scan) }
+            if action == .next || workspace.libraryPicks.isEmpty { perform(action, scan: scan) }
             else { pending = action; replacing = true }
         }.disabled(workspace.locked)
     }
@@ -46,7 +47,9 @@ struct LibraryReview: View {
 
     var body: some View {
         if let scan = workspace.libraryScan {
-            VStack(alignment: .leading, spacing: 14) {
+            let page = scan.page
+            let counts = scan.coverage
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(scope(scan.batch)).font(.headline)
                     Spacer()
@@ -55,40 +58,64 @@ struct LibraryReview: View {
                     control(.close, scan: scan)
                 }
                 HStack {
-                    Text("\(scan.groups.count.formatted()) preview groups · \(scan.originals.count.formatted()) exact sets · \(scan.originals.unchecked.formatted()) originals unchecked")
+                    Text("\(counts.groups.formatted()) groups · \(counts.exactSets.formatted()) exact sets · \(counts.unchecked.formatted()) unchecked")
                     Spacer()
+                    if counts.pending + counts.unavailable > 0 {
+                        Button(counts.pending > 0 ? "Check More Originals" : "Retry Unavailable") {
+                            workspace.scanLibrary(continuing: scan, originalsOnly: true)
+                        }.disabled(workspace.locked)
+                    }
                     Button("Coverage…") { coverage = true }.popover(isPresented: $coverage) {
                         LibraryCoverage(scan: scan)
                     }
                 }
-                Text((scan.limited ? "Limited Photos access. " : "") + "Scan Older compares against retained batches. Keep one copy of each exact set. Select Extras skips unchecked originals.")
-                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-                if scan.skipped + scan.evicted + scan.stale > 0 {
-                    Label("\(scan.skipped) skipped · \(scan.evicted) outside the index · \(scan.stale) excluded after changes. See Coverage.", systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.secondary)
+                if scan.limited || scan.skipped + scan.stale > 0 {
+                    Label((scan.limited ? "Limited access. " : "") + "\(scan.skipped) skipped · \(scan.stale) excluded after changes · \(scan.droppedSelections) selections dropped this pass.",
+                          systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
                 }
-                if scan.groups.isEmpty {
+                if counts.groups == 0 {
                     ContentUnavailableView("No similar groups in the images checked", systemImage: "photo.stack",
                         description: Text("Photos without a usable local preview are skipped. Library scans never request iCloud downloads."))
                 } else {
-                    PhotoGallery(workspace: workspace, groups: scan.groups, library: true)
+                    HStack {
+                        Button(page.filter == PhotoFilter() ? "Filters…" : "Edit Filters…") { filtering = true }
+                            .popover(isPresented: $filtering) { LibraryFilters(workspace: workspace, page: page) }
+                        if page.filter != PhotoFilter() {
+                            Button("Reset") { workspace.showPhotos(.init(), number: 0) }.buttonStyle(.link)
+                        }
+                        Text("\(page.count.formatted()) matches · \(page.filter.confidence.rawValue)").foregroundStyle(.secondary)
+                        Spacer()
+                        if page.last > 0 {
+                            Button { workspace.showPhotos(page.filter, number: page.number - 1) } label: {
+                                Image(systemName: "chevron.left")
+                            }.accessibilityLabel("Previous photos").disabled(page.number == 0)
+                            Text("\(page.number + 1) of \(page.last + 1)").monospacedDigit()
+                            Button { workspace.showPhotos(page.filter, number: page.number + 1) } label: {
+                                Image(systemName: "chevron.right")
+                            }.accessibilityLabel("Next photos").disabled(page.number == page.last)
+                        }
+                    }.disabled(workspace.locked)
+                    if page.groups.isEmpty {
+                        ContentUnavailableView("No matches for these filters", systemImage: "photo.stack",
+                            description: Text("Reset filters or check more originals. Sizes may be unavailable."))
+                    } else {
+                        PhotoGallery(workspace: workspace, groups: page.groups, library: true)
+                    }
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("\(workspace.libraryPicks.count.formatted()) selected in Photos").font(.headline)
-                            Text("Media sizes can differ from local savings. Removal can sync across devices.")
+                            Text("\(workspace.libraryPicks.count.formatted()) selected · up to \(PhotoPage.selectionLimit) per review").font(.headline)
+                            Text("Only checked originals can be selected. Removal can sync across devices.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
                         Button("Clear") { workspace.libraryPicks.removeAll() }.disabled(workspace.libraryPicks.isEmpty)
-                        Button("Review Removal…") { workspace.reviewingPhotos = true }
+                        Button("Review Removal…") { workspace.reviewPhotos() }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                             .disabled(workspace.libraryPicks.isEmpty || workspace.locked)
                     }
                 }
-            }.id(scan.date)
-            .confirmationDialog(pending == .next && scan.leavingReview > 0
-                ? "The next batch will drop \(scan.leavingReview.formatted()) matched images from this review to limit memory and clear any selections. Continue?"
-                : "Clear your photo selections and continue?", isPresented: $replacing, titleVisibility: .visible) {
+            }.id(scan.id)
+            .confirmationDialog("Clear your photo selections and continue?", isPresented: $replacing, titleVisibility: .visible) {
                 Button(pending.rawValue) { perform(pending, scan: scan) }
                 Button("Cancel", role: .cancel) {}
             }
@@ -96,7 +123,7 @@ struct LibraryReview: View {
             VStack(spacing: 16) {
                 ScanEmblem(symbol: Page.photos.icon)
                 Text("Find similar photos and screenshots").font(.title.bold())
-                Text("Compare local previews in batches of 10,000, newest first. Each batch can match up to 20,000 earlier images. Favorites, edits and Live Photos stay protected.")
+                Text("Compare local previews in batches of 10,000, newest first. A temporary index compares all scanned batches until you close the results. Favorites, edits and Live Photos stay protected.")
                     .frame(maxWidth: 435)
                 Text("Photos may ask for read and write access. Nothing changes until you review and confirm. Removing a photo can affect every device using iCloud Photos.")
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
@@ -118,22 +145,72 @@ struct LibraryReview: View {
     }
 }
 
+private struct LibraryFilters: View {
+    let workspace: Workspace
+    @State private var filter: PhotoFilter
+    @State private var dates: Bool
+    @State private var start: Date
+    @State private var end: Date
+    @Environment(\.dismiss) private var dismiss
+
+    init(workspace: Workspace, page: PhotoPage) {
+        self.workspace = workspace
+        _filter = State(initialValue: page.filter)
+        _dates = State(initialValue: page.filter.dates != nil)
+        _start = State(initialValue: page.filter.dates?.lowerBound ?? Calendar.current.date(byAdding: .year, value: -1, to: .now) ?? .now)
+        _end = State(initialValue: page.filter.dates?.upperBound.addingTimeInterval(-1) ?? .now)
+    }
+
+    var body: some View {
+        let range = PhotoLibrary.dateRange(from: start, through: end)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Filter across scanned batches").font(.headline)
+            Picker("Confidence", selection: $filter.confidence) {
+                ForEach(PhotoFilter.Confidence.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Original size", selection: $filter.minimumMiB) {
+                Text("Any size").tag(0)
+                ForEach([1, 5, 10, 20, 32], id: \.self) { size in Text("At least \(size) MiB").tag(size) }
+            }
+            Toggle("Screenshots only", isOn: $filter.screenshots).toggleStyle(.checkbox)
+            Toggle("Filter by creation date", isOn: $dates).toggleStyle(.checkbox)
+            if dates {
+                HStack {
+                    DatePicker("From", selection: $start, displayedComponents: .date)
+                    DatePicker("Through", selection: $end, displayedComponents: .date)
+                }
+                if range == nil { Text("Choose an end date on or after the start date.").foregroundStyle(.orange) }
+            }
+            Text("Size and date filters skip unknown values. Comparison copies may appear outside the filters so you can see what stays. Other selections remain marked.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Apply Filters") {
+                    filter.dates = dates ? range : nil
+                    dismiss()
+                    workspace.showPhotos(filter, number: 0)
+                }.disabled(dates && range == nil).keyboardShortcut(.defaultAction)
+            }
+        }.frame(width: 370).padding(18)
+    }
+}
+
 private struct LibraryCoverage: View {
     let scan: LibraryScan
 
     var body: some View {
-        let originals = scan.originals
+        let counts = scan.coverage
         VStack(alignment: .leading, spacing: 10) {
             Text("Comparison coverage").font(.headline)
-            Text("\(scan.examined.formatted()) images across \(scan.batchNumber) batch\(scan.batchNumber == 1 ? "" : "es") · \(scan.unavailable) local previews unavailable · \(scan.unsupported) unsupported or changed · \(scan.lowDetail) low detail")
-            Text("Each batch compares up to 10,000 images with up to 20,000 earlier images. The index favors new groups, then earlier matches. Crowded searches check only the last 128 candidates per bucket.")
-            Text("\(scan.evicted.formatted()) left the index to limit memory. \(scan.stale.formatted()) left because a photo in their group changed or became inaccessible. Try a narrower date range to check gaps.")
+            Text("\(scan.examined.formatted()) of \(scan.batch.total.formatted()) accessible images across \(scan.batchNumber) batch\(scan.batchNumber == 1 ? "" : "es") · \(scan.unavailable) local previews unavailable · \(scan.unsupported) unsupported or changed · \(scan.lowDetail) low detail")
+            Text("Scan Older compares up to 10,000 more images against all indexed previews. The temporary index closes with these results. \(scan.stale.formatted()) images left because a member of their group changed or became inaccessible.")
             Divider()
-            Text("Original bytes in retained groups").font(.headline)
-            Text("\(originals.checked) checked · \(originals.matchedImages) in exact sets · \(originals.protected) protected · \(originals.unavailable) unavailable or too large · \(originals.capped) over budget")
-            Text("Across all batches, \(originals.totalChecked.formatted()) originals checked and \(originals.totalUnchecked.formatted()) unchecked in preview groups.")
-            Text("Only eligible preview matches are compared. Each batch allows 512 local resource reads including repeat checks, up to 32 MiB each and 512 MiB total. Exact sets require matching bytes. Albums and Photos metadata can differ.")
-            Text("No iCloud downloads requested. Close Results to choose different dates.")
+            Text("Originals in preview groups").font(.headline)
+            Text("\(counts.checked) of \(counts.images) checked · \(counts.exactImages) in exact sets · \(counts.checked - counts.exactImages) similar only")
+            Text("\(counts.pending) pending · \(counts.protected) protected · \(counts.unavailable) unavailable · \(counts.oversized) over 32 MiB")
+            Text("Each pass allows 512 local reads including repeat checks, up to 32 MiB each and 512 MiB total. Check more to finish pending comparisons or retry unavailable originals. Exact sets require matching bytes. Albums and metadata can differ.")
+            Text("No iCloud downloads requested. Media sizes can differ from local savings. Close Results to start a different scan.")
         }.font(.callout).padding(18).frame(width: 400).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -141,12 +218,13 @@ private struct LibraryCoverage: View {
 struct LibraryConfirmation: View {
     let workspace: Workspace
     let scan: LibraryScan
-    let ids: Set<String>
+    let review: PhotoPage
+    private var ids: Set<String> { review.matches }
     @State private var acknowledged = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let groups = scan.groups.filter { group in group.contains { $0.asset.map { ids.contains($0.id) } == true } }
+        let groups = review.groups
         VStack(alignment: .leading, spacing: 14) {
             Text("Remove \(ids.count.formatted()) from Apple Photos?").font(.title2.bold())
             Text("With iCloud Photos, removal syncs to your other devices. To recover photos, check Recently Deleted in Photos. TidyBeacon cannot restore them from Trash or Recovery Center.")
@@ -154,14 +232,14 @@ struct LibraryConfirmation: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(groups.indices, id: \.self) { index in
-                        Text("\(scan.originals.label(groups[index])) · \(index + 1)").font(.headline)
+                        Text("\(review.originals.label(groups[index])) · \(index + 1)").font(.headline)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 14) {
                             ForEach(groups[index]) { item in
                                 let remove = item.asset.map { ids.contains($0.id) } == true
                                 VStack(alignment: .leading, spacing: 6) {
                                     PhotoPreview(file: item, large: false)
                                     Text(item.name).lineLimit(1).truncationMode(.middle).help(item.name)
-                                    if let id = item.asset?.id { Text(scan.originals.description(for: id)).font(.caption) }
+                                    if let id = item.asset?.id { Text(review.originals.description(for: id)).font(.caption) }
                                     Label(remove ? "Remove" : "Keep", systemImage: remove ? "trash" : "checkmark.circle")
                                         .foregroundStyle(remove ? Color.red : Color.ocean)
                                 }

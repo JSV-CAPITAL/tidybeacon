@@ -121,20 +121,24 @@ struct AlertInboxView: View {
 
     private func diskLoss(_ inbox: AlertInbox) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Warn about rapid disk loss after quit", isOn: Binding(get: { health.inbox?.warnOnDiskLoss == true }, set: {
+            Toggle("Warn about disk loss after quit", isOn: Binding(get: { health.inbox?.warnOnDiskLoss == true }, set: {
                 if $0 { refresh() }
                 guard var next = health.inbox, !$0 || approved else { return }
                 if !$0 && next.keepDiskHistory { clearing = .warnings; return }
                 next.warnOnDiskLoss = $0
                 saveDiskOptions(next)
             })).toggleStyle(.switch).disabled(!inbox.warnOnDiskLoss && !approved)
-            Text("When enabled, the helper checks your \(health.reserve.label) reserve. This option also warns of drops of at least 2 GiB averaging 100 MB/min or more. Banners need separate approval.")
+            Text("Warn for a drop of 2 GiB or more at 100 MB/min, or if two declines of at least 50 MB/min put your \(health.reserve.label) reserve within an hour at the slower pace. Banners need separate approval.")
             Text("Compares checks 10–30 minutes apart on the same volume and reserve. Keeps the latest comparison and a local volume fingerprint. Sleep or delays can interrupt coverage. Losses between checks can go undetected.")
                 .foregroundStyle(.secondary)
             if inbox.warnOnDiskLoss, approved {
                 if let status = maintenance.helperStatus, let disk = status.disk {
                     if let drop = disk.drop, let minutes = disk.minutes {
                         Text("At \(status.date.formatted()) · \(bytes(drop)) lost over \(minutes, format: .number.precision(.fractionLength(1))) min")
+                        if let estimate = disk.reserveMinutes {
+                            Text("At that pace the reserve was about \(estimate.rounded(.up), format: .number) min away. Open Storage to check free space now.")
+                                .foregroundStyle(.orange)
+                        }
                     } else {
                         Text("Baseline at \(status.date.formatted()). Waiting for a comparable check.")
                     }
@@ -212,12 +216,12 @@ struct AlertInboxView: View {
         return DisclosureGroup("Measure folders after quit (\(folders.count) of \(AlertInbox.folderLimit))") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Choose up to three locations independently of live Storage history. The helper saves folder identities, times and totals on this Mac. A tested subfolder also saves its relative path. No file lists or contents. Turning a folder off clears its measurements and path.")
-                Text("Up to 50,000 entries and about four seconds per folder. Incomplete totals are discarded. Managed disks, VMs, runs and worktrees are inspection-only.")
+                Text("Up to 50,000 entries and about four seconds per folder per check. Larger folders resume in later checks. Only single-pass totals aligned to a drop count toward explained loss. Managed disks, VMs, runs and worktrees are inspection-only.")
                 if !folders.isEmpty, let status = maintenance.helperStatus, !status.compatible {
                     Text("Waiting for a report from this helper version. If checks don’t resume, review Protection after quit.").foregroundStyle(.orange)
                 }
                 if folders.contains(where: \.managed) {
-                    Text("Optional individual readings keep fingerprints and allocated sizes of up to 16 disks, runs or worktrees per folder per check for seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
+                    Text("Optional individual readings keep fingerprints and allocated sizes of up to 512 disks, runs or worktrees per folder, with the 32 largest matched changes shown per folder. Readings expire within seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(TrackedFolder.presets, id: \.self) { preset in
@@ -249,10 +253,19 @@ struct AlertInboxView: View {
                                         Text("Two checks in a row were incomplete. Test a smaller local folder within \(preset.name) to narrow future measurements.")
                                     }
                                 }
+                                if let progress = maintenance.helperStatus?.progress(in: folder) {
+                                    Text("In progress · \(progress.entries) entries checked since \(progress.started.formatted()). Continues at the next check.")
+                                }
+                                if let survey = maintenance.helperStatus?.recentSurvey(in: folder) {
+                                    Text("Across checks · \(bytes(survey.bytes)) · \(survey.started.formatted()) to \(survey.ended.formatted())")
+                                    if let change = survey.change, change > 0 {
+                                        Text("Possible contributor · \(bytes(change)) growth since the prior survey. Excluded from confirmed changes.")
+                                    }
+                                }
                                 if let last = maintenance.helperStatus?.lastMeasurement(folder) {
                                     Text("Last complete check · \(last.formatted())")
                                 } else {
-                                    Text("No complete check in seven days. The next complete measurement starts a baseline.")
+                                    Text("No complete single-pass check in seven days.")
                                 }
                             }
                             Spacer()
@@ -281,7 +294,7 @@ struct AlertInboxView: View {
                 Button("Clear History…") { clearing = .history }
             }
         }
-        Text("Up to 32 rapid drops on this Mac. Saves times, free space, capacity, reserve and a volume fingerprint. Turning off history, rapid warnings or the helper clears these records, folder totals and individual readings.")
+        Text("Up to 32 disk drops on this Mac. Saves times, free space, capacity, reserve and a volume fingerprint. Turning off history, disk warnings or the helper clears these records, folder totals and individual readings.")
             .foregroundStyle(.secondary)
         if inbox.keepDiskHistory {
             measurements(inbox)
@@ -309,7 +322,7 @@ struct AlertInboxView: View {
         let title: String = switch entry.kind {
         case .storage: "Below your free-space target"
         case .rapidStorage: "Free space falling quickly"
-        case .backgroundLoss: "Rapid disk loss between background checks"
+        case .backgroundLoss: linked?.reserveMinutes != nil ? "Disk growth threatened your reserve" : "Disk loss between background checks"
         case .growth: "Unusual storage growth"
         case .cpu: "Sustained CPU load"
         case .memory: "Memory pressure"

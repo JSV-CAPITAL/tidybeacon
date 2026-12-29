@@ -3,7 +3,7 @@ import Photos
 import os
 
 public enum PhotoLibrary {
-    public struct Item: Identifiable, Hashable, Sendable {
+    public struct Item: Identifiable, Hashable, Sendable, Codable {
         public let id: String
         public let name: String
         public let width: Int
@@ -147,7 +147,7 @@ public enum PhotoLibrary {
         }
     }
 
-    static func scan(_ batch: Batch, visit: (Item, CGImage) -> Void, progress: (Int, Int) -> Void) throws
+    static func scan(_ batch: Batch, visit: (Item, CGImage) throws -> Void, progress: (Int, Int) -> Void) throws
         -> (unsupported: Int, unavailable: Int) {
         var fresh = [String: PHAsset]()
         var unsupported = 0
@@ -171,13 +171,13 @@ public enum PhotoLibrary {
                     fresh[asset.localIdentifier] = asset
                 }
             }
-            autoreleasepool {
+            try autoreleasepool {
                 let saved = batch.assets.object(at: index)
                 guard let asset = fresh[saved.localIdentifier], asset.creationDate == saved.creationDate,
                       asset.modificationDate == saved.modificationDate, let item = snapshot(asset)
                 else { unsupported += 1; return }
                 guard let thumbnail = image(asset, size: 128) else { unavailable += 1; return }
-                visit(item, thumbnail)
+                try visit(item, thumbnail)
             }
         }
         try Task.checkCancellation()

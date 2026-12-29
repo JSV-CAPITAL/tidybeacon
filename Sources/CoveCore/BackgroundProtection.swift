@@ -7,7 +7,7 @@ import Foundation
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 9
+    private static let revision = 10
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -17,9 +17,14 @@ public struct BackgroundProtection: Sendable {
         }
         public private(set) var drop: Int64?
         public private(set) var minutes: Double?
-        public var warning: Bool? {
-            guard let drop, let minutes, (10...30).contains(minutes) else { return nil }
+        public private(set) var reserveMinutes: Double?
+        var rapid: Bool {
+            guard let drop, let minutes, (10...30).contains(minutes) else { return false }
             return drop >= 2 * 1_073_741_824 && Double(drop) / minutes >= 100_000_000
+        }
+        public var warning: Bool? {
+            guard drop != nil, let minutes, (10...30).contains(minutes) else { return nil }
+            return rapid || reserveMinutes != nil
         }
 
         fileprivate init?(volume: UUID?, total: Int64?, free: Int64?, reserve: StorageReserve,
@@ -32,6 +37,13 @@ public struct BackgroundProtection: Sendable {
             guard (10...30).contains(elapsed) else { return }
             drop = max(0, before - free)
             minutes = elapsed
+            // Two consecutive losses, using the slower interval to dampen short spikes.
+            guard free > reserve.bytes, let last = previous.disk, let loss = last.drop,
+                  let duration = last.minutes, (10...30).contains(duration) else { return }
+            let pace = min(Double(loss) / duration, Double(before - free) / elapsed)
+            guard pace >= 50_000_000 else { return }
+            let remaining = Double(free - reserve.bytes) / pace
+            if remaining <= 60 { reserveMinutes = remaining }
         }
     }
 
@@ -95,6 +107,17 @@ public struct BackgroundProtection: Sendable {
         fileprivate var resourceBaseline: [BackgroundResources]?
         public var measuredFolders: Set<TrackedFolder> { Set((baseline ?? []).map(\.folder)) }
         public fileprivate(set) var folderIssues: [TrackedFolder: SpaceInventory.CoverageIssue]?
+        fileprivate var surveys: [TrackedFolder: FolderSurvey]?
+        public func progress(in folder: TrackedFolder, at now: Date = .now) -> (entries: Int, started: Date)? {
+            guard let batch = surveys?[folder]?.retained(at: now)?.batch else { return nil }
+            return (batch.entries, batch.started)
+        }
+        public func recentSurvey(in folder: TrackedFolder, at now: Date = .now)
+            -> (bytes: Int64, started: Date, ended: Date, change: Int64?)? {
+            guard let survey = surveys?[folder]?.retained(at: now), let latest = survey.latest,
+                  latest.ended <= now else { return nil }
+            return (latest.bytes, latest.started, latest.ended, survey.previous.map { latest.bytes - $0.bytes })
+        }
         // Two consecutive incomplete attempts can justify suggesting a narrower test.
         public fileprivate(set) var repeatedGaps: Set<TrackedFolder>?
         // Keep the time of a complete check for guidance only. Never use it to fill a missing baseline.
@@ -109,7 +132,8 @@ public struct BackgroundProtection: Sendable {
         fileprivate var losses: [StorageTimeline.BackgroundDrop]?
         public var oldestLoss: Date? {
             let hasReading = baseline != nil || folderIssues != nil || resourceBaseline != nil
-            return [losses?.last?.id, hasReading ? date : nil, lastComplete?.values.min()].compactMap { $0 }.min()
+            let firstSurvey = surveys?.values.compactMap(\.oldest).min()
+            return [losses?.last?.id, hasReading ? date : nil, lastComplete?.values.min(), firstSurvey].compactMap { $0 }.min()
         }
         public func diskHistory(at now: Date = .now) -> [StorageTimeline.BackgroundDrop] {
             losses?.filter { $0.retained(at: now) } ?? []
@@ -205,7 +229,7 @@ public struct BackgroundProtection: Sendable {
         }
     }
 
-    // At most 32 drops with two readings of 16 anonymous resources per folder, plus existing checkpoints.
+    // Keep a wide pool for the latest drop and baseline, then 32 pairs per folder for older drops.
     // Allow an additional bounded launch-job comparison and its last redacted event.
     private static let recordLimit = 2 * 1024 * 1024
     private let home: URL
@@ -296,7 +320,11 @@ public struct BackgroundProtection: Sendable {
             record.status?.losses?.removeAll { !$0.retained(at: now) }
             let previous = record.status?.lastComplete
             record.status?.lastComplete = previous?.filter { !expired($0.value) }
+            let surveys = record.status?.surveys
+            record.status?.surveys = surveys?.compactMapValues { $0.retained(at: now) }
+            if record.status?.surveys?.isEmpty == true { record.status?.surveys = nil }
             if let status = record.status, expired(status.date) {
+                record.status?.surveys = nil
                 record.status?.baseline = nil
                 record.status?.resourceBaseline = nil
                 record.status?.folderIssues = nil
@@ -346,6 +374,7 @@ public struct BackgroundProtection: Sendable {
     public func clearDiskHistory() throws {
         try update { record, _ in
             record.status?.losses = nil
+            record.status?.surveys = nil
             record.status?.baseline = nil
             record.status?.resourceBaseline = nil
             record.status?.folderIssues = nil
@@ -376,6 +405,7 @@ public struct BackgroundProtection: Sendable {
                     throw CocoaError(.fileWriteNoPermission)
                 }
                 let prior = record.status
+                record.status?.surveys = prior?.surveys?.filter { unchanged.contains($0.key) }
                 record.status?.baseline = unchanged.isEmpty ? nil : prior?.baseline?.filter { unchanged.contains($0.folder) }
                 record.status?.lastComplete = unchanged.isEmpty ? nil : prior?.lastComplete?.filter { unchanged.contains($0.key) }
                 record.status?.folderIssues = unchanged.isEmpty ? nil : prior?.folderIssues?.filter { unchanged.contains($0.key) }
@@ -388,6 +418,10 @@ public struct BackgroundProtection: Sendable {
             }
             if old?.resourceFolders != value?.resourceFolders || old?.folderRoots != value?.folderRoots {
                 let selected = value?.detailedFolders ?? []
+                for changed in selected.symmetricDifference(old?.detailedFolders ?? []) {
+                    record.status?.surveys?[changed] = nil
+                }
+                if record.status?.surveys?.isEmpty == true { record.status?.surveys = nil }
                 let continuing = selected.filter {
                     old?.detailedFolders.contains($0) == true && old?.folderRoots?[$0] == value?.folderRoots?[$0]
                 }
@@ -428,6 +462,15 @@ public struct BackgroundProtection: Sendable {
         }
         if envelope.revision < 9 && (record.inbox?.scopeParents != nil || record.status?.repeatedGaps != nil) {
             throw ProtocolError.incompatible
+        }
+        if let status = record.status, let surveys = status.surveys {
+            guard envelope.revision >= 10 else { throw ProtocolError.incompatible }
+            guard record.mode == .enabled, let inbox = record.inbox, inbox.keepDiskHistory,
+                  !surveys.isEmpty, surveys.count <= AlertInbox.folderLimit,
+                  surveys.allSatisfy({ folder, survey in
+                      guard let root = inbox.folderRoots?[folder] else { return false }
+                      return survey.valid(at: status.date, root: root)
+                  }) else { throw CocoaError(.fileReadCorruptFile) }
         }
         if let gaps = record.status?.repeatedGaps {
             guard !gaps.isEmpty, gaps.allSatisfy({ key in
@@ -482,6 +525,7 @@ public struct BackgroundProtection: Sendable {
         try update { record, _ in
             record.mode = mode
             if mode != .enabled {
+                record.status?.surveys = nil
                 record.status?.disk = nil
                 record.status?.uptime = nil
                 record.status?.baseline = nil
@@ -647,6 +691,7 @@ public struct BackgroundProtection: Sendable {
     func check(preferences: [String: Any], now: Date, freeBytes: Int64?, volume: UUID? = nil,
                totalBytes: Int64? = nil, uptime: TimeInterval? = nil, thermal: ProcessInfo.ThermalState,
                scanner: MalwareScanner, approved: () -> Bool = { false }, startup: StartupItems? = nil,
+               folderEntryLimit: Int = 50_000,
                inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
         let started = Date.now
         guard mode == .enabled, !occupied("instance"), let owner = try InstanceLock(at: lock("helper")) else { return }
@@ -714,6 +759,12 @@ public struct BackgroundProtection: Sendable {
                 }
                 result.losses = drops
                 if let folders = record.inbox?.measuredFolders, !folders.isEmpty {
+                    // Keep the last committed cursor if the helper stops partway through this check.
+                    if let previous, previous.date < now, let disk = result.disk,
+                       disk.fingerprint == previous.disk?.fingerprint, let surveys = previous.surveys {
+                        let retained = surveys.compactMapValues { $0.retained(at: now) }
+                        result.surveys = retained.isEmpty ? nil : retained
+                    }
                     let issue: SpaceInventory.CoverageIssue = result.disk == nil ? .volume : .interrupted
                     let pendingIssues = Dictionary(uniqueKeysWithValues: folders.map { ($0, issue) })
                     result.folderIssues = pendingIssues
@@ -749,28 +800,41 @@ public struct BackgroundProtection: Sendable {
         if let inbox = record.inbox, !inbox.measuredFolders.isEmpty, result.disk != nil {
             var readings = [StorageTrend.Measurement]()
             var details = [BackgroundResources]()
+            let digest = Data(SHA256.hash(data: Data(rules.paths.joined(separator: "\0").utf8)))
             for preset in TrackedFolder.presets {
                 guard let folder = inbox.measurement(in: preset) else { continue }
                 try mayContinue()
+                let pass = FolderSurvey.Pass(result.surveys?[folder], rules: digest, now: now)
+                result.surveys?[folder] = nil
+                var detail: BackgroundResources?
                 do {
                     if folder != preset && !approved() { throw SpaceInventory.CoverageIssue.approval }
-                    let total = try inbox.sampleFolder(folder, home: home, ignoring: rules, sample: now, started: started) {
-                        details.append($0)
-                    }
+                    let total = try inbox.sampleFolder(folder, home: home, ignoring: rules, sample: now, started: started,
+                                                       entryLimit: folderEntryLimit, pass: pass) { detail = $0 }
                     if folder != preset && !approved() { throw SpaceInventory.CoverageIssue.approval }
                     readings.append(total)
                     result.folderIssues?[folder] = nil
                     result.lastComplete?[folder] = now
                 } catch let issue as SpaceInventory.CoverageIssue {
+                    if folder != preset && (issue == .approval || !approved()) {
+                        result.folderIssues?[folder] = .approval
+                        continue
+                    }
                     result.folderIssues?[folder] = issue
-                    if (preset == .downloads || preset == .movies), issue.canNarrow,
+                    if issue == .multiPass || ((issue == .entryLimit || issue == .timeLimit) && pass.survey.batch != nil) {
+                        if result.surveys == nil { result.surveys = [:] }
+                        result.surveys?[folder] = pass.survey
+                    }
+                    if !pass.advanced, (preset == .downloads || preset == .movies), issue.canNarrow,
                        let previous, previous.folderIssues?[folder]?.canNarrow == true,
                        previous.date < now, now.timeIntervalSince(previous.date) < 604_800 {
                         if result.repeatedGaps == nil { result.repeatedGaps = [] }
                         result.repeatedGaps?.insert(folder)
                     }
                 }
+                if let detail { details.append(detail) }
             }
+            if result.surveys?.isEmpty == true { result.surveys = nil }
             result.baseline = readings
             result.resourceBaseline = details.isEmpty ? nil : details
             if readings.count != inbox.measuredFolders.count { result.incomplete = true }

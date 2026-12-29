@@ -1,42 +1,52 @@
 import CryptoKit
 import Foundation
 
-/// A preview group can contain several disjoint sets of byte-identical originals.
+/// One bounded review page. All members of a displayed exact set have matched bytes,
+/// including at least one retained copy when any member is marked.
 public struct PhotoOriginals: Sendable {
     typealias Item = PhotoLibrary.Item
     static let maxBytes = 32 * 1024 * 1024
     static let maxReads = 512
     static let budget = 512 * 1024 * 1024
 
-    private struct Match: Sendable {
-        let digest: SHA256.Digest
-        var ids: [String]
+    enum State: Int {
+        case pending, checked, protected, oversized, unavailable
+
+        init(_ item: Item) {
+            if item.protection != nil { self = .protected }
+            else if (item.bytes ?? 0) > maxBytes { self = .oversized }
+            else { self = .pending }
+        }
     }
 
-    private var matches = [Match]()
+    private var sets = [Int: [String]]()
     private var byID = [String: Int]()
-    private var digests = [String: SHA256.Digest]()
-    private var unavailableIDs = Set<String>()
-    private var cappedIDs = Set<String>()
-    private var protectedIDs = Set<String>()
-    public var checked: Int { digests.count }
-    public var unavailable: Int { unavailableIDs.count }
-    public var capped: Int { cappedIDs.count }
-    public var protected: Int { protectedIDs.count }
-    public var unchecked: Int { unavailable + capped + protected }
-    public private(set) var totalChecked = 0
-    public private(set) var totalUnchecked = 0
-    public var count: Int { matches.count }
-    public var matchedImages: Int { byID.count }
+    private var digests = [String: Data]()
+    private var statuses = [String: State]()
 
-    public func number(_ id: String) -> Int? { byID[id].map { $0 + 1 } }
+    mutating func add(_ id: String, state: State, digest: Data?, exact: Int?) throws {
+        guard statuses[id] == nil, (state == .checked) == (digest?.count == 32), exact == nil || state == .checked
+        else { throw PhotoLibrary.Problem.changed }
+        statuses[id] = state
+        digests[id] = digest
+        if let exact {
+            sets[exact, default: []].append(id)
+            byID[id] = exact
+        }
+    }
+
+    public func number(_ id: String) -> Int? { byID[id] }
+    public func checked(_ id: String) -> Bool { digests[id] != nil }
 
     public func description(for id: String) -> String {
         if let number = number(id) { return "Exact set \(number) · bytes verified" }
-        if digests[id] != nil { return "Similar preview · original checked" }
-        if protectedIDs.contains(id) { return "Original unchecked · protected" }
-        if cappedIDs.contains(id) { return "Original unchecked · scan limit" }
-        return "Original unchecked · unavailable"
+        switch statuses[id] {
+        case .checked: return "Similar preview · original checked"
+        case .protected: return "Original unchecked · protected"
+        case .pending: return "Original unchecked · pending"
+        case .oversized: return "Original unchecked · over 32 MiB"
+        case .unavailable, nil: return "Original unchecked · unavailable"
+        }
     }
 
     public func label(_ group: [PhotoCandidate]) -> String {
@@ -47,113 +57,67 @@ public struct PhotoOriginals: Sendable {
     }
 
     public func mustKeep(_ id: String, selected: Set<String>) -> Bool {
-        guard let index = byID[id], !selected.contains(id) else { return false }
-        return matches[index].ids.allSatisfy { $0 == id || selected.contains($0) }
+        guard let set = byID[id], !selected.contains(id) else { return false }
+        return sets[set]?.allSatisfy { $0 == id || selected.contains($0) } != false
     }
 
-    // Keep a survivor even when the best-looking preview belongs to a different original.
     public func safeExtras(_ proposed: [PhotoCandidate]) -> [PhotoCandidate] {
-        var ids = Set(proposed.compactMap { $0.asset?.id }.filter { digests[$0] != nil })
-        for match in matches where match.ids.allSatisfy(ids.contains) {
-            ids.remove(match.ids[0])
+        var ids = Set(proposed.compactMap { $0.asset?.id }.filter(checked))
+        for match in sets.values where match.allSatisfy(ids.contains) {
+            ids.remove(match[0])
         }
         return proposed.filter { $0.asset.map { ids.contains($0.id) } == true }
     }
 
-    // A continuation keeps past checks only for whole, revalidated groups. Never split a keeper set.
-    private func retained(in groups: [[Item]]) throws -> Self {
-        let ids = Set(groups.lazy.flatMap { $0.map(\.id) })
-        var result = Self()
-        result.digests = digests.filter { ids.contains($0.key) }
-        result.unavailableIDs = unavailableIDs.intersection(ids)
-        result.cappedIDs = cappedIDs.intersection(ids)
-        result.protectedIDs = protectedIDs.intersection(ids)
-        for match in matches where !ids.isDisjoint(with: match.ids) {
-            guard match.ids.allSatisfy(ids.contains) else { throw PhotoLibrary.Problem.changed }
-            for id in match.ids { result.byID[id] = result.matches.count }
-            result.matches.append(match)
-        }
-        return result
-    }
+    struct Pass {
+        var reads = PhotoOriginals.maxReads
+        var remaining = PhotoOriginals.budget
 
-    static func compare(_ groups: [[Item]], continuing previous: Self? = nil,
-                        maxReads: Int = PhotoOriginals.maxReads, budget: Int = PhotoOriginals.budget,
-                        read: @Sendable (Item) async -> Data?) async throws -> Self {
-        var result = try previous?.retained(in: groups) ?? Self()
-        let retainedChecked = result.checked, retainedUnchecked = result.unchecked
-        var remaining = budget
-        var reads = maxReads
-        for group in groups {
-            var representatives = [SHA256.Digest: Item]()
-            for item in group {
-                try Task.checkCancellation()
-                if let digest = result.digests[item.id] {
-                    representatives[digest] = item
-                    continue
-                }
-                if result.unavailableIDs.contains(item.id) || result.cappedIDs.contains(item.id) { continue }
-                guard item.protection == nil else { result.protectedIDs.insert(item.id); continue }
-                guard !item.id.isEmpty, (item.bytes ?? 0) <= maxBytes else {
-                    result.unavailableIDs.insert(item.id)
-                    continue
-                }
-                guard remaining >= maxBytes, reads > 0 else { result.cappedIDs.insert(item.id); continue }
-                reads -= 1
-                guard let bytes = await read(item), valid(bytes, for: item) else {
-                    remaining -= maxBytes // A failed resource can have delivered a partial stream.
-                    result.unavailableIDs.insert(item.id)
-                    continue
-                }
-                remaining -= bytes.count
-                let hash = SHA256.hash(data: bytes)
-                guard let first = representatives[hash] else {
-                    representatives[hash] = item
-                    result.digests[item.id] = hash
-                    continue
-                }
-                guard remaining >= maxBytes, reads > 0 else { result.cappedIDs.insert(item.id); continue }
-                reads -= 1
-                guard let original = await read(first), valid(original, for: first) else {
-                    remaining -= maxBytes
-                    result.unavailableIDs.insert(item.id)
-                    continue
-                }
-                remaining -= original.count
-                if original != bytes && previous?.digests[first.id] != nil { throw PhotoLibrary.Problem.changed }
-                guard original == bytes, first.id != item.id, first.isScreenshot == item.isScreenshot else {
-                    result.unavailableIDs.insert(item.id)
-                    continue
-                }
-                result.digests[item.id] = hash
-                let index = result.byID[first.id] ?? result.matches.count
-                if index == result.matches.count {
-                    result.byID[first.id] = index
-                    result.matches.append(Match(digest: hash, ids: [first.id]))
-                }
-                result.matches[index].ids.append(item.id)
-                result.byID[item.id] = index
+        var canRead: Bool { reads > 0 && remaining >= maxBytes }
+
+        mutating func bytes(_ item: Item, read: @Sendable (Item) async -> Data?) async throws -> Data? {
+            try Task.checkCancellation()
+            guard canRead, State(item) == .pending else { throw PhotoLibrary.Problem.changed }
+            reads -= 1
+            let data = await read(item)
+            try Task.checkCancellation()
+            guard let data, valid(data, for: item) else {
+                remaining -= maxBytes // A failed resource can have delivered a partial stream.
+                return nil
             }
+            remaining -= data.count
+            return data
         }
-        try Task.checkCancellation()
-        result.totalChecked = (previous?.totalChecked ?? 0) + result.checked - retainedChecked
-        result.totalUnchecked = (previous?.totalUnchecked ?? 0) + result.unchecked - retainedUnchecked
-        return result
     }
 
-    static func valid(_ bytes: Data, for item: Item) -> Bool {
+    static func digest(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
+
+    private static func valid(_ bytes: Data, for item: Item) -> Bool {
         !bytes.isEmpty && bytes.count <= maxBytes && (item.bytes == nil || item.bytes == Int64(bytes.count))
     }
 
     func verify(_ reviewed: [Item], selected: Set<String>, read: @Sendable (Item) async -> Data?) async throws {
-        let items = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.id, $0) })
-        for match in matches where !selected.isDisjoint(with: match.ids) {
-            guard match.ids.contains(where: { !selected.contains($0) }) else { throw PhotoLibrary.Problem.selection }
+        guard selected.allSatisfy(checked), Set(reviewed.map(\.id)).isSuperset(of: selected) else {
+            throw PhotoLibrary.Problem.selection
+        }
+        // Check similar originals too. Missing bytes must never downgrade a previous decision.
+        func recheck(_ item: Item) async throws -> Data {
+            try Task.checkCancellation()
+            guard let data = await read(item), Self.valid(data, for: item), Self.digest(data) == digests[item.id]
+            else { throw PhotoLibrary.Problem.changed }
+            return data
+        }
+        for item in reviewed where byID[item.id] == nil && checked(item.id) {
+            _ = try await recheck(item)
+        }
+        for (number, ids) in sets where !selected.isDisjoint(with: ids) {
+            guard ids.contains(where: { !selected.contains($0) }) else { throw PhotoLibrary.Problem.selection }
+            let members = reviewed.filter { byID[$0.id] == number }
+            guard members.count == ids.count else { throw PhotoLibrary.Problem.changed }
             var keeper: Data?
-            for id in match.ids {
-                try Task.checkCancellation()
-                guard let item = items[id], let data = await read(item), Self.valid(data, for: item),
-                      SHA256.hash(data: data) == match.digest, keeper == nil || data == keeper
-                else { throw PhotoLibrary.Problem.changed }
+            for item in members {
+                let data = try await recheck(item)
+                guard keeper == nil || data == keeper else { throw PhotoLibrary.Problem.changed }
                 keeper = data
             }
         }

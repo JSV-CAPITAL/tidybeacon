@@ -38,6 +38,13 @@ public enum SimilarImages {
         let pixels: [UInt8]
         let hash: UInt64
 
+        init?(pixels: Data, aspect: Double, hash: UInt64) {
+            guard pixels.count == 1024, aspect.isFinite else { return nil }
+            self.pixels = Array(pixels)
+            self.aspect = aspect
+            self.hash = hash
+        }
+
         init?(_ file: FileItem) {
             guard let preview = SimilarImages.preview(file, maxPixelSize: 128) else { return nil }
             self.init(preview.image, width: preview.width, height: preview.height)
@@ -96,23 +103,10 @@ public enum SimilarImages {
         private var anchors: [Fingerprint] = []
         private var index: [Int: [Int]] = [:]
 
-        private static func keys(_ image: Fingerprint, screenshot: Bool) -> [Int] {
+        static func keys(_ image: Fingerprint, screenshot: Bool) -> [Int] {
             (0..<4).map { band in
                 (screenshot ? 1 << 19 : 0) | (band << 16) | Int((image.hash >> (band * 16)) & 0xffff)
             }
-        }
-
-        // Carry whole groups with their original anchors. Re-clustering could split a verified set.
-        func retaining(_ keep: Set<Int>, screenshot: (Item) -> Bool) -> Self {
-            var result = Self()
-            for id in groups.indices where keep.contains(id) {
-                for key in Self.keys(anchors[id], screenshot: screenshot(groups[id][0])) {
-                    result.index[key, default: []].append(result.groups.count)
-                }
-                result.anchors.append(anchors[id])
-                result.groups.append(groups[id])
-            }
-            return result
         }
 
         mutating func insert(_ item: Item, image: Fingerprint, screenshot: Bool) {

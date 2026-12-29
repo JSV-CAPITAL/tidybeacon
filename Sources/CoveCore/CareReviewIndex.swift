@@ -1,7 +1,7 @@
 import Foundation
 
 /// A snapshot for review only. The original sections still own eligibility and move order.
-public struct CareReviewIndex: Sendable {
+public actor CareReviewIndex {
     public enum Order: String, CaseIterable, Sendable {
         case original, size, name, age
     }
@@ -18,10 +18,24 @@ public struct CareReviewIndex: Sendable {
         }
     }
 
-    public struct Row: Identifiable, Sendable {
-        public let section: Int
+    public final class Row: Identifiable, Sendable {
+        public let section: SmartCleanup.Section
         public let item: SmartCleanup.Entry
         public let source: String?
+        fileprivate let filename: String
+        fileprivate let searchKey: String
+
+        fileprivate init(section: SmartCleanup.Section, item: SmartCleanup.Entry, source: String?, locale: Locale) {
+            self.section = section
+            self.item = item
+            self.source = source
+            filename = item.url.lastPathComponent
+            // The path already contains the filename. Keep labels separate so a query can't span fields.
+            var fields = item.url.path
+            if item.title != filename { fields += "\0" + item.title }
+            if let source { fields += "\0" + source }
+            searchKey = CareReviewIndex.fold(fields, locale: locale)
+        }
         public var id: URL { item.url }
         public var modified: Date? {
             guard let date = item.previewFile?.modified ?? item.tool?.modified, date != .distantPast else { return nil }
@@ -30,34 +44,47 @@ public struct CareReviewIndex: Sendable {
     }
 
     private var rows = [Row]()
-    private var categories = [SmartCleanup.Category]()
+    private var sectionCount = 0
     private var seen = Set<URL>()
     private let rules: IgnoreList
+    private let locale = Locale.current
+    private var previous: (filter: Filter, count: Int, matches: [Row])?
+
+    private static func fold(_ text: String, locale: Locale) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
+    }
+
+    public init(ignoring rules: IgnoreList) {
+        self.rules = rules
+    }
 
     public init(sections: [SmartCleanup.Section], ignoring rules: IgnoreList) async throws {
         self.rules = rules
-        try await append(sections[...])
+        try append(sections[...])
     }
 
     /// Only accept the next consecutive pages from the same immutable preview.
-    public mutating func append(_ pages: ArraySlice<SmartCleanup.Section>) async throws {
-        guard pages.startIndex == categories.count else { throw CareRetryError.settingsChanged }
+    public func append(_ pages: ArraySlice<SmartCleanup.Section>) throws {
+        guard pages.startIndex == sectionCount else { throw CareRetryError.settingsChanged }
         var buffer = [UInt8](repeating: 0, count: 512)
-        for index in pages.indices {
-            let section = pages[index]
-            categories.append(section.id)
+        for section in pages {
+            let start = rows.count
             let downloads = section.home.appending(path: "Downloads").pathComponents
+            let kind: Kind = section.id == .logs ? .logs : .caches
+            let root = section.home.appending(path: kind.path).pathComponents
             for item in section.items {
-                try Task.checkCancellation()
-                guard seen.insert(item.url).inserted, !rules.overlaps(item.url) else { continue }
+                if Task.isCancelled {
+                    // A new keystroke can interrupt a page. Keep only whole pages for the next request.
+                    while rows.count > start { seen.remove(rows.removeLast().id) }
+                    throw CancellationError()
+                }
+                guard !rules.overlaps(item.url), seen.insert(item.url).inserted else { continue }
                 var source: String?
                 switch section.id {
                 case .xcode: source = "Xcode"
                 case .mail: source = "Mail"
                 case .browser, .advanced: source = item.tool?.label
                 case .logs, .caches:
-                    let kind: Kind = section.id == .logs ? .logs : .caches
-                    let root = section.home.appending(path: kind.path).pathComponents
                     let parts = item.url.pathComponents
                     if parts.starts(with: root), parts.count > root.count + 1 { source = parts[root.count] }
                 default:
@@ -66,15 +93,21 @@ public struct CareReviewIndex: Sendable {
                         source = label
                     }
                 }
-                rows.append(Row(section: index, item: item, source: source))
+                rows.append(Row(section: section, item: item, source: source, locale: locale))
             }
+            sectionCount += 1
         }
     }
 
     /// A page edit can only affect matching rows. Recount hidden marks when the filter changes.
-    public func review(_ filter: Filter, picks: [URL: Int64], anchor: URL?) async throws
+    public func review(_ filter: Filter, picks: [URL: Int64], anchor: URL?,
+                       including sections: [SmartCleanup.Section]? = nil) throws
         -> (rows: [Row], hidden: Int, offset: Int?) {
-        let rows = try await results(for: filter)
+        if let sections {
+            guard sections.count >= sectionCount else { throw CareRetryError.settingsChanged }
+            try append(sections[sectionCount...])
+        }
+        let rows = try results(for: filter)
         var hidden = picks.count
         var offset: Int?
         if hidden > 0 || anchor != nil {
@@ -87,26 +120,58 @@ public struct CareReviewIndex: Sendable {
         return (rows, hidden, offset)
     }
 
-    public func results(for filter: Filter) async throws -> [Row] {
-        let query = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        var filtered = try rows.filter { row in
+    public func results(for request: Filter) throws -> [Row] {
+        try Task.checkCancellation()
+        var filter = request
+        filter.search = Self.fold(request.search.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale)
+        if filter.search.contains("\0") { return [] }
+        func matches(_ row: Row) throws -> Bool {
             try Task.checkCancellation()
-            guard filter.category == nil || categories[row.section] == filter.category else { return false }
-            return query.isEmpty || row.item.title.localizedStandardContains(query)
-                || row.item.url.path.localizedStandardContains(query)
-                || row.source?.localizedStandardContains(query) == true
+            guard filter.category == nil || row.section.id == filter.category else { return false }
+            return filter.search.isEmpty || row.searchKey.contains(filter.search)
         }
-        guard filter.order != .original else { return filtered }
-        // Stable sorting keeps equal keys in scan order. Unknown dates go last.
-        try filtered.sort { a, b in
+
+        // A narrower query can only remove existing matches. Incoming pages are the only rows to sort.
+        var start = 0
+        var found = [Row]()
+        if let previous, previous.filter.order == filter.order,
+           previous.filter.category == nil || previous.filter.category == filter.category,
+           previous.filter.search.isEmpty || filter.search.contains(previous.filter.search) {
+            found = previous.filter == filter ? previous.matches : try previous.matches.filter(matches)
+            start = previous.count
+        }
+        var added = try rows[start...].filter(matches)
+        func precedes(_ a: Row, _ b: Row) throws -> Bool {
             try Task.checkCancellation()
             switch filter.order {
             case .original: return false
             case .size: return a.item.bytes > b.item.bytes
-            case .name: return a.item.url.lastPathComponent.localizedStandardCompare(b.item.url.lastPathComponent) == .orderedAscending
+            case .name: return a.filename.localizedStandardCompare(b.filename) == .orderedAscending
             case .age: return (a.modified ?? .distantFuture) < (b.modified ?? .distantFuture)
             }
         }
-        return filtered
+        if filter.order != .original { try added.sort(by: precedes) }
+        if found.isEmpty {
+            found = added
+        } else if !added.isEmpty {
+            // Prefer the earlier page for equal sort keys, matching a stable sort of the final scan.
+            if filter.order == .original {
+                found.append(contentsOf: added)
+            } else {
+                var merged = [Row]()
+                merged.reserveCapacity(found.count + added.count)
+                var incoming = added[...]
+                for row in found {
+                    while let next = incoming.first, try precedes(next, row) {
+                        merged.append(incoming.removeFirst())
+                    }
+                    merged.append(row)
+                }
+                merged.append(contentsOf: incoming)
+                found = merged
+            }
+        }
+        previous = (filter, rows.count, found)
+        return found
     }
 }

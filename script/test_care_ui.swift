@@ -29,7 +29,7 @@ import Vision
         app.run()
     }
 
-    static func fixture(_ home: URL, gate: DispatchSemaphore?) throws -> Workspace {
+    static func fixture(_ home: URL, gate: DispatchSemaphore?, entered: DispatchSemaphore?) throws -> Workspace {
         let fm = FileManager.default
         for name in ["Apps", "Shared", "Library/Application Support", "Library/LaunchAgents", "Library/Caches", "Library/Logs"] {
             try fm.createDirectory(at: home.appending(path: name), withIntermediateDirectories: true)
@@ -55,6 +55,7 @@ import Vision
         if gate != nil { try Data().write(to: home.appending(path: "Library/LaunchAgents/empty.plist")) }
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { args in
             guard args.first == "print-disabled" else { throw Failure.invalidFixture }
+            entered?.signal()
             if let gate, gate.wait(timeout: .now() + 60) != .success { throw Failure.scanBlocked }
             return "disabled services = {\n}"
         }
@@ -124,7 +125,22 @@ import Vision
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(data: pixels).perform([request])
+        // A sheet snapshot omits its material. Give Vision a contrasting
+        // backing for dark text on transparent pixels in light appearance.
+        if host.window?.isSheet == true, host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua {
+            guard let cg = NSBitmapImageRep(data: pixels)?.cgImage,
+                  let context = CGContext(data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            else { throw Failure.missingControl }
+            let bounds = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(bounds)
+            context.draw(cg, in: bounds)
+            guard let opaque = context.makeImage() else { throw Failure.missingControl }
+            try VNImageRequestHandler(cgImage: opaque).perform([request])
+        } else {
+            try VNImageRequestHandler(data: pixels).perform([request])
+        }
         for result in request.results ?? [] {
             guard let text = result.topCandidates(1).first,
                   let range = text.string.range(of: "\\b\(title)\\b", options: [.regularExpression, .caseInsensitive]),
@@ -278,6 +294,126 @@ import Vision
     #if LIVE_REVIEW
     // Keep the fixture's final startup lookup pending until both early categories have been reviewed.
     // No scan pause, launchctl invocation or cleanup approval is involved.
+    // Exercise the real sheet over the dashboard. Hold the last check so every
+    // version receives the same user input while the scan is still in progress.
+    static func fullReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore, entered: DispatchSemaphore) async throws {
+        func wait(_ step: String, until done: () throws -> Bool) async throws {
+            let start = ContinuousClock.now
+            while try !done() {
+                guard w.error == nil, !w.deepPaused, ContinuousClock.now - start < .seconds(24) else {
+                    print("Full review stalled", step, w.phase, w.error as Any)
+                    throw Failure.scanBlocked
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        let dashboard = NSHostingView(rootView: ContentView(workspace: w, metrics: Metrics()).environment(w))
+        window.setContentSize(NSSize(width: 1160, height: 800))
+        window.contentView = dashboard
+        try await Task.sleep(for: .milliseconds(250))
+        w.startSmartScan()
+        try await wait("early logs") { w.previewSections.contains { $0.id == .logs } }
+        w.openCareFiles(early: true)
+        guard let review = w.careFiles else { throw Failure.scanBlocked }
+        review.filter = .init(category: .logs, order: .name)
+        try await wait("sheet") { review.ready && review.matches.count == logCount && window.attachedSheet != nil }
+        guard let sheet = window.attachedSheet, let host = sheet.contentView else { throw Failure.missingControl }
+        try await wait("list") { reviewList(host) != nil && sheet.isVisible }
+        try await Task.sleep(for: .milliseconds(400))
+        guard let list = reviewList(host) else { throw Failure.missingScroll }
+        let viewport = host.convert(list.contentView.bounds, from: list.contentView)
+        func above(_ height: CGFloat, offset: CGFloat) -> NSRect {
+            NSRect(x: viewport.minX, y: host.isFlipped ? viewport.minY - offset - height : viewport.maxY + offset,
+                   width: viewport.width, height: height)
+        }
+        let controls = above(44, offset: 0)
+        let search = above(36, offset: 44)
+        let banner = above(42, offset: 78)
+        let firstRow = NSRect(x: viewport.minX, y: host.isFlipped ? viewport.minY : viewport.maxY - 48,
+                              width: 320, height: 48)
+        try click(sheet, at: host.convert(NSPoint(x: search.minX + 54, y: search.midY), to: nil))
+        try await wait("field focus") { sheet.firstResponder is NSTextView }
+        let logs = (0..<logCount).map { home.appending(path: "Library/Logs/old-\($0).log") }
+            .filter { $0.lastPathComponent.hasPrefix("old-1") }
+        let initial = try render(host, in: firstRow)
+        let typing = ContinuousClock.now
+        var lastKey = typing
+        for (key, code) in zip("old-1", [31, 37, 2, 27, 18]) {
+            lastKey = .now
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                    context: nil, characters: String(key), charactersIgnoringModifiers: String(key),
+                    isARepeat: false, keyCode: UInt16(code)) else { throw Failure.missingControl }
+                sheet.sendEvent(event)
+            }
+            if key != "1" { try await Task.sleep(for: .milliseconds(36)) }
+        }
+        #if INCREMENTAL_REVIEW
+        if review.filter.search == "old-1" && !review.ready {
+            guard !review.visible.isEmpty, reviewList(host) != nil else { throw Failure.incorrectResult }
+            w.applyCareFiles(review)
+            guard w.careFiles === review else { throw Failure.incorrectResult }
+        }
+        #endif
+        try await wait("typed results") {
+            try review.filter.search == "old-1" && review.ready && review.matches.count == logs.count &&
+                reviewList(host) != nil && render(host, in: firstRow) != initial
+        }
+        print("Full typing=\(ContinuousClock.now-typing) finalKey=\(ContinuousClock.now-lastKey) matches=\(logs.count)")
+        guard review.matches.map(\.id) == logs else { throw Failure.incorrectResult }
+        let row = try button("Mark Page", in: host, region: controls)
+        try click(host, in: row)
+        try await wait("mark") { review.selection.count == review.size }
+        let expected = Set(logs.prefix(review.size))
+        guard Set(review.selection.picks.keys) == expected else { throw Failure.incorrectResult }
+        let paging = ContinuousClock.now
+        for page in 1...4 {
+            let before = try render(host, in: firstRow)
+            let start = ContinuousClock.now
+            try click(sheet, at: host.convert(NSPoint(x: viewport.maxX - 14, y: row.midY), to: nil))
+            try await wait("page \(page)") { try review.page == page && render(host, in: firstRow) != before }
+            print("Full page=\(page) feedback=\(ContinuousClock.now-start)")
+            guard review.visible.map(\.id) == Array(logs.dropFirst(page * review.size).prefix(review.size)),
+                  Set(review.selection.picks.keys) == expected else { throw Failure.incorrectResult }
+        }
+        print("Full paging=\(ContinuousClock.now-paging)")
+        try await Task.sleep(for: .milliseconds(270))
+        guard let scroller = reviewList(host) else { throw Failure.missingScroll }
+        let origin = scroller.contentView.bounds.minY
+        let before = try render(host, in: firstRow)
+        let scroll = ContinuousClock.now
+        for _ in 0..<4 {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                   wheel1: -56, wheel2: 0, wheel3: 0), let event = NSEvent(cgEvent: cg)
+            else { throw Failure.missingScroll }
+            scroller.scrollWheel(with: event)
+        }
+        try await wait("scroll") {
+            try abs(scroller.contentView.bounds.minY - origin) > 100 && render(host, in: firstRow) != before
+        }
+        print("Full scroll=\(ContinuousClock.now-scroll)")
+        try await wait("anchor") { review.top != nil && review.top != review.visible.first?.id }
+        guard let anchor = review.top, review.visible.contains(where: { $0.id == anchor }), w.scanning,
+              Set(review.selection.picks.keys) == expected else { throw Failure.incorrectResult }
+        try await wait("final scan step") { entered.wait(timeout: .now()) == .success }
+        let cancel = try button("Cancel Scan", in: host, region: banner)
+        let notice = NSRect(x: banner.minX, y: banner.minY, width: 300, height: banner.height)
+        let message = try render(host, in: notice)
+        let stop = ContinuousClock.now
+        try click(host, in: cancel)
+        try await wait("stopping") { try w.stoppingSmartScan && render(host, in: notice) != message }
+        let stopping = ContinuousClock.now
+        guard w.locked else { throw Failure.incorrectResult }
+        gate.signal()
+        try await wait("worker shutdown") { !w.scanning && !w.locked }
+        let ended = ContinuousClock.now
+        guard w.careFiles == nil, w.scanNotice?.cancelled == true, w.toolRequest == nil, !w.moving,
+              w.selectedTaskCount == 0 else { throw Failure.incorrectResult }
+        try await wait("sheet dismissal") { window.attachedSheet == nil }
+        print("Full stopping=\(stopping-stop) shutdown=\(ended-stopping) unlock=\(ended-stop) dismissed=\(ContinuousClock.now-stop)")
+    }
+
     static func liveReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore) async throws {
         @MainActor func wait(_ step: String, until done: () -> Bool) async throws {
             let start = ContinuousClock.now
@@ -427,9 +563,11 @@ import Vision
             UserDefaults.standard.removePersistentDomain(forName: domain)
             UserDefaults.standard.synchronize()
         }
-        let gate = CommandLine.arguments.contains("--live") ? DispatchSemaphore(value: 0) : nil
+        let full = CommandLine.arguments.contains("--full")
+        let gate = (full || CommandLine.arguments.contains("--live")) ? DispatchSemaphore(value: 0) : nil
         defer { gate?.signal() }
-        let w = try fixture(home, gate: gate)
+        let entered = full ? DispatchSemaphore(value: 0) : nil
+        let w = try fixture(home, gate: gate, entered: entered)
         w.showingGuide = false
         guard !w.maintenance.updates, !w.maintenance.malware, !w.maintenance.trash else { throw Failure.invalidFixture }
         let host = NSHostingView(rootView: ProgressPanel(workspace: w).environment(w).padding(18)
@@ -456,7 +594,11 @@ import Vision
         defer { worker?.cancel() }
         #if LIVE_REVIEW
         if let gate {
-            try await liveReview(w, home: home, window: window, gate: gate)
+            if let entered {
+                try await fullReview(w, home: home, window: window, gate: gate, entered: entered)
+            } else {
+                try await liveReview(w, home: home, window: window, gate: gate)
+            }
             worker?.cancel()
             let reads = try await worker?.value ?? 0
             guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
