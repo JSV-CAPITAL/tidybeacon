@@ -10,20 +10,24 @@ public final class CarePacing: @unchecked Sendable {
     private var limited = false
     private var nextSample = ContinuousClock.now
     private var nextYield = ContinuousClock.now
-    private var slowReadUntil = ContinuousClock.now
+    private var slowUntil = ContinuousClock.now
+    private var yieldSeconds: TimeInterval = 0
+    private var progress: (phase: String, count: Int, time: ContinuousClock.Instant)?
     private let busy: @Sendable () -> Bool
+    private let conservingPower: @Sendable () -> Bool
     private let changed: @Sendable (_ paused: Bool, _ limited: Bool) -> Void
 
     public convenience init(changed: @escaping @Sendable (Bool, Bool) -> Void) {
-        self.init(busy: {
+        self.init(busy: { FileUseChecks.highLoadAdvice != nil }, conservingPower: {
             let info = ProcessInfo.processInfo
             return info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-                || FileUseChecks.highLoadAdvice != nil
         }, changed: changed)
     }
 
-    init(busy: @escaping @Sendable () -> Bool, changed: @escaping @Sendable (Bool, Bool) -> Void) {
+    init(busy: @escaping @Sendable () -> Bool, conservingPower: @escaping @Sendable () -> Bool = { false },
+         changed: @escaping @Sendable (Bool, Bool) -> Void) {
         self.busy = busy
+        self.conservingPower = conservingPower
         self.changed = changed
     }
 
@@ -34,10 +38,22 @@ public final class CarePacing: @unchecked Sendable {
         condition.unlock()
     }
 
-    func observeRead(_ duration: Duration) {
+    /// Throttle only intermediate UI counts. Check results and preview events
+    /// bypass this gate, as do phase changes, resets and the first positive count.
+    public func shouldPublish(_ phase: String, _ count: Int, at now: ContinuousClock.Instant = .now) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        if let progress, progress.phase == phase, progress.count > 0, count >= progress.count,
+           now - progress.time < .milliseconds(40) { return false }
+        progress = (phase, count, now)
+        return true
+    }
+
+    func observeLatency(_ duration: Duration) {
         guard duration >= .milliseconds(25) else { return }
         condition.lock()
-        slowReadUntil = .now + .seconds(2)
+        slowUntil = .now + .seconds(2)
+        yieldSeconds = 0.006
         condition.unlock()
     }
 
@@ -60,7 +76,13 @@ public final class CarePacing: @unchecked Sendable {
         try Task.checkCancellation()
         let now = ContinuousClock.now
         if now >= nextSample {
-            let slow = now < slowReadUntil || busy()
+            // One-minute load may stay high after contention ends. Give actual
+            // UI queue delay and slow file reads more weight than that average.
+            DispatchQueue.main.async { [weak self] in self?.observeLatency(now.duration(to: .now)) }
+            if now < slowUntil { yieldSeconds = 0.006 }
+            else if conservingPower() { yieldSeconds = 0.004 }
+            else { yieldSeconds = busy() ? 0.001 : 0 }
+            let slow = yieldSeconds > 0
             if slow != limited {
                 limited = slow
                 changed(false, slow)
@@ -68,9 +90,9 @@ public final class CarePacing: @unchecked Sendable {
             nextSample = now + .milliseconds(500)
         }
         // Bound the duty cycle instead of skipping files or weakening verification.
-        if limited && now >= nextYield {
+        if yieldSeconds > 0 && now >= nextYield {
             nextYield = now + .milliseconds(32)
-            _ = condition.wait(until: Date(timeIntervalSinceNow: 0.004))
+            _ = condition.wait(until: Date(timeIntervalSinceNow: yieldSeconds))
             try Task.checkCancellation()
         }
     }

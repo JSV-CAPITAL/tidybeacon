@@ -155,8 +155,14 @@ public struct BrowserStorage: Sendable {
                                    fileUseFailure: .browserRunning)
             }
             do {
+                try FileUseChecks.requireIdle(item.url)
+                guard permitted(item.url, browser: browser), item.isCurrent() else { return .held(item, .unverified) }
+                guard !browser.bundleIDs.contains(where: isRunning) else { return .held(item, .browserRunning) }
+                try FileUseChecks.checkCancellation()
                 let receipt = try TrashRecovery.recordFolder(item, home: home, move: move)
                 return ToolReceipt(item: item, failure: nil, recovery: receipt)
+            } catch let reason as FileUseFailure {
+                return .held(item, reason)
             } catch {
                 if let reason = FileUseFailure.moving(error) { return .held(item, reason) }
                 return ToolReceipt(item: item, failure: error.localizedDescription)

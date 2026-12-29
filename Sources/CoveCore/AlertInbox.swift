@@ -70,11 +70,19 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     private var diskLoss: Bool?
     public var warnOnDiskLoss: Bool {
         get { diskLoss == true }
-        set { diskLoss = newValue ? true : nil }
+        set {
+            diskLoss = newValue ? true : nil
+            if !newValue { keepDiskHistory = false }
+        }
+    }
+    private var diskHistory: Bool?
+    public var keepDiskHistory: Bool {
+        get { diskHistory == true }
+        set { diskHistory = newValue ? true : nil }
     }
     // Keep the legacy layout when reading summaries during migration.
     private enum CodingKeys: String, CodingKey {
-        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss
+        case afterQuit, deliveryFailed, helperEntries = "entries", updateEntry, liveEntries, diskLoss, diskHistory
     }
     private var helperEntries = [Entry]()
     private var updateEntry: Entry?
@@ -97,7 +105,8 @@ public struct AlertInbox: Codable, Sendable, Equatable {
     public init() {}
 
     var valid: Bool {
-        !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&
+        (!keepDiskHistory || warnOnDiskLoss) &&
+            !helperEntries.contains { $0.kind == .updates || $0.kind.liveOnly || ($0.kind == .backgroundLoss && !$0.fromHelper) } &&
             liveEntries?.contains { !$0.kind.liveOnly || $0.fromHelper } != true &&
             (updateEntry == nil || (updateEntry?.kind == .updates && updateEntry?.fromHelper == false)) &&
             entries.count <= Kind.allCases.count && entries.count == Set(entries.map(\.kind)).count
@@ -116,7 +125,8 @@ public struct AlertInbox: Codable, Sendable, Equatable {
             return
         }
         // Escalation reopens review once, preserving the snooze and one notice per episode.
-        if var old, old.active, kind != .malware && kind != .integrity && !(kind == .updates && newOffer) {
+        let replacement = newOffer && (kind == .updates || kind == .backgroundLoss)
+        if var old, old.active, kind != .malware && kind != .integrity && !replacement {
             if urgent, old.urgentAt == nil, let index = entries.firstIndex(of: old) {
                 old.urgentAt = now
                 old.acknowledged = false
@@ -152,10 +162,18 @@ public struct AlertInbox: Codable, Sendable, Equatable {
         }
     }
 
-    mutating func observe(_ status: BackgroundProtection.Status) {
+    mutating func observeDiskLoss(_ status: BackgroundProtection.Status) {
         if warnOnDiskLoss, let warning = status.disk?.warning {
-            observe(.backgroundLoss, active: warning, helper: true, at: status.date, urgent: warning && status.lowSpace)
+            // A gap alone cannot clear an earlier warning. A new measured interval
+            // after that gap gets its own link, preserving snooze and delivery limits.
+            let fresh = status.diskHistory(at: status.date).first?.warningDate == status.date
+            observe(.backgroundLoss, active: warning, helper: true, at: status.date,
+                    newOffer: fresh, urgent: warning && status.lowSpace)
         }
+    }
+
+    mutating func observe(_ status: BackgroundProtection.Status) {
+        observeDiskLoss(status)
         if status.freeBytes != nil {
             observe(.storage, active: status.lowSpace, helper: true, at: status.date)
         }

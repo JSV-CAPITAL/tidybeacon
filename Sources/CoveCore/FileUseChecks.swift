@@ -101,7 +101,8 @@ public final class FileUseChecks: Sendable {
     }
 
     static func query(_ paths: [String], shouldStop: () -> Bool, stopOnMatch: Bool,
-                      timeout: Duration = .seconds(25), item: URL? = nil) throws -> Set<ino_t> {
+                      timeout: Duration = .seconds(25), item: URL? = nil,
+                      completed: (Set<pid_t>, Date) -> Void = { _, _ in }) throws -> Set<ino_t> {
         let operation = current
         func checkStop() throws {
             if Task.isCancelled || shouldStop() || operation?.stop() == true { throw FileUseFailure.cancelled }
@@ -157,7 +158,18 @@ public final class FileUseChecks: Sendable {
                 throw FileUseFailure.unverified
             } else if !running {
                 guard n == 0, task.terminationReason == .exit else { throw FileUseFailure.unverified }
-                return try result(data, status: task.terminationStatus)
+                let status = task.terminationStatus
+                var processes = Set<pid_t>()
+                guard let inodes = parseFileUse(data, status: status, onProcess: { processes.insert($0) }) else {
+                    return try result(data, status: status)
+                }
+                // A positive match with an incomplete search is sufficient to skip, never to quit.
+                if status == 0 || inodes.isEmpty { completed(processes, checked) }
+                return inodes
+            } else if n == 0 {
+                // The pipe can close before Foundation delivers the exit status. POLLHUP
+                // returns immediately here and would spin a CPU on a busy Mac.
+                Thread.sleep(forTimeInterval: 0.005)
             } else {
                 var pending = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                 if Darwin.poll(&pending, 1, 50) < 0 && errno != EINTR { throw FileUseFailure.unverified }
@@ -174,23 +186,50 @@ public final class FileUseChecks: Sendable {
         throw FileUseFailure.unverified
     }
 
+    /// Read the complete response. The early-exit PID used for a skip label cannot authorize a quit.
+    public static func blocker(at url: URL, regularFile: Bool, locks: URL? = nil) throws -> CleanupBlocker? {
+        let urls = [url] + (locks.map { [$0] } ?? [])
+        let before = try urls.map { try identity($0, regularFile: regularFile) }
+        var single: (pid_t, Date)?
+        let open = try query(arguments(urls, regularFile), shouldStop: { false }, stopOnMatch: false) { pids, date in
+            if pids.count == 1, let pid = pids.first { single = (pid, date) }
+        }
+        guard try urls.map({ try identity($0, regularFile: regularFile) }) == before else { throw FileUseFailure.unverified }
+        try checkCancellation()
+        if open.isEmpty { return nil }
+        guard let (pid, checked) = single, let app = CleanupBlocker.capture(pid: pid, checked: checked) else {
+            throw FileUseFailure.inUse
+        }
+        return app
+    }
+
+    private static func identity(_ item: URL, regularFile: Bool) throws -> Stamp {
+        if regularFile {
+            guard directoryInfo(item.deletingLastPathComponent()) != nil, let info = metadata(item) else {
+                throw errno == EACCES || errno == EPERM ? FileUseFailure.permission : FileUseFailure.unverified
+            }
+            guard FileItem.eligible(info) else { throw FileUseFailure.unverified }
+            return Stamp(info)
+        }
+        guard let info = directoryInfo(item) else {
+            throw errno == EACCES || errno == EPERM ? FileUseFailure.permission : FileUseFailure.unverified
+        }
+        return Stamp(info)
+    }
+
+    private static func arguments(_ urls: [URL], _ regular: Bool) -> [String] {
+        regular ? ["--"] + urls.map(\.path) : urls.flatMap { ["+D", $0.path] }
+    }
+
     // A single decision may require both a model and its lock tree to be idle.
     static func requireIdle(_ url: URL, regularFile: Bool = false, locks: URL? = nil,
                             shouldStop: () -> Bool = { false }) throws {
         let urls = [url] + (locks.map { [$0] } ?? [])
-        func identity(_ item: URL) throws -> Stamp {
-            let info = regularFile ? metadata(item) : directoryInfo(item)
-            guard let info else {
-                throw errno == EACCES || errno == EPERM ? FileUseFailure.permission : FileUseFailure.unverified
-            }
-            guard !regularFile || FileItem.capture(item) != nil else { throw FileUseFailure.unverified }
-            return Stamp(info)
-        }
         current?.holders.withLock { $0[url.path] = nil }
-        let before = try urls.map(identity)
-        let paths = regularFile ? ["--", url.path] : urls.flatMap { ["+D", $0.path] }
+        let before = try urls.map({ try identity($0, regularFile: regularFile) })
+        let paths = arguments(urls, regularFile)
         guard try query(paths, shouldStop: shouldStop, stopOnMatch: true, item: url).isEmpty else { throw FileUseFailure.inUse }
-        guard try urls.map(identity) == before else { throw FileUseFailure.unverified }
+        guard try urls.map({ try identity($0, regularFile: regularFile) }) == before else { throw FileUseFailure.unverified }
         guard !shouldStop(), !Task.isCancelled, current?.stop() != true else { throw FileUseFailure.cancelled }
     }
 }
@@ -201,6 +240,11 @@ func directoryIsIdle(_ dir: URL, regularFile: Bool = false, shouldStop: () -> Bo
 
 // lsof +D can report open files AND exit 1 if another path had no match.
 func parseOpenInodes(_ data: Data, status: Int32, onMatch: (pid_t) -> Void = { _ in }) -> Set<ino_t>? {
+    parseFileUse(data, status: status, onProcess: { _ in }, onMatch: onMatch)
+}
+
+private func parseFileUse(_ data: Data, status: Int32, onProcess: (pid_t) -> Void,
+                          onMatch: (pid_t) -> Void = { _ in }) -> Set<ino_t>? {
     if data.isEmpty { return status == 1 ? [] : nil }
     guard status == 0 || status == 1, data.last == 10,
           let text = String(data: data, encoding: .ascii) else { return nil }
@@ -212,6 +256,7 @@ func parseOpenInodes(_ data: Data, status: Int32, onMatch: (pid_t) -> Void = { _
         switch line.first {
         case "p" where last == nil || last == .inode:
             guard let pid = pid_t(line.dropFirst()), pid >= 0 else { return nil }
+            onProcess(pid)
             if firstPID == nil { firstPID = pid }
             last = .pid
         case "f" where last == .pid || last == .inode:

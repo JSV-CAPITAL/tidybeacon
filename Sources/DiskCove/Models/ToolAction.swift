@@ -7,9 +7,11 @@ struct ToolRequest: Identifiable, Sendable {
     var retry: Retry? = nil
 
     struct Retry: Sendable {
-        let id: UUID
-        let records: Set<UUID>
-        let total: Int
+        let group: CleanupRetry
+        let blocker: CleanupBlocker?
+        var id: UUID { group.id }
+        var records: Set<UUID> { Set(group.items.map(\.id)) }
+        var total: Int { group.count }
         let reviewed: Int
         let smartFolders: [URL]?
     }
@@ -75,7 +77,8 @@ struct ToolRequest: Identifiable, Sendable {
 }
 
 extension ToolRequest {
-    static func review(_ review: CleanupRetry.Review, for group: CleanupRetry, smartFolders: [URL]) -> Self {
+    static func review(_ review: CleanupRetry.Review, for group: CleanupRetry, smartFolders: [URL],
+                       blocker: CleanupBlocker? = nil) -> Self {
         let action: Action
         var roots: [URL]?
         switch review {
@@ -94,7 +97,7 @@ extension ToolRequest {
             case .xcode: action = .xcode(items)
             }
         }
-        return Self(action: action, retry: Retry(id: group.id, records: Set(group.items.map(\.id)), total: group.count,
+        return Self(action: action, retry: Retry(group: group, blocker: blocker,
                                                 reviewed: review.count, smartFolders: roots))
     }
 

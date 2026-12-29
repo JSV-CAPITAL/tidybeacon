@@ -59,9 +59,38 @@ struct StorageTimelineView: View {
     }
 }
 
+struct BackgroundDropView: View {
+    let id: Date
+    let metrics: Metrics
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Storage Timeline · Background drop").font(.title2.bold())
+                Spacer()
+                Button("Refresh") { metrics.refresh() }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            if metrics.health.inbox?.keepDiskHistory == true,
+               let drop = workspace.maintenance.helperStatus?.diskHistory().first(where: { $0.id == id }) {
+                Text("Only helper checks 10–30 minutes apart are compared. The low point is the lowest sampled value. Checks can miss brief changes. The helper does not measure folders.")
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    StorageEventCard(event: drop.event, metrics: metrics, background: drop).padding(1)
+                }
+            } else {
+                ContentUnavailableView("This interval is no longer available", systemImage: "clock.arrow.circlepath")
+            }
+        }.font(.callout).padding(22).frame(width: 700, height: 590).onAppear { metrics.refresh() }
+    }
+}
+
 private struct StorageEventCard: View {
     let event: StorageTimeline.Event
     let metrics: Metrics
+    var background: StorageTimeline.BackgroundDrop? = nil
     @Environment(Workspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
     private var trends: StorageTrends { metrics.trends }
@@ -72,7 +101,8 @@ private struct StorageEventCard: View {
                 Label(event.rapid ? "Rapid drop" : "Storage drop", systemImage: "arrow.down.right.circle")
                 Text(bytes(event.loss))
                 Spacer()
-                Text(event.status.rawValue).foregroundStyle(.secondary)
+                Text(background != nil && event.status == .active ? "Recovery unconfirmed" : event.status.rawValue)
+                    .foregroundStyle(.secondary)
             }.font(.headline)
             HStack {
                 reading("Free at start", event.start)
@@ -81,14 +111,38 @@ private struct StorageEventCard: View {
             }
             if event.restored > 0 { Text("\(bytes(event.restored)) gained since the low point.") }
             Divider()
-            folders
-            Divider()
-            context
-            ViewThatFits(in: .horizontal) {
-                HStack { actions }
-                VStack(alignment: .leading) { actions }
-            }.disabled(workspace.locked)
+            if let background, !background.matches(metrics.disk?.reading, volume: metrics.disk?.volume) {
+                Text("Couldn’t confirm this volume with a fresh reading. Folder comparisons, unexplained loss and a current cleanup target are unavailable.").foregroundStyle(.orange)
+            } else {
+                if background != nil, let disk = metrics.disk { guidance(disk) }
+                folders
+                Divider()
+                context
+                ViewThatFits(in: .horizontal) {
+                    HStack { actions }
+                    VStack(alignment: .leading) { actions }
+                }.disabled(workspace.locked)
+            }
         }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
+    }
+
+    @ViewBuilder private func guidance(_ disk: Disk) -> some View {
+        let reserve = metrics.health.reserve
+        Text("Now · \(bytes(disk.available)) free · \(reserve.label) reserve").fontWeight(.semibold)
+        if let amount = reserve.shortfall(free: disk.available, total: disk.total) {
+            Text("Aim for another \(bytes(amount)) to reach today’s reserve, rounded up to whole MB. Moving files to Trash alone does not free this space.")
+            Button("Plan Cleanup…") {
+                let current = Disk()
+                guard background?.matches(current?.reading, volume: current?.volume) == true else { metrics.refresh(); return }
+                dismiss()
+                workspace.settingGoal = true
+            }.disabled(workspace.locked)
+        } else if disk.available >= reserve.bytes {
+            Text("The current reserve is met. No cleanup is needed to reach it.")
+        } else {
+            Text("Choose a smaller reserve in Storage.").foregroundStyle(.orange)
+        }
+        Divider()
     }
 
     private func reading(_ title: String, _ point: StorageTrend.Point) -> some View {
@@ -111,11 +165,11 @@ private struct StorageEventCard: View {
                 Text("Estimated unexplained loss  \(bytes(unexplained))").fontWeight(.semibold)
             }.monospacedDigit()
             Text("Readings align within 20 seconds or less. Shared blocks and other changes can offset growth. A size change alone cannot establish cause or removable space.").foregroundStyle(.secondary)
-        } else {
+        } else if report.expected > 0 {
             Text("Unexplained amount unknown. \(report.rows.filter(\.aligned).count) of \(report.expected) tracked folders have aligned readings.").foregroundStyle(.secondary)
         }
         if report.expected == 0 {
-            Text("No folders tracked. Choose folders in Storage to measure future changes. You can still investigate this drop.").foregroundStyle(.secondary)
+            Text("Without tracked folders, the unexplained amount is unknown. Choose folders in Storage to measure future changes.").foregroundStyle(.secondary)
         } else if !report.gaps.isEmpty {
             DisclosureGroup("Coverage gaps (\(report.gaps.count))") {
                 ForEach(report.gaps) { gap in
@@ -197,7 +251,7 @@ private struct StorageEventCard: View {
                 workspace.explore(SpaceInventory.startup, investigating: event)
             }
         }.fixedSize().help("Read-only comparison with saved sizes and file dates during this drop.")
-        Button("Plan Cleanup…") { dismiss(); workspace.settingGoal = true }
+        if background == nil { Button("Plan Cleanup…") { dismiss(); workspace.settingGoal = true } }
     }
 
     private func signed(_ value: Int64) -> String {

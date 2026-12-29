@@ -1,4 +1,4 @@
-"""From the repo root after swift test: LC_ALL=C python3 -B script/test_care_ui.py "$R" [--baseline] [--load] [--repeat 3]."""
+"""From the repo root after swift test: LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --repeat 3."""
 import argparse
 import os
 import plistlib
@@ -12,7 +12,7 @@ from release import harness, interrupted, preflight, require
 
 
 def build(run, work, baseline):
-    debug = run / ("build44" if baseline else "build") / "out"
+    debug = run / ("build45" if baseline else "build") / "out"
     products = debug / "Products/Debug"
     objects = debug / "Intermediates.noindex/TidyBeacon.build/Debug/TidyBeacon-p.build/Objects-normal/arm64"
     parts = sorted(p for p in objects.glob("*.o") if p.name != "DiskCoveApp.o")
@@ -54,18 +54,29 @@ def measure(run, binary, load):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.44 debug products in build44")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.45 debug products in build45")
+    parser.add_argument("--compare", action="store_true", help="Alternate both builds, with and without the worker")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
+    if args.compare and (args.baseline or args.load):
+        parser.error("--compare includes both builds and load conditions")
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
     preflight()
     with harness(args.run) as root, tempfile.TemporaryDirectory(dir=root) as directory:
-        executable = build(root, Path(directory), args.baseline)
+        cases = [(True, False), (False, False), (False, True), (True, True)] if args.compare else [(args.baseline, args.load)]
+        binaries = {}
+        for baseline, _ in cases:
+            if baseline not in binaries:
+                preflight()
+                binaries[baseline] = build(root, Path(directory), baseline)
         for attempt in range(1, args.repeat + 1):
-            preflight()
-            print(f"build={'build44' if args.baseline else 'build'} sample={attempt} "
-                  f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={args.load} "
-                  f"domain={executable.name}", flush=True)
-            measure(root, executable, args.load)
+            for baseline, load in cases:
+                preflight()
+                executable = binaries[baseline]
+                print(f"build={'build45' if baseline else 'build'} sample={attempt} "
+                      f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
+                      f"domain={executable.name}", flush=True)
+                measure(root, executable, load)
+            cases.reverse()

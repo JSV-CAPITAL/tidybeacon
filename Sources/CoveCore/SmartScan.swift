@@ -86,15 +86,17 @@ extension Scanner {
         let readingFolders = !tools.isDisjoint(with: CareTool.folderChecks)
         if let previous, !readingFolders, tools.isDisjoint(with: [.cleanup, .developer]) { return previous }
         let roots = fileFolders ?? [downloadsRoot]
-        let cleanup: Report
+        var cleanup: Report
+        var pendingInstallers = false
         if !tools.contains(.cleanup) {
             cleanup = previous?.cleanup ?? Report(scope: .cleanup, home: home)
         } else {
             let installers = roots.contains {
                 $0.isFileURL && ($0.host() ?? "").isEmpty && $0.query() == nil && $0.fragment() == nil && $0.path == downloadsRoot.path
             }
-            cleanup = try scan(.cleanup, includeInstallers: installers, previewCleanup: previewCleanup, progress: progress)
-            try completed(.cleanup(cleanup, installers: installers))
+            pendingInstallers = installers && readingFolders
+            cleanup = try scan(.cleanup, includeInstallers: installers && !readingFolders, previewCleanup: previewCleanup, progress: progress)
+            if !pendingInstallers { try completed(.cleanup(cleanup, installers: installers)) }
             try CarePacing.checkpoint()
         }
         let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
@@ -110,7 +112,30 @@ extension Scanner {
             inventory = (nil, nil, [])
         } else {
             // A failed retry must clear the previous comparison and its suggested extra copies.
-            inventory = try fileInventory(roots, progress: progress)
+            // Publish the shallow installer review before descending into Downloads. Never
+            // walk the same root twice or treat a nested installer as a cleanup candidate.
+            inventory = try fileInventory(roots, downloadsRead: { report, files in
+                guard pendingInstallers else { return }
+                pendingInstallers = false
+                try cleanup.includeInstallers(from: report, files: files)
+                try completed(.cleanup(cleanup, installers: true))
+                try CarePacing.checkpoint()
+                // The preview may have waited for a browser review or a paused
+                // user. Do not follow queued child paths into a replacement.
+                guard let folder = report.folders.first, let info = directoryInfo(folder.url),
+                      TrashRecovery.sameObject(folder.stamp, info), allowed(folder.url)
+                else { throw ScanError.changedFolder }
+            }, progress: progress)
+            if pendingInstallers {
+                if ignored.contains(downloadsRoot) {
+                    cleanup.ignored += 1
+                } else {
+                    cleanup.skip("Couldn’t open \(downloadsRoot.path).")
+                    cleanup.accessDenied += inventory.coverage.first { $0.id.path == downloadsRoot.path }?.accessDenied ?? 0
+                }
+                try completed(.cleanup(cleanup, installers: true))
+                try CarePacing.checkpoint()
+            }
             if let files = inventory.files, let root = files.roots.first {
                 if tools.contains(.files) {
                     for file in files.files {
@@ -188,7 +213,8 @@ extension Scanner {
         return report
     }
 
-    private func fileInventory(_ roots: [URL], progress: @Sendable (String, Int) -> Void) throws
+    private func fileInventory(_ roots: [URL], downloadsRead: (Report, [FileItem]) throws -> Void = { _, _ in },
+                               progress: @Sendable (String, Int) -> Void) throws
         -> (files: Report?, downloads: Report?, coverage: [SmartReport.Folder]) {
         var combined = Report(scope: .files(home), home: home)
         var downloads: Report?
@@ -214,7 +240,14 @@ extension Scanner {
                 status = "Included above"
             } else {
                 let offset = combined.examined
-                part.files = try walk(root, kind: nil, report: &part) { _, count in progress(phase, offset + count) }
+                part.files = try walk(root, kind: nil, report: &part, rootRead: { summary, files in
+                    if root.path == downloadsRoot.path {
+                        try downloadsRead(summary, files)
+                        progress(phase, offset + summary.examined)
+                    }
+                }) { _, count in
+                    progress(phase, offset + count)
+                }
                 if let stamp = part.folders.first?.stamp { scanned.insert(stamp.inode) }
                 if root.pathComponents == downloadsRoot.pathComponents, !part.folders.isEmpty {
                     part.files.sort { $0.allocated > $1.allocated }
@@ -225,12 +258,7 @@ extension Scanner {
             coverage.append(.init(root, status, part))
             combined.folders += part.folders
             combined.files += part.files
-            combined.examined += part.examined
-            combined.ignored += part.ignored
-            combined.excluded += part.excluded
-            combined.skipped += part.skipped
-            combined.accessDenied += part.accessDenied
-            combined.issues += part.issues.prefix(12 - combined.issues.count)
+            combined.includeCoverage(part)
         }
         guard let first = combined.roots.first else { return (nil, nil, coverage) }
         combined.scope = .files(first)
@@ -246,5 +274,32 @@ extension Scanner {
             parent.deleteLastPathComponent()
         }
         return false
+    }
+}
+
+private extension Report {
+    mutating func includeInstallers(from root: Report, files: [FileItem]) throws {
+        var installers = [Group]()
+        for file in files {
+            try CarePacing.checkpoint()
+            if Kind.installers.accepts(file, at: date) {
+                installers.append(Group(kind: .installers, title: file.url.lastPathComponent, files: [file]))
+            }
+        }
+        groups += installers.sorted { $0.bytes > $1.bytes }
+        // Every top-level folder counts as excluded for this shallow review,
+        // including directories that the personal file walk will descend into.
+        let excluded = root.examined - root.skipped - installers.count
+        guard excluded >= 0 else { throw ScanError.changedFolder }
+        includeCoverage(root, excluded: excluded)
+    }
+
+    mutating func includeCoverage(_ part: Report, excluded: Int? = nil) {
+        examined += part.examined
+        ignored += part.ignored
+        self.excluded += excluded ?? part.excluded
+        skipped += part.skipped
+        accessDenied += part.accessDenied
+        issues += part.issues.prefix(max(0, 12 - issues.count))
     }
 }

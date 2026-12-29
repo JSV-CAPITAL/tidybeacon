@@ -130,15 +130,28 @@ final class CareScanTests: XCTestCase {
         }
     }
 
-    func testAdaptiveCheckpointsLimitOnlyBusyOrSlowReads() throws {
-        for busy in [true, false] {
+    func testAdaptiveCheckpointsRespondToPowerLoadAndLatency() throws {
+        for scenario in ["idle", "busy", "power", "latency"] {
             let limited = OSAllocatedUnfairLock(initialState: false)
-            let control = CarePacing(busy: { busy }) { _, slow in limited.withLock { $0 = slow } }
-            if !busy { control.observeRead(.milliseconds(40)) }
+            let control = CarePacing(busy: { scenario == "busy" }, conservingPower: { scenario == "power" }) { _, slow in
+                limited.withLock { $0 = slow }
+            }
+            control.observeLatency(.milliseconds(scenario == "latency" ? 40 : 1))
             try CarePacing.$current.withValue(control) { try CarePacing.checkpoint() }
-            XCTAssertTrue(limited.withLock { $0 })
+            XCTAssertEqual(limited.withLock { $0 }, scenario != "idle")
             XCTAssertNil(CarePacing.current)
         }
+    }
+
+    func testDeepProgressLimitsIntermediateCountsOnly() {
+        let control = CarePacing { _, _ in }
+        let start = ContinuousClock.now
+        XCTAssertTrue(control.shouldPublish("Read", 0, at: start))
+        XCTAssertTrue(control.shouldPublish("Read", 64, at: start))
+        XCTAssertFalse(control.shouldPublish("Read", 128, at: start + .milliseconds(39)))
+        XCTAssertTrue(control.shouldPublish("Read", 256, at: start + .milliseconds(40)))
+        XCTAssertTrue(control.shouldPublish("Compare", 320, at: start + .milliseconds(41)))
+        XCTAssertTrue(control.shouldPublish("Compare", -1, at: start + .milliseconds(42)))
     }
 
     func testQuickReviewExcludesPersonalFilesAndNeverChecksOnline() async throws {

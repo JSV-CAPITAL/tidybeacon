@@ -300,6 +300,7 @@ public struct Scanner: Sendable {
     }
 
     func walk(_ root: URL, kind: Kind?, report: inout Report,
+              rootRead: (Report, [FileItem]) throws -> Void = { _, _ in },
               progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
         let phase = kind?.rawValue ?? "Reading folder"
         progress(phase, report.examined)
@@ -363,14 +364,20 @@ public struct Scanner: Sendable {
                     found.append(file)
                 } else { report.excluded += 1 }
             }
+            if dir == root { try rootRead(report, found) }
         }
         return found
     }
 }
 
 public enum ScanError: LocalizedError {
-    case unsupportedFolder
+    case unsupportedFolder, changedFolder
     public var errorDescription: String? {
-        "Choose a regular folder inside your home, such as Downloads. Hidden folders, links, packages, code repositories, Library and Applications are excluded."
+        switch self {
+        case .unsupportedFolder:
+            "Choose a regular folder inside your home, such as Downloads. Hidden folders, links, packages, code repositories, Library and Applications are excluded."
+        case .changedFolder:
+            "The Downloads folder changed or became unavailable during the scan. Check the folder and scan again."
+        }
     }
 }

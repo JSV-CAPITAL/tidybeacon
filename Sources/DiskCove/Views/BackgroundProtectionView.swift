@@ -97,6 +97,7 @@ struct BackgroundProtectionView: View {
     @State private var state = HelperRegistration.State.unregistered
     @State private var mode = BackgroundProtection.Mode.off
     @State private var confirming = false
+    @State private var disabling = false
     @State private var changing = false
     @State private var issue: String?
 
@@ -157,7 +158,7 @@ struct BackgroundProtectionView: View {
                     Button(mode == .paused ? "Resume Helper…" : "Enable Helper…") { confirming = true }
                 }
                 if mode != .off || state == .approved || state == .pending {
-                    Button("Disable Helper") { apply { try await control.disable() } }
+                    Button("Disable Helper…") { disabling = true }
                 }
                 if state == .pending || issue != nil {
                     Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
@@ -170,6 +171,12 @@ struct BackgroundProtectionView: View {
         .padding(14).panel()
         .onAppear { refresh() }
         .onChange(of: phase) { if phase == .active { refresh() } }
+        .alert("Disable the helper?", isPresented: $disabling) {
+            Button("Cancel", role: .cancel) {}
+            Button("Disable Helper", role: .destructive) { apply { try await control.disable() } }
+        } message: {
+            Text("Stops after-quit checks and notifications. Clears background disk-loss history and checkpoints. Alert summaries stay in place.")
+        }
         .alert("Allow checks after quitting TidyBeacon?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Allow Helper") { apply { try control.enable(confirmed: true) } }

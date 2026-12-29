@@ -34,6 +34,62 @@ public struct StorageTimeline: Sendable {
         }
     }
 
+    /// Background samples use a separate opt-in, cadence and local store. Reuse
+    /// the live event for investigation without inserting it into live history.
+    public struct BackgroundDrop: Identifiable, Codable, Sendable {
+        public var id: Date { event.id }
+        public let warningDate: Date
+        public private(set) var event: Event
+        private let fingerprint: Data
+        private let reserveBytes: Int64
+
+        var valid: Bool {
+            event.valid && event.rapid && event.observedWrites == nil && fingerprint.count == 32 &&
+            (600...1800).contains(warningDate.timeIntervalSince(event.start.date)) &&
+            warningDate <= event.low.date && reserveBytes > 0
+        }
+
+        func retained(at now: Date) -> Bool {
+            id > now - 604_800 && event.last.date <= now
+        }
+
+        /// Never apply a past shortfall to another disk, or a stale reading.
+        public func matches(_ point: Point?, volume: UUID?, now: Date = .now) -> Bool {
+            guard let point, let volume, point.total == event.start.total, point.date >= event.last.date,
+                  (0...45).contains(now.timeIntervalSince(point.date)), retained(at: now) else { return false }
+            return fingerprint == BackgroundProtection.DiskComparison.key(volume, point.total, reserveBytes)
+        }
+
+        static func interrupt(_ drops: inout [Self]) {
+            if drops.first?.event.status == .active { drops[0].event.status = .interrupted }
+        }
+
+        static func record(_ drops: inout [Self], before: Point?, latest: Point?,
+                           disk: BackgroundProtection.DiskComparison?, reserve: StorageReserve,
+                           previousWarning: Bool) {
+            guard let disk, let warning = disk.warning, let before, let latest else {
+                interrupt(&drops)
+                return
+            }
+            // A flat check ends the alert, but can still show a later recovery.
+            // A new rapid warning gets its own interval and inbox link.
+            if let first = drops.first, first.event.status == .active,
+               first.fingerprint == disk.fingerprint, first.event.last.date == before.date,
+               !warning || previousWarning {
+                drops[0].event.last = latest
+                if latest.free < first.event.low.free { drops[0].event.low = latest }
+                if latest.free >= first.event.start.free { drops[0].event.status = .recovered }
+                return
+            }
+            interrupt(&drops)
+            guard warning else { return }
+            let event = Event(start: before, rapid: true, low: latest, last: latest)
+            drops.insert(Self(warningDate: latest.date, event: event, fingerprint: disk.fingerprint,
+                              reserveBytes: reserve.bytes), at: 0)
+            if drops.count > 32 { drops.removeLast() }
+        }
+    }
+
     public private(set) var enabled = false
     public private(set) var unreadable = false
     public private(set) var events = [Event]()

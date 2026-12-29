@@ -314,3 +314,44 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return .app(plan)
     }
 }
+
+extension CleanupRetry {
+    /// Only a single, freshly reconstructed selection may offer a quit. Batches,
+    /// app removal and recovery keep their per-item checks and never quit anything.
+    public func checkedReview(ignoring ignored: IgnoreList, history: ActivityHistory?, applications: Applications,
+                              isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
+                              xcodeIsBusy: @Sendable () -> Bool, smartFolders: [URL]) throws
+        -> (review: Review, blocker: CleanupBlocker?)? {
+        let home = applications.home
+        let browser = items.count == 1 && tool == .browser
+            ? BrowserStorage(home: home).browser(for: items[0].url) : nil
+        // Inspect a running browser's cache only for a possible handoff. It cannot
+        // be moved until the real browser and open-file checks both pass.
+        let runningIDs = browser?.bundleIDs.filter(isRunning) ?? []
+        guard let review = try review(ignoring: ignored, history: history, applications: applications,
+            isRunning: { id in !runningIDs.contains(id) && isRunning(id) }, isKnown: isKnown,
+            xcodeIsBusy: xcodeIsBusy, smartFolders: smartFolders) else { return nil }
+        guard items.count == 1 else { return (review, nil) }
+        let blocker: CleanupBlocker?
+        switch review {
+        case .trash(let plan, _):
+            guard let file = plan.files.first, file.isCurrent() else { return nil }
+            blocker = try FileUseChecks.blocker(at: file.url, regularFile: true)
+            guard file.isCurrent(), plan.keepers[file.url]?.isCurrent() != false else { return nil }
+        case .files(let tool, let files):
+            guard let file = files.first else { return nil }
+            let subject = tool == .mail ? file.url.deletingLastPathComponent() : file.url
+            let locks = tool == .ai ? try AIStorage(home: home).retryLocks(for: subject) : nil
+            blocker = try FileUseChecks.blocker(at: subject, regularFile: !subject.hasDirectoryPath, locks: locks)
+            guard file.isCurrent() else { return nil }
+            if !runningIDs.isEmpty {
+                guard let blocker, runningIDs == [blocker.bundleID] else { throw FileUseFailure.browserRunning }
+            }
+            if tool == .xcode && (blocker != nil || xcodeIsBusy()) { throw FileUseFailure.buildBusy }
+        case .app, .restore: return (review, nil)
+        }
+        try FileUseChecks.checkCancellation()
+        if let blocker, ignored.overlaps(blocker.url) { throw FileUseFailure.inUse }
+        return (review, blocker)
+    }
+}

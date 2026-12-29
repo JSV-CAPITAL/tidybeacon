@@ -92,7 +92,7 @@ struct Activity: View {
                 .popover(isPresented: $showingSkips) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Skipped items").font(.title2.bold())
-                        Text("Review one item or a group. You’ll confirm again before anything moves. Dismiss removes the reminder only. Up to 500 skips are kept for seven days.")
+                        Text("Review one item to check for a blocking app. Only individual retries can request a quit. Groups leave busy items in place. Confirm again before anything moves. Dismiss removes the reminder only. Up to 500 skips are kept for seven days.")
                         if let advice = FileUseChecks.highLoadAdvice {
                             Label(advice, systemImage: "clock").foregroundStyle(.orange)
                         }

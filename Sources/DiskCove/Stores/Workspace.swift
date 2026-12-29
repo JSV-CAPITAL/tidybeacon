@@ -820,6 +820,7 @@ final class Workspace {
             }
             return try await CarePacing.$current.withValue(deepControl) {
                 try await operation(active) { phase, count in
+                    guard !Task.isCancelled, deepControl?.shouldPublish(phase, count) != false else { return }
                     Task { @MainActor in
                         if self.token == id { self.phase = phase; self.count = count }
                     }
@@ -880,6 +881,7 @@ final class Workspace {
     func cancel() {
         guard let busy = self.busy else { return }
         scanTask?.cancel()
+        deepControl?.setPaused(false)
         resuming?.cancel()
         if manualScanID != nil {
             finishScan()
@@ -952,14 +954,27 @@ final class Workspace {
         beginOperation("Moving \(total.formatted()) \(total == 1 ? "file" : "files") to Trash", total: total)
         Task {
             guard let journal = await prepareJournal(total) else { return }
-            let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                CleanupJournal.$current.withValue(journal) {
-                    plan.moveRecording(ignoring: ignored, shouldStop: { journal.failed || stop.withLock { $0 } },
-                                       record: journal.record) { number in
-                        Task { @MainActor in if operationStop != nil { count = max(count, number) } }
+            let (results, holders) = await Task.detached(priority: .userInitiated) { [self, ignored] in
+                let stopping: @Sendable () -> Bool = { journal.failed || stop.withLock { $0 } }
+                let checks = FileUseChecks(shouldStop: stopping) { [self] in
+                    Task { @MainActor in
+                        guard operationStop != nil, !stopping() else { return }
+                        phase = "Checking file use…"
                     }
                 }
+                let entries = CleanupJournal.$current.withValue(journal) {
+                    FileUseChecks.$current.withValue(checks) {
+                        plan.moveRecording(ignoring: ignored, shouldStop: stopping, record: journal.record) { number in
+                            Task { @MainActor in if operationStop != nil { count = max(count, number) } }
+                        }
+                    }
+                }
+                return (entries, checks.blockingApps)
             }.value
+            blockingApps.removeAll()
+            for record in results where record.fileUseFailure == .inUse {
+                blockingApps[record.id] = record.detail.flatMap { holders[$0] }
+            }
             await finish(results, skipped: total - results.count, journal: journal, trashPlan: plan)
         }
     }
@@ -979,23 +994,23 @@ final class Workspace {
         guard !locked, rulesAreCurrent(), cleanupRetries.contains(where: { $0.id == group.id }) else { return }
         let folders = maintenance.folders
         runScan(.activity) { [history, applications, ignored] _, progress in
-            progress("Rechecking skipped items", 0)
-            return try group.review(ignoring: ignored, history: history, applications: applications,
-                                    isRunning: appIsRunning, isKnown: appIsKnown,
-                                    xcodeIsBusy: xcodeIsBusy, smartFolders: folders)
-        } receive: { [self] review in
+            progress("Rechecking skipped items and file use", 0)
+            return try group.checkedReview(ignoring: ignored, history: history, applications: applications,
+                                           isRunning: appIsRunning, isKnown: appIsKnown,
+                                           xcodeIsBusy: xcodeIsBusy, smartFolders: folders)
+        } receive: { [self] checked in
             guard page == .activity, rulesAreCurrent(), !reviewing else { return }
             guard cleanupRetries.contains(where: { $0.id == group.id }) else {
                 error = "This reminder expired or was resolved. Run a new scan in the original tool."
                 return
             }
-            guard let review else {
+            guard let checked else {
                 let next = !group.canRescanPaths ? "Check the original tool and try again."
                     : "Use Rescan Paths to start a new selection or run a fresh scan in the original tool."
                 error = "No items are ready. They may still be busy, changed or protected. \(next) Nothing was moved."
                 return
             }
-            toolRequest = .review(review, for: group, smartFolders: folders)
+            toolRequest = .review(checked.review, for: group, smartFolders: folders, blocker: checked.blocker)
         }
     }
 
@@ -1021,10 +1036,14 @@ final class Workspace {
         }
     }
 
-    func confirm(_ request: ToolRequest, quitTargets: [String: UpdateQuitTarget] = [:]) {
+    func confirm(_ request: ToolRequest, quitTargets: [String: UpdateQuitTarget] = [:], approveBlocker: Bool = false) {
         guard toolRequest?.id == request.id, !moving, !scanning else { return }
         toolRequest = nil
         guard rulesAreCurrent() else { return }
+        guard approveBlocker == (request.retry?.blocker != nil) else {
+            error = "Review the blocking app and confirm again. Nothing was changed."
+            return
+        }
         if let retry = request.retry, !cleanupRetries.contains(where: {
             $0.id == retry.id && retry.records.isSubset(of: $0.items.map(\.id))
         }) || retry.smartFolders.map({ $0 != maintenance.folders }) == true {
@@ -1105,8 +1124,8 @@ final class Workspace {
             let change: UpdateQueue.Change = { [self] item, result in
                 await noteUpdate(item, result: result)
             }
-            let (results, holders) = await Task.detached(priority: .userInitiated) {
-                [self, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] in
+            let (results, holders, quitIssue) = await Task.detached(priority: .userInitiated) {
+                [self, history, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
                     Task { @MainActor in
                         guard operationStop != nil, number >= count, stop?.withLock({ !$0 }) == true else { return }
@@ -1186,10 +1205,32 @@ final class Workspace {
                         catch { return [.docker(reclaimed: nil, error: error.localizedDescription)] }
                     }
                 }
-                let results = await CleanupJournal.$current.withValue(journal) {
-                    await FileUseChecks.$current.withValue(checks) { await execute() }
+                func runReviewed() async -> ([ActivityRecord], String?) {
+                    guard let retry = request.retry, let blocker = retry.blocker else { return (await execute(), nil) }
+                    progress(0, "Verifying \(blocker.name) and the open item…")
+                    do {
+                        guard !stopping(), retry.total == 1, retry.reviewed == 1,
+                              let fresh = try retry.group.checkedReview(ignoring: ignored, history: history,
+                                  applications: applications, isRunning: appIsRunning, isKnown: appIsKnown,
+                                  xcodeIsBusy: xcodeIsBusy, smartFolders: retry.smartFolders ?? []),
+                              let current = fresh.blocker, blocker.matches(current), !stopping() else {
+                            return ([], "The item or its blocking app changed. Review it again. Nothing was moved.")
+                        }
+                    } catch { return ([], error.localizedDescription) }
+                    progress(0, "Waiting for \(blocker.name) to quit…")
+                    guard let receipt = await blocker.quit(approved: approveBlocker) else {
+                        return ([], "Couldn’t confirm that \(blocker.name) quit. Nothing was moved. If it closes later, reopen it manually.")
+                    }
+                    // Each tool still validates identity, eligibility and file use immediately before moving.
+                    let entries = stopping() ? [] : await execute()
+                    progress(entries.count, "Reopening \(blocker.name)…")
+                    let reopened = await receipt.reopen()
+                    return (entries, reopened ? nil : "Couldn’t verify reopening \(blocker.name). Check the app before opening it manually.")
                 }
-                return (results, checks.blockingApps)
+                let (results, issue) = await CleanupJournal.$current.withValue(journal) {
+                    await FileUseChecks.$current.withValue(checks) { await runReviewed() }
+                }
+                return (results, checks.blockingApps, issue)
             }.value
             var checked = [String: String]()
             if case .restore(let receipts) = request.action {
@@ -1219,6 +1260,7 @@ final class Workspace {
             }
             await finish(results, skipped: total.map { $0 - results.count } ?? 0, outstanding: outstanding, goal: goal,
                          journal: journal, followUpID: followUpID, request: request)
+            if let quitIssue { error = [error, quitIssue].compactMap { $0 }.joined(separator: "\n") }
         }
     }
 

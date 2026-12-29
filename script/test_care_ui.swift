@@ -66,6 +66,45 @@ import SwiftUI
         return data
     }
 
+    // Include cancellation propagation and final cleanup on the main actor. The
+    // previous report and choice must survive both active and paused cancellation.
+    static func cancellation(_ w: Workspace, paused: Bool) async throws -> Duration {
+        let prior = w.care?.date
+        let picks = w.picks[.overview]
+        let target = paused ? "Reading Downloads" : "Comparing file contents"
+        w.startSmartScan(replacingSelection: true)
+        while w.busy == .overview && !(w.phase == target && (1..<10_000).contains(w.count)) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        guard w.busy == .overview else { throw Failure.scanBlocked }
+        if paused {
+            w.toggleDeepPause()
+            while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
+            guard w.deepWaiting else { throw Failure.scanBlocked }
+        }
+        let request = ContinuousClock.now
+        w.cancel()
+        while w.busy != nil { try await Task.sleep(for: .milliseconds(1)) }
+        let stopped = ContinuousClock.now
+        guard w.scanNotice?.cancelled == true, w.error == nil, w.care?.date == prior, w.picks[.overview] == picks,
+              w.previewPicks.isEmpty, w.previewSections.isEmpty, w.toolRequest == nil, !w.locked
+        else { throw Failure.incorrectResult }
+        return stopped - request
+    }
+
+    static func checkPairs(_ report: Report?, in home: URL) throws {
+        guard let report, report.skipped == 0, report.groups.count == 100 else { throw Failure.incorrectResult }
+        var folders = Set((0..<100).map { home.appending(path: "Downloads/Project \($0)", directoryHint: .isDirectory).path })
+        for group in report.groups {
+            guard group.files.count == 2, group.copyProtection == nil,
+                  Set(group.files.map { $0.url.lastPathComponent }) == ["Report 0.txt", "Report 1.txt"]
+            else { throw Failure.incorrectResult }
+            let folder = group.files[0].url.deletingLastPathComponent().path
+            guard folder == group.files[1].url.deletingLastPathComponent().path, folders.remove(folder) != nil
+            else { throw Failure.incorrectResult }
+        }
+    }
+
     static func measure() async throws {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
@@ -132,19 +171,24 @@ import SwiftUI
             }
         }
         let end = ContinuousClock.now
-        worker?.cancel()
-        let reads = try await worker?.value ?? 0
         guard let section, let marked else {
             print("Incomplete control sequence", section as Any, w.error as Any, end-start, w.care?.cleanup.count as Any)
             throw Failure.missingControl
         }
-        guard w.error == nil, w.care?.smart.downloads?.files.count == 10_000,
-              w.care?.smart.duplicates?.groups.count == 100, w.care?.smart.duplicates?.skipped == 0,
-              w.picks[.overview]?.count == 1, w.toolRequest == nil, worker == nil || reads > 0
+        try checkPairs(w.care?.smart.duplicates, in: home)
+        guard w.error == nil, w.care?.smart.downloads?.files.count == 10_000, w.care?.smart.downloads?.skipped == 0,
+              w.picks[.overview]?.count == 1, w.picks[.overview]?[home.appending(path: "Library/Logs/old.log")] != nil,
+              w.toolRequest == nil
         else { throw Failure.incorrectResult }
+        let active = try await cancellation(w, paused: false)
+        let paused = try await cancellation(w, paused: true)
+        worker?.cancel()
+        let reads = try await worker?.value ?? 0
+        guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         gaps.sort()
         print("Deep UI files=10000 pairs=100 skips=0 stableReview=\(section-start) " +
               "markedRender=\(marked-start) setToRender=\(marked-section) complete=\(end-start) " +
-              "pulse=10ms p95Gap=\(gaps[(gaps.count-1)*95/100]) maxGap=\(gaps.last!) samples=\(gaps.count) reads=\(reads)")
+              "pulse=10ms p95Gap=\(gaps[(gaps.count-1)*95/100]) maxGap=\(gaps.last!) samples=\(gaps.count) " +
+              "cancelActive=\(active) cancelPaused=\(paused) reads=\(reads)")
     }
 }

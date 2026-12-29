@@ -242,7 +242,7 @@ public enum Duplicates {
     private static func chunk(_ file: FileItem, _ handle: FileHandle, _ offset: Int64) throws -> Data {
         try CarePacing.checkpoint()
         let start = CarePacing.current == nil ? nil : ContinuousClock.now
-        defer { if let start { CarePacing.current?.observeRead(start.duration(to: .now)) } }
+        defer { if let start { CarePacing.current?.observeLatency(start.duration(to: .now)) } }
         let count = min(chunkSize, Int(file.size - offset))
         guard let data = try? handle.read(upToCount: count), data.count == count else {
             throw Unreadable(file, .read)

@@ -142,13 +142,20 @@ public struct TrashPlan: Identifiable, Sendable {
                     guard permits(file, comparing: keepers[file.url] != nil) else {
                         return "The folder is now excluded or inaccessible. Scan again."
                     }
-                    if (scope != .cleanup || keepers[file.url] != nil ||
-                        file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents)),
-                       !Downloads.isComplete(file) {
+                    let checkTransfer = scope != .cleanup || keepers[file.url] != nil ||
+                        file.url.pathComponents.starts(with: scanner.downloadsRoot.pathComponents)
+                    if checkTransfer && !Downloads.isComplete(file) {
                         hold = .transferring
                         return hold?.localizedDescription
                     }
                     guard file.isCurrent() else { return "File changed or is no longer accessible. Scan again." }
+                    // Earlier moves can open later files. Never carry an idle verdict across moves.
+                    do { try FileUseChecks.requireIdle(file.url, regularFile: true, shouldStop: shouldStop) }
+                    catch let reason as FileUseFailure { hold = reason; return reason.localizedDescription }
+                    guard file.isCurrent(), permits(file, comparing: keepers[file.url] != nil),
+                          keepers[file.url].map({ $0.isCurrent() && permits($0, comparing: true) && Downloads.isComplete($0) }) ?? true
+                    else { return "File or retained copy changed during the file-use check. Scan again." }
+                    if checkTransfer && !Downloads.isComplete(file) { hold = .transferring; return hold?.localizedDescription }
                     do { recovery = try move(file.url) }
                     catch {
                         hold = FileUseFailure.moving(error)

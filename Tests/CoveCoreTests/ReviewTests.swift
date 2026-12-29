@@ -47,6 +47,64 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(try scanner.scan(.cleanup).groups.isEmpty)
     }
 
+    func testSharedDownloadsWalkMatchesShallowCleanupAndKeepsNestedFilesSeparate() throws {
+        let home = try fixture()
+        let valid = try write(home, "Downloads/setup.pkg")
+        let nested = try write(home, "Downloads/Nested/other.dmg")
+        let ignored = try write(home, "Downloads/ignored.pkg")
+        try write(home, "Downloads/unfinished.dmg")
+        try write(home, "Downloads/unfinished.dmg.aria2")
+        try write(home, "Downloads/fresh.dmg", daysOld: 1)
+        try write(home, "Library/Caches/rebuild")
+        try write(home, "Library/Logs/old.log")
+        var scanner = CoveCore.Scanner(home: home)
+        scanner.ignored.insert(ignored)
+        let shallow = try scanner.scan(.cleanup)
+        let combined = try scanner.smartScan { phase, _ in
+            XCTAssertNotEqual(phase, Kind.installers.rawValue, "Repeated the shallow Downloads walk")
+        }
+        XCTAssertEqual(combined.cleanup.groups.flatMap(\.files), shallow.groups.flatMap(\.files))
+        XCTAssertEqual(combined.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files).map(\.url), [valid])
+        XCTAssertEqual(combined.cleanup.examined, shallow.examined)
+        XCTAssertEqual(combined.cleanup.ignored, shallow.ignored)
+        XCTAssertEqual(combined.cleanup.excluded, shallow.excluded)
+        XCTAssertEqual(combined.cleanup.skipped, 0)
+        XCTAssertTrue(try XCTUnwrap(combined.downloads).files.contains { $0.url == nested })
+        try write(home, "Downloads/.git")
+        let blocked = try scanner.smartScan()
+        XCTAssertNil(blocked.downloads)
+        XCTAssertEqual(blocked.cleanup.skipped, 1)
+        XCTAssertFalse(blocked.cleanup.groups.contains { $0.kind == .installers })
+    }
+
+    func testSharedDownloadsHandlesEmptyIgnoredAndReplacedRoots() throws {
+        let home = try fixture()
+        var scanner = CoveCore.Scanner(home: home)
+        let folder = scanner.downloadsRoot
+        for path in [folder, home.appending(path: "Library/Logs"), home.appending(path: "Library/Caches")] {
+            try fm.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        let empty = try scanner.smartScan()
+        XCTAssertEqual(empty.cleanup.skipped, 0)
+        XCTAssertEqual(empty.cleanup.excluded, 0)
+        XCTAssertEqual(empty.downloads?.files.count, 0)
+        try write(home, "Downloads/inside/archive.dmg")
+        scanner.ignored.insert(folder)
+        let skipped = try scanner.smartScan()
+        XCTAssertEqual(skipped.cleanup.ignored, 1)
+        XCTAssertEqual(skipped.cleanup.skipped, 0)
+        XCTAssertNil(skipped.downloads)
+        scanner.ignored.remove(folder)
+        XCTAssertThrowsError(try scanner.smartScan(fileFolders: [folder], includeSimilar: false, copySelection: .oldest,
+            previous: nil, tools: [.cleanup, .files], completed: { check in
+                guard check.id == .cleanup else { return }
+                try self.fm.moveItem(at: folder, to: home.appending(path: "previous"))
+                try self.write(home, "Downloads/inside/new.dmg")
+            }, progress: { _, _ in })) { error in
+                XCTAssertEqual(error as? ScanError, .changedFolder)
+            }
+    }
+
     func testFolderScanRejectsProtectedRootsAndPrunesNestedEntries() throws {
         let home = try fixture()
         let root = home.appending(path: "Photos", directoryHint: .isDirectory)

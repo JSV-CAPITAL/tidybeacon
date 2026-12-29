@@ -65,6 +65,7 @@ public struct CarePerformance: Sendable {
 
     static func sample(_ visibleApps: @MainActor @Sendable () -> ProcessReport.Applications,
                        context: @MainActor @Sendable () -> Context) async throws -> Self {
+        try Task.checkCancellation()
         let visible = await visibleApps()
         let source = await context()
         guard !visible.isEmpty || source.report != nil else {

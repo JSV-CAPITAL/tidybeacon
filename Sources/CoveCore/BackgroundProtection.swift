@@ -7,11 +7,14 @@ import Foundation
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 2
+    private static let revision = 3
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
-        private let fingerprint: Data
+        let fingerprint: Data
+        static func key(_ volume: UUID, _ total: Int64, _ reserve: Int64) -> Data {
+            Data(SHA256.hash(data: Data("\(volume.uuidString):\(total):\(reserve)".utf8)))
+        }
         public private(set) var drop: Int64?
         public private(set) var minutes: Double?
         public var warning: Bool? {
@@ -22,8 +25,7 @@ public struct BackgroundProtection: Sendable {
         fileprivate init?(volume: UUID?, total: Int64?, free: Int64?, reserve: StorageReserve,
                           date: Date, previous: Status?) {
             guard let volume, let total, total > 0, let free, (0...total).contains(free) else { return nil }
-            let key = "\(volume.uuidString):\(total):\(reserve.bytes)"
-            fingerprint = Data(SHA256.hash(data: Data(key.utf8)))
+            fingerprint = Self.key(volume, total, reserve.bytes)
             guard let previous, previous.disk?.fingerprint == fingerprint,
                   let before = previous.freeBytes, (0...total).contains(before) else { return }
             let elapsed = date.timeIntervalSince(previous.date) / 60
@@ -72,6 +74,12 @@ public struct BackgroundProtection: Sendable {
         fileprivate var writerRevision: Int?
         public var compatible: Bool { writerRevision == BackgroundProtection.revision }
         public fileprivate(set) var disk: DiskComparison?
+        // nil requires a new baseline. Never import a reading from before consent or clearing.
+        fileprivate var losses: [StorageTimeline.BackgroundDrop]?
+        public var oldestLoss: Date? { losses?.last?.id }
+        public func diskHistory(at now: Date = .now) -> [StorageTimeline.BackgroundDrop] {
+            losses?.filter { $0.retained(at: now) } ?? []
+        }
         public fileprivate(set) var freeBytes: Int64?
         public fileprivate(set) var lowSpace = false
         public fileprivate(set) var thermalWarning = false
@@ -146,7 +154,7 @@ public struct BackgroundProtection: Sendable {
                 return
             }
             revision = try values.decode(Int.self, forKey: .revision)
-            guard revision == BackgroundProtection.revision else { throw ProtocolError.incompatible }
+            guard (2...BackgroundProtection.revision).contains(revision) else { throw ProtocolError.incompatible }
             state = try values.decode(Record.self, forKey: .state)
         }
     }
@@ -182,18 +190,28 @@ public struct BackgroundProtection: Sendable {
     public func inbox() throws -> AlertInbox? { try read().record.inbox }
 
     /// Seal the existing record before the GUI releases ownership to a scheduled helper.
-    public func prepareForApp() throws {
-        if try read().legacy { try update { _, _ in } }
+    public func prepareForApp(now: Date = .now) throws {
+        let saved = try read()
+        guard saved.legacy || saved.record.status?.losses?.contains(where: { !$0.retained(at: now) }) == true else { return }
+        try update { record, _ in
+            record.status?.losses?.removeAll { !$0.retained(at: now) }
+        }
+    }
+
+    public func clearDiskHistory() throws {
+        try update { record, _ in record.status?.losses = nil }
     }
 
     public func saveInbox(_ value: AlertInbox?, replacing old: AlertInbox?) throws {
         try update { record, _ in
             guard record.inbox == old, value?.valid != false,
                   value?.warnOnDiskLoss != true || old?.warnOnDiskLoss == true || record.mode == .enabled,
+                  value?.keepDiskHistory != true || old?.keepDiskHistory == true || record.mode == .enabled,
                   value?.afterQuit != true || old?.afterQuit == true || record.mode == .enabled else {
                 throw CocoaError(.fileWriteUnknown)
             }
             if value?.warnOnDiskLoss != true { record.status?.disk = nil }
+            if value?.keepDiskHistory != true { record.status?.losses = nil }
             record.inbox = value
         }
     }
@@ -205,11 +223,19 @@ public struct BackgroundProtection: Sendable {
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
         let record = envelope.state
         let reviews = record.status?.reviews ?? []
+        if envelope.revision < 3 && (record.inbox?.keepDiskHistory == true || record.status?.losses != nil) {
+            throw ProtocolError.incompatible
+        }
+        if let drops = record.status?.losses {
+            guard record.inbox?.keepDiskHistory == true, drops.count <= 32, drops.allSatisfy(\.valid),
+                  zip(drops, drops.dropFirst()).allSatisfy({ $0.id >= $1.event.last.date && $1.event.status != .active })
+            else { throw CocoaError(.fileReadCorruptFile) }
+        }
         guard record.inbox?.valid != false, reviews.count <= 12, Set(reviews.map(\.id)).count == reviews.count,
               Set(reviews.map(\.target)).count == reviews.count,
               reviews.allSatisfy({ (1...100_000).contains($0.count) && $0.scope.count == 32 && $0.target != .integrity })
         else { throw CocoaError(.fileReadCorruptFile) }
-        return (record, stamp, envelope.revision == 1)
+        return (record, stamp, envelope.revision < Self.revision)
     }
 
     // The short writer lock serializes control changes with checkpoint replacement. A pass
@@ -228,7 +254,13 @@ public struct BackgroundProtection: Sendable {
     public func setMode(_ mode: Mode) throws {
         try update { record, _ in
             record.mode = mode
-            if mode != .enabled { record.status?.disk = nil }
+            if mode != .enabled {
+                record.status?.disk = nil
+                if record.status?.losses != nil, var drops = record.status?.diskHistory() {
+                    StorageTimeline.BackgroundDrop.interrupt(&drops)
+                    record.status?.losses = drops
+                }
+            }
             if mode == .off {
                 let old = record.status
                 record = Record(inbox: record.inbox)
@@ -422,6 +454,19 @@ public struct BackgroundProtection: Sendable {
             result.disk = DiskComparison(volume: volume, total: totalBytes, free: free, reserve: reserve,
                                          date: now, previous: previous)
             if result.disk == nil { result.incomplete = true }
+            if record.inbox?.keepDiskHistory == true {
+                var drops = previous?.diskHistory(at: now) ?? []
+                if let previous, previous.losses != nil {
+                    StorageTimeline.BackgroundDrop.record(&drops,
+                        before: .init(available: previous.freeBytes, total: totalBytes, date: previous.date),
+                        latest: .init(available: free, total: totalBytes, date: now),
+                        disk: result.disk, reserve: reserve, previousWarning: previous.disk?.warning == true)
+                }
+                result.losses = drops
+                // Commit the completed disk reading and its alert together even
+                // if a later, independent protection scan is interrupted.
+                record.inbox?.observeDiskLoss(result)
+            }
         }
         try save()
 

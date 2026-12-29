@@ -7,6 +7,13 @@ struct AlertInboxView: View {
     @Environment(\.scenePhase) private var phase
     @State private var confirming = false
     @State private var approved = false
+    @State private var selectedDrop: StorageTimeline.BackgroundDrop?
+    private enum ClearAction { case history, disable, warnings }
+    @State private var clearing: ClearAction?
+    private var drops: [StorageTimeline.BackgroundDrop] {
+        guard health.inbox?.keepDiskHistory == true else { return [] }
+        return maintenance.helperStatus?.diskHistory() ?? []
+    }
     private var health: HealthMonitor { metrics.health }
     private var maintenance: Maintenance { workspace.maintenance }
 
@@ -47,17 +54,25 @@ struct AlertInboxView: View {
         }
         .alert("Turn off and clear Alert Inbox?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
-            Button("Turn Off and Clear", role: .destructive) { health.saveInbox(nil) }
+            Button("Turn Off and Clear", role: .destructive) { saveDiskOptions(nil) }
         } message: {
-            Text("Clears these summaries and stops notifications after quit. Monitoring, regular app notifications, original findings and quarantine stay unchanged.")
+            Text("Clears summaries and background disk-loss history. Stops rapid disk warnings and notifications after quit. Other checks, original findings and quarantine stay unchanged.")
+        }
+        .sheet(item: $selectedDrop) { drop in
+            BackgroundDropView(id: drop.id, metrics: metrics)
         }
     }
 
     private func refresh() {
         let helper = maintenance.helper
-        maintenance.helperStatus = helper.status
         health.loadInbox(helper)
+        maintenance.helperStatus = helper.status
         approved = helper.mode == .enabled && BackgroundProtectionView.registrationState() == .approved
+    }
+
+    private func saveDiskOptions(_ next: AlertInbox?) {
+        health.saveInbox(next)
+        maintenance.helperStatus = maintenance.helper.status
     }
 
     private func controls(_ inbox: AlertInbox) -> some View {
@@ -105,9 +120,9 @@ struct AlertInboxView: View {
             Toggle("Warn about rapid disk loss after quit", isOn: Binding(get: { health.inbox?.warnOnDiskLoss == true }, set: {
                 if $0 { refresh() }
                 guard var next = health.inbox, !$0 || approved else { return }
+                if !$0 && next.keepDiskHistory { clearing = .warnings; return }
                 next.warnOnDiskLoss = $0
-                health.saveInbox(next)
-                maintenance.helperStatus = maintenance.helper.status
+                saveDiskOptions(next)
             })).toggleStyle(.switch).disabled(!inbox.warnOnDiskLoss && !approved)
             Text("When enabled, the helper checks your \(health.reserve.label) reserve. This option also warns of drops of at least 2 GiB averaging 100 MB/min or more. Banners need separate approval.")
             Text("Compares checks 10–30 minutes apart on the same volume and reserve. Keeps the latest comparison and a local volume fingerprint. Sleep or delays can interrupt coverage. Losses between checks can go undetected.")
@@ -123,11 +138,72 @@ struct AlertInboxView: View {
                     Text("No baseline available. A helper check needs free space, volume size and identity.")
                 }
             }
+            if inbox.warnOnDiskLoss { history(inbox) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(14).panel()
+        .alert("Clear background disk-loss history?", isPresented: Binding(
+            get: { clearing != nil }, set: { if !$0 { clearing = nil } }
+        ), presenting: clearing) { action in
+            Button("Cancel", role: .cancel) {}
+            Button(action == .history ? "Clear History" : "Turn Off and Clear", role: .destructive) {
+                guard var next = health.inbox else { return }
+                switch action {
+                case .warnings:
+                    next.warnOnDiskLoss = false
+                    saveDiskOptions(next)
+                case .disable:
+                    next.keepDiskHistory = false
+                    saveDiskOptions(next)
+                case .history:
+                    do { try maintenance.helper.clearDiskHistory() }
+                    catch { workspace.error = "Couldn’t clear disk-loss history. Refresh the inbox and try again." }
+                    refresh()
+                }
+            }
+        } message: { action in
+            Text(action == .warnings ? "Also stops rapid disk warnings after quit. Other history and alert summaries stay in place." :
+                 "Alert summaries, the latest comparison and other history stay in place.")
+        }
+    }
+
+    @ViewBuilder private func history(_ inbox: AlertInbox) -> some View {
+        Divider()
+        HStack {
+            Toggle("Keep seven days of background disk loss", isOn: Binding(get: {
+                health.inbox?.keepDiskHistory == true
+            }, set: { enabled in
+                guard enabled else { clearing = .disable; return }
+                refresh()
+                guard approved, var next = health.inbox, next.warnOnDiskLoss else { return }
+                next.keepDiskHistory = true
+                saveDiskOptions(next)
+            })).toggleStyle(.switch).disabled(!inbox.keepDiskHistory && !approved)
+            Spacer()
+            if !drops.isEmpty { Button("Clear History…") { clearing = .history } }
+        }
+        Text("Up to 32 rapid drops on this Mac. Saves times, free space, capacity, reserve and a volume fingerprint. No paths or app names. Turning off history, rapid warnings or the helper clears these records.")
+            .foregroundStyle(.secondary)
+        if inbox.keepDiskHistory {
+            if drops.isEmpty {
+                Text("No saved drops. History starts with the next helper baseline.").foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup("Saved drops (\(drops.count))") {
+                    ForEach(drops) { drop in
+                        HStack {
+                            Text(drop.warningDate.formatted())
+                            Spacer()
+                            Text("\(bytes(drop.event.loss)) lost").monospacedDigit()
+                            Button("Investigate…") { selectedDrop = drop }.disabled(workspace.locked)
+                                .accessibilityLabel("Investigate drop on \(drop.warningDate.formatted())")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func row(_ entry: AlertInbox.Entry, now: Date, improvements: [MacHealth.Change]) -> some View {
         let urgent = entry.urgentAt != nil || [.storage, .thermal, .malware].contains(entry.kind)
+        let linked = entry.kind == .backgroundLoss ? drops.first { $0.warningDate == entry.date } : nil
         let title: String = switch entry.kind {
         case .storage: "Below your free-space target"
         case .rapidStorage: "Free space falling quickly"
@@ -160,6 +236,8 @@ struct AlertInboxView: View {
             if let ended = entry.endedAt {
                 if let change = improvements.first(where: { $0.id == entry.kind.signal && $0.date == ended }) {
                     Text("Improved · \(change.before) → \(change.after) · \(ended.formatted())")
+                } else if let linked, linked.event.status == .recovered {
+                    Text("Free space recovered by \(linked.event.last.date.formatted()).").foregroundStyle(.secondary)
                 } else if entry.kind.signal != nil || [.appLoad, .unresponsive, .growth, .rapidStorage, .backgroundLoss].contains(entry.kind) {
                     Text("Alert ended \(ended.formatted()). Recovery unconfirmed.")
                         .foregroundStyle(.secondary)
@@ -177,7 +255,14 @@ struct AlertInboxView: View {
                 switch entry.kind {
                 case .storage:
                     Button("Refresh Storage") { metrics.refresh(); workspace.monitorTab = .storage }
-                case .rapidStorage, .growth, .backgroundLoss:
+                case .backgroundLoss:
+                    if let linked {
+                        Button("Investigate \(bytes(linked.event.loss)) Drop…") { selectedDrop = linked }
+                    } else {
+                        Button("Review Current Storage") { metrics.refresh(); workspace.monitorTab = .storage }
+                        Text("No saved interval for this alert.").foregroundStyle(.secondary)
+                    }
+                case .rapidStorage, .growth:
                     Button("Investigate Storage…") { metrics.refresh(); workspace.monitorTab = .storage }
                 case .cpu, .memory, .appLoad, .unresponsive:
                     Button("Review Running Apps…") {

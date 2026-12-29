@@ -94,7 +94,7 @@ struct ContentView: View {
             Confirmation(plan: plan) { workspace.confirm(plan) }
         }
         .sheet(item: $workspace.toolRequest) { request in
-            ToolConfirmation(request: request, updates: workspace.visibleUpdates) { workspace.confirm(request, quitTargets: $0) }
+            ToolConfirmation(request: request, updates: workspace.visibleUpdates) { workspace.confirm(request, quitTargets: $0, approveBlocker: $1) }
         }
         .confirmationDialog("Run a new Smart Scan?", isPresented: $workspace.confirmingRescan, titleVisibility: .visible) {
             Button(workspace.requestedQuickScan ? "Run Quick Scan" : "Rescan", role: .destructive) {

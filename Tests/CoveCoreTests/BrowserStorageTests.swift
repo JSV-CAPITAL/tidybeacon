@@ -180,3 +180,21 @@ final class BrowserStorageTests: XCTestCase {
         XCTAssertEqual(matches, [doc: date])
     }
 }
+
+extension BrowserStorageTests {
+    func testOpenBrowserCacheStaysInPlaceEvenWhenBrowserIsClosed() throws {
+        let home = try fixture()
+        let storage = BrowserStorage(home: home)
+        let folder = try cache(home, "\(chrome)/Cache/Cache_Data")
+        let items = try storage.scan { _ in false }.items
+        let file = folder.appending(path: "artifact")
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let results = storage.clean(items, isRunning: { _ in false }) { _ in
+            XCTFail("Open cache moved")
+            return nil
+        }
+        XCTAssertEqual(results.first?.fileUseFailure, .inUse)
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+    }
+}

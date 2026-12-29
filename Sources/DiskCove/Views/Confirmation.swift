@@ -20,13 +20,15 @@ struct Confirmation: View {
 
 private struct TrashSelectionReview: View {
     let plan: TrashPlan
+    var requestingQuit = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text("Move \(plan.files.count.formatted()) \(plan.files.count == 1 ? "file" : "files") to Trash?")
                 .font(.title.bold())
             TrashImpact(amount: plan.bytes)
-            Text("Quit affected apps and eject any mounted installers first. Moving synced files can affect other devices.")
+            Text(requestingQuit ? "Save your work and eject any mounted installers. Moving synced files can affect other devices." :
+                 "Quit affected apps and eject any mounted installers first. Moving synced files can affect other devices.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if plan.comparesImages {
                 Label("Similar images may have different details or edits. Check the image you’re keeping.", systemImage: "photo.stack")
@@ -86,7 +88,8 @@ struct ToolConfirmation: View {
     @State private var running = Set<String>()
     @State private var targets: [String: UpdateQuitTarget] = [:]
     let updates: UpdateCheck?
-    let confirm: ([String: UpdateQuitTarget]) -> Void
+    @State private var approveBlocker = false
+    let confirm: ([String: UpdateQuitTarget], Bool) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -98,7 +101,7 @@ struct ToolConfirmation: View {
             }
             switch request.action {
             case .retryFiles(let plan, _):
-                TrashSelectionReview(plan: plan)
+                TrashSelectionReview(plan: plan, requestingQuit: request.retry?.blocker != nil)
                 actions("Move to Trash")
             case .smart(let plan):
                 Text("Review selected tasks").font(.title.bold())
@@ -204,11 +207,13 @@ struct ToolConfirmation: View {
                 trash(plan.items, recovery: plan.apps)
             case .mail(let items):
                 Text("Move downloaded attachments to Trash?").font(.title.bold())
-                Text("Quit Mail and close editors. These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")
+                if request.retry?.blocker == nil { Text("Quit Mail and close editors.") }
+                Text("These copies may contain your only edits. Keep a backup and check the original messages first. TidyBeacon leaves mailboxes alone.")
                 trash(items)
             case .ai(let items):
                 Text("Move selected AI data to Trash?").font(.title.bold())
-                Text("Quit assistants and model servers and stop training first. Caches may need rebuilding. Model folders can include imported weights and several revisions. Keep a backup of unique files.")
+                if request.retry?.blocker == nil { Text("Quit assistants and model servers.") }
+                Text("Stop training first. Caches may need rebuilding. Model folders can include imported weights and several revisions. Keep a backup of unique files.")
                 trash(items)
             case .privacy(let entry):
                 Text("Reset \(entry.category.rawValue) access?").font(.title.bold())
@@ -218,7 +223,8 @@ struct ToolConfirmation: View {
                 actions("Reset Permission")
             case .browser(let items):
                 Text("Move browser caches to Trash?").font(.title.bold())
-                Text("Quit the affected browsers first. Pages may load more slowly while the caches rebuild. Cookies, history, passwords and open tabs stay in place.")
+                if request.retry?.blocker == nil { Text("Quit the affected browsers first.") }
+                Text("Pages may load more slowly while the caches rebuild. Cookies, history, passwords and open tabs stay in place.")
                 trash(items)
             case .startup(let item, let enabled):
                 Text(enabled ? "Enable this startup item?" : "Disable this startup item?").font(.title.bold())
@@ -364,14 +370,25 @@ struct ToolConfirmation: View {
 
     @ViewBuilder private func actions(_ title: String, destructive: Bool = true, disabled: Bool = false) -> some View {
         if request.retry != nil {
+            if let app = request.retry?.blocker {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("Open in \(app.name)", systemImage: "app.badge").font(.headline)
+                    Text(verbatim: app.url.path).lineLimit(1).truncationMode(.middle).help(app.url.path)
+                    Text("Save your work and leave this app open. TidyBeacon will request a normal quit, check the item again and try to reopen it even if cleanup stops. If you quit manually, cancel and review again.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Allow \(app.name) to quit and reopen for this retry", isOn: $approveBlocker)
+                }.font(.callout)
+            }
             Toggle("I reviewed these items again.", isOn: $filesReviewed)
         }
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(title, role: destructive ? .destructive : nil) { confirm(quitApps ? targets : [:]) }
+            Button(request.retry?.blocker == nil ? title : "Quit and Move to Trash", role: destructive ? .destructive : nil) {
+                confirm(quitApps ? targets : [:], approveBlocker)
+            }
                 .buttonStyle(.borderedProminent).tint(destructive ? .red : .action)
-                .disabled(disabled || (request.retry != nil && !filesReviewed))
+                .disabled(disabled || (request.retry != nil && !filesReviewed) || (request.retry?.blocker != nil && !approveBlocker))
         }.controlSize(.large)
     }
 }

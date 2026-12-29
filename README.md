@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.45.0
+## What’s new in 0.46.0
 
-- **Smart Care** lets you choose individual checks. Deep Scan slows down when your Mac is busy and can pause while you review. Resuming rechecks your marked items.
-- **Alert Inbox** preserves acknowledgements and snoozes through the helper upgrade. You can opt in to warnings about large drops in free space between background checks.
-- **Apple Photos** compares older batches with up to 20,000 earlier images. Coverage shows which originals matched exactly, which were unchecked and which images left the comparison.
+- **Retry Skipped Items** checks which app is holding a file. On an eligible individual retry you can allow a normal quit and reopen. TidyBeacon checks again before moving anything.
+- **Alert Inbox** can keep seven days of background disk-loss events. Investigate the original drop, see what was measured and plan for the current reserve.
+- **Smart Care** shares the Downloads walk with installer checks and adjusts its pace to file reads and UI response. Stopping a paused scan wakes the scanner immediately.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.45.0
+## Getting around in 0.46.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -185,6 +185,10 @@ Recovery still supports earlier verified file receipts. Starting with v0.22.0, e
 **Stop Checking** cancels a pending open-file check. Completed work stays in effect. An open file, denied access, an inconclusive result or a timeout keeps the affected item in place. After a 25-second timeout TidyBeacon skips further open-file checks and their associated moves in that confirmation. Related model and lock folders share a probe. A new operation never relies on an earlier idle result. Another process can still open a file after the check.
 
 In **Activity → Retry Skipped Items**, choose one item or a group. Each row explains the last check. When TidyBeacon can verify an app holding a file open, it names the app for that operation only. You decide whether to close it. Eligible groups include Advanced Cleanup, AI Storage, Mail Downloads, leftovers, app data, Put Back and supported Smart Scan tasks. A browser reopening, a new Xcode build, an unfinished transfer or a temporary Trash error can also leave a reminder for a selected item. Initial scan omissions stay in Scan Coverage. Close the app using the files or wait for a quieter Mac. TidyBeacon compares the original skipped selection with current ownership, eligibility, file identities and exclusions. Changed or unavailable items drop out. Check the new list and confirm again. Applicable open-file checks run again at confirmation. Completed moves are never replayed.
+
+For a single skipped file or supported tool item, **Review** can offer **Quit and Move to Trash**. Save your work and check the app path. Both review and quit approval start unchecked. TidyBeacon rechecks the original selection and sole holder, then asks the same signed, eligible foreground app to quit normally. Local signatures identify the installed build and do not establish publisher trust. Groups, active builds, app management and Put Back never request this quit. Close other holders manually. Protected apps, changed signatures, multiple instances and ambiguous results cannot authorize a quit.
+
+TidyBeacon waits up to ten seconds for an approved quit. If it can’t confirm the exit, it skips the retry. If the app quits later, reopen it yourself. Once a quit is confirmed, TidyBeacon attempts to reopen the same unchanged installation even if the move fails or you stop the retry. Reopening cannot guarantee recovery of windows or unsaved edits. A crash or interrupted session may require a manual relaunch. No quit approval is saved.
 
 **Review** checks only the selected reminders. A direct retry requires the original file, parent and scan root to match. Exact copies also require the original retained file and fresh comparisons of contents and metadata. For a changed regular file, **Rescan Paths** checks those locations again and opens a partial inventory with nothing selected. Use **Open** to return to the original tool, including for a new duplicate comparison. Changing a Smart Scan folder or an exclusion can make an item ineligible. Similar images, cloud actions, Space Explorer, Docker pruning, quarantine and permanent deletion keep their separate reviews.
 
@@ -425,7 +429,11 @@ You can keep local alerts with macOS notifications off. Live rapid free-space lo
 
 **Snooze 1 hr** pauses that category. **Acknowledge** dismisses the summary without resolving a protection finding. An escalation can reopen a warning once during the same episode. A new detection can require review again. An ended warning records when the condition was last checked and no longer observed. It cannot establish the cause. Turn off the inbox and confirm to clear its summaries and disable delivery after quit. Original findings, scan settings, ordinary health notifications and quarantine remain independent.
 
-**Warn about rapid disk loss after quit** is off by default. With the helper approved, enable it separately for a local warning when free space falls at least 2 GiB at an average of 100 MB/min or more. The helper still checks the Health reserve, including 60 GiB. It compares two checks 10–30 minutes apart on the same volume with matching capacity and reserve. Only the latest comparison and a local volume fingerprint are kept alongside the helper status. Missing readings, longer gaps or changed settings need a new baseline. Sleep or scheduler delays may hide short drops. There is no time-to-full prediction after quit. Choose **Investigate Storage** to see current readings.
+**Warn about rapid disk loss after quit** is off by default. With the helper approved, enable it separately for a local warning when free space falls at least 2 GiB at an average of 100 MB/min or more. The helper still checks the Health reserve, including 60 GiB. It compares two checks 10–30 minutes apart on the same volume with matching capacity and reserve. By default this warning keeps the latest comparison and a local volume fingerprint alongside the helper status. Missing readings, longer gaps or changed settings need a new baseline. Sleep or scheduler delays may hide short drops. There is no time-to-full prediction after quit. Use **Review Current Storage** if the original interval isn’t available.
+
+**Keep seven days of background disk loss** in Alert Inbox is a separate opt-in. The next helper reading starts a fresh baseline. Up to 32 events include times, capacity, a local volume fingerprint, the reserve and free space before, at the lowest sample and at the latest check. TidyBeacon filters out expired events and prunes them on app or helper use. **Clear History** forgets those intervals without clearing other alerts. Disabling this history, the warning or the helper clears the intervals.
+
+Open an alert’s **Investigate** action or **Saved drops**. The helper doesn’t scan folders. TidyBeacon uses existing comparable folder measurements when available. Without matching coverage the amount left unexplained is unknown. A recent change is only a lead. VMs, managed disks, Codex runs and worktrees remain inspection-only. With a fresh reading on the same volume, **Plan Cleanup** can use the current reserve shortfall rounded up to whole MB. Space in Trash still counts as used.
 
 **Notify me after quitting TidyBeacon** is a separate opt-in. It requires an enabled, approved protection helper and notification permission in Health and macOS. While signed in, an eligible background pass can send one generic notice linking back to the inbox. Notices are limited to once per category per hour. Open the inbox for incomplete coverage or delivery warnings. A quiet inbox cannot establish that a check ran or that your Mac is clean.
 

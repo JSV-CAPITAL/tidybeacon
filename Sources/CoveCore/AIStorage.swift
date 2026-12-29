@@ -194,6 +194,14 @@ public struct AIStorage: Sendable {
         return (item, AIModel(url: dir, label: label, name: family, sizes: sizes, weights: weights))
     }
 
+    func retryLocks(for dir: URL) throws -> URL? {
+        guard dir.deletingLastPathComponent().pathComponents == hub.pathComponents else { return nil }
+        let locks = hub.appending(path: ".locks").appending(component: dir.lastPathComponent)
+        if metadata(locks) == nil && errno == ENOENT { return nil }
+        guard let entries = children(locks) else { throw FileUseFailure.unverified }
+        return entries.isEmpty ? nil : locks
+    }
+
     func retryCandidate(_ url: URL, isRunning: (String) -> Bool) throws -> ToolItem? {
         guard safe(url) else { return nil }
         if let cache = assistantCache(at: url) {
@@ -201,10 +209,7 @@ public struct AIStorage: Sendable {
             return item
         }
         if url.deletingLastPathComponent().pathComponents == hub.pathComponents {
-            let locks = hub.appending(path: ".locks").appending(component: url.lastPathComponent)
-            if metadata(locks) != nil {
-                guard children(locks) != nil else { return nil }
-            } else if errno != ENOENT { return nil }
+            do { _ = try retryLocks(for: url) } catch { return nil }
         } else if Self.studioIDs.contains(where: isRunning) { return nil }
         return try inspect(url)?.item
     }

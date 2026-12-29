@@ -30,7 +30,7 @@ To stop testing, disable any optional helper you registered in Protection and ch
 
 If you previously enabled Protection after quit, check **Refresh Status** in Malware Scan after the upgrade. The helper moved inside the app in version 0.42.0. A saved preference alone cannot confirm that macOS will run it. Review Login Items if needed. No service is registered by opening the new build. Inbox storage and notices after quitting each require a separate choice in System Monitor.
 
-Version 0.45.0 migrates the local helper record to preserve Alert Inbox state on upgrade. Earlier app and helper versions cannot read the migrated record. Check the last compatible report in **Protection after quit**. If checks remain unavailable after 30 minutes awake and signed in with the app closed, review Login Items and refresh registration from the current copy. Disabling the helper resets its checkpoints and after-quit options. Keep the current build available if you need to read the migrated alerts after a rollback.
+Version 0.46.0 upgrades the local helper record to revision 3. Existing alert choices and acknowledgements carry over. Saving a week of disk-loss events requires a separate opt-in. Disabling the helper clears any saved disk-loss events. Earlier app and helper versions cannot read the migrated record. Check the last compatible report in **Protection after quit**. If checks remain unavailable after 30 minutes awake and signed in with the app closed, review Login Items and refresh registration from the current copy. Disabling the helper resets its checkpoints and after-quit options. Keep the current build available if you need to read the migrated alerts after a rollback.
 
 ## Permissions and reporting
 

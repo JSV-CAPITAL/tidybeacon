@@ -195,3 +195,78 @@ final class CleanupRetryTests: XCTestCase {
         XCTAssertTrue(history.cleanupRetries.isEmpty)
     }
 }
+
+extension CleanupRetryTests {
+    func testRetryRechecksBusyFileAfterReviewAndIgnoresOldHolder() throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        let apps = Applications(home: home, applications: home.appending(path: "Applications"))
+        try FileManager.default.createDirectory(at: scanner.downloadsRoot, withIntermediateDirectories: true)
+        let file = scanner.downloadsRoot.appending(path: "review.pdf")
+        let content = Data("preserve".utf8)
+        try content.write(to: file)
+        let plan = try XCTUnwrap(TrashPlan(report: scanner.scan(.downloads), selection: [file]))
+        let held = try FileHandle(forReadingFrom: file)
+        let results = plan.execute { _ in XCTFail("Open file moved") }.map(ActivityRecord.file)
+        XCTAssertEqual(results.first?.fileUseFailure, .inUse)
+        let group = try XCTUnwrap(CleanupRetry.trash(plan, results: results).first)
+        func fresh() throws -> (review: CleanupRetry.Review, blocker: CleanupBlocker?)? {
+            try group.checkedReview(ignoring: .init(), history: nil, applications: apps,
+                                    isRunning: { _ in false }, isKnown: { _ in false },
+                                    xcodeIsBusy: { false }, smartFolders: [])
+        }
+        XCTAssertThrowsError(try fresh()) { XCTAssertEqual($0 as? FileUseFailure, .inUse) }
+        try held.close()
+        let checked = try XCTUnwrap(fresh())
+        XCTAssertNil(checked.blocker)
+        guard case .trash(let retry, _) = checked.review else { return XCTFail("Expected one file") }
+        let reopened = try FileHandle(forReadingFrom: file)
+        defer { try? reopened.close() }
+        XCTAssertEqual(retry.execute { _ in XCTFail("Newly busy item moved") }.first?.fileUseFailure, .inUse)
+        XCTAssertEqual(try Data(contentsOf: file), content)
+        try content.write(to: file, options: .atomic)
+        XCTAssertNil(try fresh(), "A replacement cannot inherit a retry")
+    }
+
+    func testRetryTimeoutPreventsConfirmationAndMove() throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        try FileManager.default.createDirectory(at: scanner.downloadsRoot, withIntermediateDirectories: true)
+        let file = scanner.downloadsRoot.appending(path: "review.pdf")
+        try Data("keep".utf8).write(to: file)
+        let plan = try XCTUnwrap(TrashPlan(report: scanner.scan(.downloads), selection: [file]))
+        let checks = FileUseChecks()
+        try FileUseChecks.$current.withValue(checks) {
+            XCTAssertThrowsError(try FileUseChecks.query(["--", file.path], shouldStop: { false },
+                                                         stopOnMatch: true, timeout: .zero))
+            XCTAssertThrowsError(try FileUseChecks.blocker(at: file, regularFile: true)) {
+                XCTAssertEqual($0 as? FileUseFailure, .deferred)
+            }
+            let results = plan.execute { _ in XCTFail("Deferred item moved") }
+            XCTAssertEqual(results.first?.fileUseFailure, .deferred)
+        }
+    }
+}
+
+extension CleanupRetryTests {
+    func testSecondFileOpenedDuringBatchStaysInPlace() throws {
+        let home = try fixture()
+        let scanner = CoveCore.Scanner(home: home)
+        try FileManager.default.createDirectory(at: scanner.downloadsRoot, withIntermediateDirectories: true)
+        let urls = ["one.txt", "two.txt"].map { scanner.downloadsRoot.appending(path: $0) }
+        for file in urls { try Data("unchanged".utf8).write(to: file) }
+        let plan = try XCTUnwrap(TrashPlan(report: scanner.scan(.downloads), selection: Set(urls)))
+        XCTAssertEqual(plan.files.count, 2)
+        let second = try XCTUnwrap(plan.files.last).url
+        var handle: FileHandle?
+        defer { try? handle?.close() }
+        var moved = [URL]()
+        let result = plan.execute { file in
+            moved.append(file)
+            if moved.count == 1 { handle = try FileHandle(forReadingFrom: second) }
+        }
+        XCTAssertEqual(moved, [plan.files[0].url])
+        XCTAssertEqual(result.last?.fileUseFailure, .inUse)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+}

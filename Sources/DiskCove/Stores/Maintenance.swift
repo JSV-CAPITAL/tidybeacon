@@ -415,8 +415,8 @@ final class Maintenance {
 
     func start(workspace: Workspace, metrics: Metrics) {
         workspace.scanHealth = metrics.health
-        helperStatus = helper.status
         metrics.health.loadInbox(helper)
+        helperStatus = helper.status
         guard timer == nil else { return }
         performWatch = { [weak self, weak workspace, weak metrics] eventsOnly in
             guard let self, let workspace, let metrics else { return }
@@ -431,6 +431,10 @@ final class Maintenance {
         timer = Task { [weak self, weak workspace, weak metrics] in
             while !Task.isCancelled {
                 guard let self, let workspace, let metrics else { return }
+                if let oldest = helperStatus?.oldestLoss, oldest <= Date.now - 604_800 {
+                    metrics.health.loadInbox(helper)
+                    helperStatus = helper.status
+                }
                 if !workspace.locked, !helper.isChecking {
                     if var inbox = metrics.health.inbox, !coverageBusy {
                         let latest = protection.coverage.entries()
