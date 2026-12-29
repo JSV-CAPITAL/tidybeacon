@@ -84,7 +84,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         guard case .trash(let category, _) = source else { return false }
         // The ordinary duplicate picker can change the keeper. Always require a full new
         // comparison before enabling that picker, or keep the exact pair in retry review.
-        return category != .copies
+        return category != .copies && category != .explorer
     }
 
     func dismissing(_ ids: Set<UUID>) -> Self? {
@@ -253,6 +253,12 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                                                        ignored: ignored, smart: smart, folders: smartFolders,
                                                        requireSameFile: true, now: now()) else { return nil }
             let files = report.files + report.groups.flatMap { category == .copies ? Array($0.files.dropFirst()) : $0.files }
+            if category == .explorer {
+                guard !files.isEmpty else { return nil }
+                let retained = Set(files.map(\.url))
+                let checks = Dictionary(uniqueKeysWithValues: hints.filter { retained.contains($0.file.url) }.map { ($0.file.url, $0.file) })
+                return .trash(TrashPlan(explorer: files, home: applications.home, checks: checks), smart: false)
+            }
             guard var plan = TrashPlan(report: report, selection: Set(files.map(\.url))) else { return nil }
             for hint in hints {
                 plan.retryChecks[hint.file.url] = hint.file

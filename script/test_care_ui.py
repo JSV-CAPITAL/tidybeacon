@@ -11,8 +11,8 @@ from pathlib import Path
 from release import harness, interrupted, preflight, require
 
 
-def build(run, work, baseline):
-    debug = run / ("build48" if baseline else "build") / "out"
+def build(run, work, product):
+    debug = run / product / "out"
     products = debug / "Products/Debug"
     objects = debug / "Intermediates.noindex/TidyBeacon.build/Debug/TidyBeacon-p.build/Objects-normal/arm64"
     parts = sorted(p for p in objects.glob("*.o") if p.name != "DiskCoveApp.o")
@@ -68,13 +68,16 @@ def measure(run, binary, load, large, trace=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.48 debug products in build48")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.49 debug products in build49")
     parser.add_argument("--compare", action="store_true", help="Alternate both builds, with and without the worker")
+    parser.add_argument("--include-48", action="store_true", help="Include build48 in comparisons")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
     parser.add_argument("--large", action="store_true", help="20,000 files, 4096 logs, 96 marks and 16 redraws")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
+    if args.include_48 and not args.compare:
+        parser.error("--include-48 needs --compare")
     if args.profile and (args.compare or args.repeat != 1):
         parser.error("Record one profile separately from timing comparisons")
     if args.compare and (args.baseline or args.load):
@@ -83,19 +86,24 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     preflight()
     with harness(args.run) as root, tempfile.TemporaryDirectory(dir=root) as directory:
-        cases = [(True, False), (False, False), (False, True), (True, True)] if args.compare else [(args.baseline, args.load)]
+        products = ["build49" if args.baseline else "build"]
+        if args.compare:
+            products = (["build48"] if args.include_48 else []) + ["build49", "build"]
         binaries = {}
-        for baseline, _ in cases:
-            if baseline not in binaries:
-                preflight()
-                binaries[baseline] = build(root, Path(directory), baseline)
+        for product in products:
+            preflight()
+            binaries[product] = build(root, Path(directory), product)
         for attempt in range(1, args.repeat + 1):
-            for baseline, load in cases:
+            # Rotate the first build and reverse the loaded order to distribute drift.
+            cases = [(product, args.load) for product in products]
+            if args.compare:
+                cases += [(product, True) for product in reversed(products)]
+            for product, load in cases:
                 preflight()
-                executable = binaries[baseline]
-                print(f"build={'build48' if baseline else 'build'} sample={attempt} "
+                executable = binaries[product]
+                print(f"build={product} sample={attempt} "
                       f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
                       f"large={args.large} domain={executable.name}", flush=True)
-                trace = root / ("baseline.trace" if baseline else "current.trace") if args.profile else None
+                trace = root / ("baseline.trace" if args.baseline else "current.trace") if args.profile else None
                 measure(root, executable, load, args.large, trace)
-            cases.reverse()
+            products.append(products.pop(0))

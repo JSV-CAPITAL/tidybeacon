@@ -5,6 +5,7 @@ struct TrashRetry: Codable, Sendable {
     enum Category: String, Codable, Sendable {
         case caches = "App caches", logs = "Old logs", installers = "Installers"
         case downloads = "Downloads", files = "Large & Old", copies = "Duplicates"
+        case explorer = "Space Explorer"
 
         var kind: Kind? {
             switch self {
@@ -20,6 +21,7 @@ struct TrashRetry: Codable, Sendable {
             case .downloads: .downloads
             case .files: .files(root)
             case .copies: .duplicates(root)
+            case .explorer: .space(root)
             default: .cleanup
             }
         }
@@ -32,7 +34,21 @@ struct TrashRetry: Codable, Sendable {
         let root: URL
         let directory: Stamp
 
+        init?(explorer file: FileItem, root: URL, directory: Stamp) {
+            guard let info = directoryInfo(file.url.deletingLastPathComponent()) else { return nil }
+            self.root = URL(filePath: root.path, directoryHint: .isDirectory)
+            self.directory = directory
+            parent = Stamp(info)
+            url = file.url
+            stamp = file.stamp
+        }
+
         init?(_ file: FileItem, category: Category, plan: TrashPlan) {
+            if category == .explorer {
+                guard let original = plan.retryChecks[file.url], original.stamp == file.stamp else { return nil }
+                self = original
+                return
+            }
             let folder = file.url.deletingLastPathComponent()
             guard let info = directoryInfo(folder) else { return nil }
             url = file.url
@@ -67,6 +83,11 @@ struct TrashRetry: Codable, Sendable {
                   url.pathComponents.starts(with: root.pathComponents),
                   !url.pathComponents.dropFirst(root.pathComponents.count).contains(where: { $0.hasPrefix(".") }),
                   !scanner.ignored.overlaps(url) else { return nil }
+            if category == .explorer {
+                guard !smart, requireSameFile, scanner.permitsExplorerFolder(root), matchesFolders(),
+                      let file = FileItem.capture(url), file.stamp == stamp, scanner.permitsExplorer(file) else { return nil }
+                return file
+            }
             if let kind = category.kind {
                 guard root == scanner.home.appending(path: kind.path, directoryHint: .isDirectory) else { return nil }
             } else if category == .downloads && root != scanner.downloadsRoot { return nil }
@@ -151,6 +172,7 @@ extension TrashPlan {
         switch scope {
         case .downloads: return .downloads
         case .files: return .files
+        case .space: return .explorer
         case .cleanup:
             return [TrashRetry.Category.caches, .logs, .installers].first { category in
                 guard let kind = category.kind else { return false }

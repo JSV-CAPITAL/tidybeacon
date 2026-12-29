@@ -267,7 +267,7 @@ private struct FolderReview: View {
             .overlay {
                 if allowed {
                     Button("Review Files", action: review).tint(.ocean)
-                        .help("Rescan this folder and review its largest files")
+                        .help("Rescan this folder and review eligible documents and media")
                 }
             }
             .task(id: url) { allowed = await inventory.canReviewFolder(url) }

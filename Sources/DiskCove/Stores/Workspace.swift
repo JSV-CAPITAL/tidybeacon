@@ -249,12 +249,20 @@ final class Workspace {
         private(set) var count = 0
         private(set) var bytes: Int64 = 0
         var expanded = false
-        var shown = 1
+        private(set) var shown = 1
+        private(set) var visibleCount = 0
+
+        func showNext(after page: Int) {
+            guard expanded, page == shown, shown < pages.count else { return }
+            visibleCount += pages[shown].items.count
+            shown += 1
+        }
 
         init(_ id: SmartCleanup.Category) { self.id = id }
 
         func append(_ page: SmartCleanup.Section) {
             pages.append(page)
+            if pages.count == 1 { visibleCount = page.items.count }
             count += page.items.count
             bytes += page.bytes
         }
@@ -421,13 +429,17 @@ final class Workspace {
 
     @ObservationIgnored weak var scanHealth: HealthMonitor?
 
+    func interactingWithPreview() { deepControl?.interacting() }
+
     func setPreview(_ entry: SmartCleanup.Entry, selected: Bool) {
         guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
+        interactingWithPreview()
         previewSelection[entry.url] = selected ? entry.bytes : nil
     }
 
     func clearPreview() {
         guard !recheckingPreview else { return }
+        interactingWithPreview()
         previewSelection = PreviewSelection()
     }
 
@@ -861,7 +873,9 @@ final class Workspace {
                 try await operation(active) { phase, count in
                     guard !Task.isCancelled, deepControl?.shouldPublish(phase, count) != false else { return }
                     Task { @MainActor in
-                        if self.token == id { self.phase = phase; self.count = count }
+                        guard self.token == id, !self.recheckingPreview, !self.stoppingSmartScan else { return }
+                        if self.phase != phase { self.phase = phase }
+                        if self.count != count { self.count = count }
                     }
                 }
             }

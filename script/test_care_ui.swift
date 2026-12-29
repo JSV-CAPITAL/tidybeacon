@@ -210,11 +210,14 @@ import Vision
         var scrollTarget: CGFloat = 0
         var last = start
         var gaps = [Duration]()
+        var reviewTicks = 0
+        var phases = [(name: String, start: ContinuousClock.Instant)]()
         w.startSmartScan()
         guard w.busy == .overview else { throw Failure.scanBlocked }
         while w.busy == .overview {
             try await Task.sleep(for: .milliseconds(10))
             let now = ContinuousClock.now
+            if phases.last?.name != w.phase { phases.append((w.phase, now)) }
             gaps.append(now - last)
             last = now
             if section != nil {
@@ -294,6 +297,7 @@ import Vision
                         }
                     } else if try render(host, in: counter) != before, Set(w.previewPicks.keys) == selected {
                         multiEnd = .now
+                        reviewTicks = gaps.count
                     }
                     continue
                 }
@@ -353,6 +357,15 @@ import Vision
         worker?.cancel()
         let reads = try await worker?.value ?? 0
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
+        for (i, phase) in phases.enumerated() {
+            let until = i+1 < phases.count ? phases[i+1].start : end
+            print("Observed phase", phase.name, until - phase.start)
+        }
+        // Faster scans leave fewer idle ticks. Also compare through the same last interaction.
+        let reviewGaps = gaps.prefix(reviewTicks).sorted()
+        guard !reviewGaps.isEmpty else { throw Failure.incorrectResult }
+        print("Review window throughMultiSelect=\(multiEnd-start) samples=\(reviewTicks) " +
+              "p95Gap=\(reviewGaps[(reviewTicks-1)*95/100]) stallsOver50ms=\(reviewGaps.filter { $0 > .milliseconds(50) }.count)")
         gaps.sort()
         print("Deep UI files=\(downloads.count) pairs=\(projects) skips=0 stableReview=\(section-start) " +
               "expanded=\(selectionStart-section) markedRender=\(marked-start) setToRender=\(marked-selectionStart) complete=\(end-start) " +

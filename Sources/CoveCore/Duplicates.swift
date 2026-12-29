@@ -251,6 +251,22 @@ public enum Duplicates {
     }
 
     private static func validate(_ file: FileItem) throws {
+        #if compiler(>=6.2)
+        // During Deep Scan verify the whole path in one lookup. The kernel rejects
+        // linked ancestors and matches() rejects a link at the leaf. Never cache a verdict.
+        if #available(macOS 26, *), CarePacing.current != nil {
+            var info = stat()
+            let error = file.url.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return ENOENT }
+                return fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 ? 0 : errno
+            }
+            if error == 0 {
+                guard file.matches(info) else { throw Unreadable(file, .changed) }
+                return
+            }
+            if error != EINVAL && error != ENOTSUP { throw Unreadable.filesystem(file, error) }
+        }
+        #endif
         guard directoryInfo(file.url.deletingLastPathComponent()) != nil, let info = metadata(file.url)
         else { throw Unreadable.filesystem(file, errno) }
         guard file.matches(info) else { throw Unreadable(file, .changed) }

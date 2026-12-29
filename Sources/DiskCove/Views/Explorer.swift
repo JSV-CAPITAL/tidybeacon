@@ -94,17 +94,20 @@ struct Explorer: View {
 }
 
 private struct SpaceResults: View {
+    private struct ReviewFolder: Identifiable { let id: URL }
     let workspace: Workspace
     let report: SpaceInventory
     @State private var trail: [URL] = []
     @State private var details = false
+    @State private var eligibleFolder: URL?
+    @State private var reviewFolder: ReviewFolder?
     @SceneStorage("explorerMode") private var savedMode = ExplorerMode.map
     @State private var incidentMode = ExplorerMode.changes
     private var currentMode: Binding<ExplorerMode> { report.incident == nil ? $savedMode : $incidentMode }
     private var mode: ExplorerMode { currentMode.wrappedValue }
     private var root: URL { report.root }
     private var folder: URL { trail.last ?? root }
-    private var atRoot: Bool { mode == .categories || mode == .changes }
+    private var summaryMode: Bool { mode == .categories || mode == .changes }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -118,6 +121,11 @@ private struct SpaceResults: View {
                     }
                 }
                 Spacer()
+                if !summaryMode, eligibleFolder == folder {
+                    Button("Review Folder…") { reviewFolder = ReviewFolder(id: folder) }
+                        .disabled(workspace.locked)
+                        .help("Check documents and media in this folder and its subfolders")
+                }
                 Button(report.skipped > 0 ? "\(report.skipped.formatted()) skipped" : "Scan details") {
                     details.toggle()
                 }.popover(isPresented: $details) { coverage }
@@ -129,8 +137,8 @@ private struct SpaceResults: View {
             HStack(spacing: 10) {
                 Button { _ = trail.popLast() } label: { Image(systemName: "chevron.left") }
                     .keyboardShortcut("[", modifiers: .command)
-                    .disabled(trail.isEmpty || atRoot).accessibilityLabel("Back to parent folder")
-                if !trail.isEmpty && !atRoot {
+                    .disabled(trail.isEmpty || summaryMode).accessibilityLabel("Back to parent folder")
+                if !trail.isEmpty && !summaryMode {
                     Menu {
                         Button(report.name) { trail.removeAll() }
                         ForEach(trail.dropLast(), id: \.self) { ancestor in
@@ -141,8 +149,8 @@ private struct SpaceResults: View {
                     } label: { Image(systemName: "ellipsis") }
                     .fixedSize().accessibilityLabel("Enclosing folders")
                 }
-                Text(atRoot || trail.isEmpty ? "All items" : folder.lastPathComponent)
-                    .font(.headline).lineLimit(1).truncationMode(.middle).help(atRoot ? root.path : folder.path)
+                Text(summaryMode || trail.isEmpty ? "All items" : folder.lastPathComponent)
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(summaryMode ? root.path : folder.path)
                 Spacer()
                 Picker("Show", selection: currentMode) {
                     Text("Map").tag(ExplorerMode.map)
@@ -154,8 +162,8 @@ private struct SpaceResults: View {
             }
             if mode == .changes {
                 StorageChanges(workspace: workspace, inventory: report) { url, review in
-                    trail = [url]
-                    currentMode.wrappedValue = review ? .files : .folders
+                    if review { reviewFolder = ReviewFolder(id: url) }
+                    else { trail = [url]; currentMode.wrappedValue = .folders }
                 }
             } else if mode == .categories {
                 categories
@@ -180,6 +188,14 @@ private struct SpaceResults: View {
             } else {
                 ExplorerFooter(workspace: workspace)
             }
+        }
+        .task(id: folder) {
+            let candidate = folder
+            let allowed = await report.canReviewFolder(candidate)
+            if !Task.isCancelled { eligibleFolder = allowed ? candidate : nil }
+        }
+        .sheet(item: $reviewFolder) { scope in
+            ExplorerFolderSheet(workspace: workspace, inventory: report, folder: scope.id)
         }
     }
 

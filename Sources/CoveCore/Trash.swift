@@ -18,7 +18,8 @@ public struct TrashPlan: Identifiable, Sendable {
     public var supportsResume: Bool {
         guard files.count > 1 else { return false }
         switch scope {
-        case .similar, .space: return false
+        case .similar: return false
+        case .space: return retryChecks.count == files.count
         default: return true
         }
     }
@@ -77,18 +78,21 @@ public struct TrashPlan: Identifiable, Sendable {
         self.keepers = keepers
     }
 
-    init(explorer files: [FileItem], home: URL) {
+    init(explorer files: [FileItem], home: URL, checks: [URL: TrashRetry.Reference]) {
         scope = .space(home)
         folders = []
         scanner = Scanner(home: home)
         self.files = files
         keepers = [:]
+        retryChecks = checks
     }
 
     private func permits(_ file: FileItem, comparing: Bool) -> Bool {
         let parent = file.url.deletingLastPathComponent()
         if let check = retryChecks[file.url], !check.matchesFolders() { return false }
-        if case .space = scope { return scanner.permitsExplorer(file) }
+        if case .space = scope {
+            return retryChecks[file.url]?.stamp == file.stamp && scanner.permitsExplorer(file)
+        }
         if scope == .cleanup && !comparing { return scanner.permitsMove(from: parent, scope: .cleanup) }
         // Moving the first file changes the directory ctime. Match its identity, not that timestamp.
         guard let folder = folders.first(where: { parent.pathComponents.starts(with: $0.url.pathComponents) }),

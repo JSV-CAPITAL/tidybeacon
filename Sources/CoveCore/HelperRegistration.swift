@@ -6,11 +6,11 @@ import Foundation
 public struct HelperRegistration {
     public enum State { case missing, unknown, unregistered, pending, approved }
 
-    public static let label = "org.diskcove.app.protection"
+    nonisolated public static let label = "org.diskcove.app.protection"
 
     // A first lookup can return notFound before a registration exists. Validate the packaged
     // job separately, and still require macOS to report approval or a pending request afterward.
-    public static func bundled(in app: URL) -> Bool {
+    nonisolated public static func bundled(in app: URL) -> Bool {
         let program = "Contents/MacOS/TidyBeaconHelper"
         let plist = app.appending(path: "Contents/Library/LaunchAgents/\(label).plist")
         func openFile(_ url: URL, executable: Bool) -> FileHandle? {
@@ -61,6 +61,16 @@ public struct HelperRegistration {
         case .approved, .pending: try helper.setMode(.enabled)
         case .unknown, .unregistered, .missing: throw CocoaError(.featureUnsupported)
         }
+    }
+
+    public func allowSignatureRefresh(confirmed: Bool) throws {
+        guard confirmed else { return }
+        guard state() == .approved else { throw CocoaError(.featureUnsupported) }
+        try helper.setSignatureRefresh(true)
+    }
+
+    public func stopSignatureRefresh() throws {
+        try helper.setSignatureRefresh(false)
     }
 
     public func pause() throws {

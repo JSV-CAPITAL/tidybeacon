@@ -60,6 +60,32 @@ final class HelperRegistrationTests: XCTestCase {
     }
 
     @MainActor
+    func testAfterQuitRefreshRequiresItsOwnConfirmationAndApproval() async throws {
+        let worker = try helper()
+        let simulator = Simulator()
+        let control = simulator.service(worker)
+        try control.enable(confirmed: true)
+        XCTAssertThrowsError(try control.allowSignatureRefresh(confirmed: true))
+        XCTAssertNil(worker.signatureRefresh)
+        simulator.state = .approved
+        try control.allowSignatureRefresh(confirmed: false)
+        XCTAssertNil(worker.signatureRefresh)
+        try control.allowSignatureRefresh(confirmed: true)
+        try control.pause()
+        XCTAssertNotNil(worker.signatureRefresh)
+        simulator.state = .pending
+        try control.stopSignatureRefresh()
+        XCTAssertNil(worker.signatureRefresh)
+        simulator.state = .approved
+        XCTAssertThrowsError(try control.allowSignatureRefresh(confirmed: true))
+        try control.enable(confirmed: true)
+        try control.allowSignatureRefresh(confirmed: true)
+        try await control.disable()
+        XCTAssertNil(worker.signatureRefresh)
+        XCTAssertEqual(simulator.registrations, 1)
+    }
+
+    @MainActor
     func testMissingAgentAndRegistrationErrorsStayOff() async throws {
         let worker = try helper()
         let simulator = Simulator()

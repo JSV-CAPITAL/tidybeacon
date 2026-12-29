@@ -10,6 +10,7 @@ public final class CarePacing: @unchecked Sendable {
     private var limited = false
     private var nextSample = ContinuousClock.now
     private var nextYield = ContinuousClock.now
+    private var interactingUntil = ContinuousClock.now
     private var slowUntil = ContinuousClock.now
     private var yieldSeconds: TimeInterval = 0
     private var progress: (phase: String, count: Int, time: ContinuousClock.Instant)?
@@ -38,13 +39,20 @@ public final class CarePacing: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Briefly favor a user's open, scroll or selection over intermediate counts.
+    public func interacting(at now: ContinuousClock.Instant = .now) {
+        condition.lock()
+        interactingUntil = now + .milliseconds(220)
+        condition.unlock()
+    }
+
     /// Throttle only intermediate UI counts. Check results and preview events
     /// bypass this gate, as do phase changes, resets and the first positive count.
     public func shouldPublish(_ phase: String, _ count: Int, at now: ContinuousClock.Instant = .now) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         if let progress, progress.phase == phase, progress.count > 0, count >= progress.count,
-           now - progress.time < .milliseconds(40) { return false }
+           now - progress.time < .milliseconds(now < interactingUntil ? 180 : limited ? 90 : 40) { return false }
         progress = (phase, count, now)
         return true
     }
@@ -90,9 +98,10 @@ public final class CarePacing: @unchecked Sendable {
             nextSample = now + .milliseconds(500)
         }
         // Bound the duty cycle instead of skipping files or weakening verification.
-        if yieldSeconds > 0 && now >= nextYield {
+        if now >= nextYield, yieldSeconds > 0 || now < interactingUntil {
+            let delay = now < interactingUntil ? max(yieldSeconds, 0.003) : yieldSeconds
             nextYield = now + .milliseconds(32)
-            _ = condition.wait(until: Date(timeIntervalSinceNow: yieldSeconds))
+            _ = condition.wait(until: Date(timeIntervalSinceNow: delay))
             try Task.checkCancellation()
         }
     }

@@ -90,6 +90,11 @@ final class Protection {
         }
     }
 
+    func mergeRefresh(_ schedule: SignatureRefresh?) {
+        guard let schedule, let attempt = schedule.lastAttempt, attempt > (refresh.lastAttempt ?? .distantPast) else { return }
+        refresh.merge(schedule)
+    }
+
     func updateIfDue(workspace: Workspace, metrics: Metrics) {
         inspect(workspace.malware)
         guard automatic, installed, canUpdate, refresh.next(ready: ready) <= .now else { return }
@@ -97,7 +102,7 @@ final class Protection {
     }
 
     func update(workspace: Workspace, metrics: Metrics? = nil) {
-        guard !refreshing, !workspace.locked, !MalwareScanner.running else { return }
+        guard !refreshing, !workspace.locked, !MalwareScanner.running, !workspace.maintenance.helper.isChecking else { return }
         refreshing = true
         updateIssue = nil
         if metrics == nil { workspace.protectionNotice = nil }

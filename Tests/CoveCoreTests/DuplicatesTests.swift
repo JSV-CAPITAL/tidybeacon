@@ -46,6 +46,31 @@ final class DuplicatesTests: XCTestCase {
         XCTAssertFalse(try Duplicates.identical(a, a))
     }
 
+    func testDeepScanRejectsLinksInsertedDuringReadAndAtLeaf() throws {
+        let root = try fixture()
+        let folder = root.appending(path: "folder")
+        let renamed = root.appending(path: "renamed")
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let a = try file(folder, "first", Data("keep".utf8))
+        let b = try file(root, "second", Data("keep".utf8))
+        let control = CarePacing(busy: { false }) { _, _ in }
+        try CarePacing.$current.withValue(control) {
+            XCTAssertTrue(try Duplicates.identical(a, b))
+            XCTAssertThrowsError(try Duplicates.withFile(a) { _, _ in
+                try fm.moveItem(at: folder, to: renamed)
+                try fm.createSymbolicLink(at: folder, withDestinationURL: renamed)
+                XCTAssertEqual(try Data(contentsOf: a.url), Data("keep".utf8))
+            })
+            let other = root.appending(path: "other")
+            try fm.moveItem(at: b.url, to: other)
+            try fm.createSymbolicLink(at: b.url, withDestinationURL: other)
+            let result = try Duplicates.find(in: [a, b])
+            XCTAssertTrue(result.groups.isEmpty)
+            XCTAssertEqual(result.skipped, 2)
+        }
+    }
+
     func testComparesFinalPartialBlock() throws {
         let dir = try fixture()
         let bytes = Data(repeating: 42, count: 524_289)

@@ -144,6 +144,21 @@ final class CareScanTests: XCTestCase {
         }
     }
 
+    func testUserInteractionThrottlesOnlyIntermediateProgressAndExpires() throws {
+        let control = CarePacing(busy: { true }) { _, _ in }
+        try CarePacing.$current.withValue(control) { try CarePacing.checkpoint() }
+        let start = ContinuousClock.now
+        XCTAssertTrue(control.shouldPublish("Read", 1, at: start))
+        XCTAssertFalse(control.shouldPublish("Read", 2, at: start + .milliseconds(60)))
+        XCTAssertTrue(control.shouldPublish("Read", 3, at: start + .milliseconds(90)))
+        control.interacting(at: start + .milliseconds(100))
+        XCTAssertFalse(control.shouldPublish("Read", 4, at: start + .milliseconds(190)))
+        XCTAssertTrue(control.shouldPublish("Compare", 0, at: start + .milliseconds(200)))
+        XCTAssertTrue(control.shouldPublish("Compare", 1, at: start + .milliseconds(210)))
+        XCTAssertFalse(control.shouldPublish("Compare", 2, at: start + .milliseconds(310)))
+        XCTAssertTrue(control.shouldPublish("Compare", 3, at: start + .milliseconds(320)))
+    }
+
     func testDeepProgressLimitsIntermediateCountsOnly() {
         let control = CarePacing { _, _ in }
         let start = ContinuousClock.now

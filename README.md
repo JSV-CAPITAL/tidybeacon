@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.49.0
+## What’s new in 0.50.0
 
-- **Storage Timeline** can show which developer disks, runs and worktrees grew during a background disk-space drop. Turn on individual tracking separately for each folder. These readings are for inspection only.
-- **Smart Care** handles large bursts of results in smaller batches and updates individual early-review checkboxes as you mark items.
-- **Leftovers** can remember app removals across restarts. Review apps moved to Trash in Finder, snooze a review for a day or dismiss it. Nothing is removed automatically.
+- **Smart Care** spaces out progress updates while you review a Deep Scan. Paging keeps track of the entries actually shown and rejects a repeated click from an older page.
+- **Space Explorer** can review a folder and its subfolders by file type, age, size and search text. Select documents and media a page at a time and review remaining items after an interruption.
+- **Protection after quit** can warn when ClamAV signatures approach expiry. An independent opt-in lets the approved helper refresh definitions and catch up on due checks.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.49.0
+## Getting around in 0.50.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -148,9 +148,17 @@ Drill into folders on the map or in the list. Open **Categories** to see estimat
 
 Select the circles on the map, in **List** or under **Largest files** to collect eligible documents, media, archives and installers across folders. The footer shows the total allocation. Open the selection to review individual paths or remove picks. **Review Selection** rechecks the files before asking to move them to Trash. Only unchanged, non-executable files you own in eligible local home folders qualify. Folders cannot be selected for removal. Rescanning clears the selection.
 
+### Review a folder
+
+Use **Review Folder…** while viewing an eligible local folder in Map, List or Largest files. **What Grew? → Review Files** opens the same review for a changed folder. It reads the folder and its subfolders again, independently of the largest 1,000 files. A review stops at 50,000 visible entries. Check the coverage summary and choose a smaller folder if the review was partial. Hidden items, protected locations, archives, installers and executables are excluded from bulk selection. Managed disks, virtual machines, Codex runs, worktrees, external volumes and storage incident investigations remain inspection-only.
+
+Filter eligible documents and media by type, size, last modification and path. **Select Page** marks only the displayed page of up to 100 matches. Choices on other pages or behind a filter require an explicit decision. **Add to Selection** rechecks the choices before merging them with your existing selections. Cancelling the sheet leaves the prior selection intact.
+
+Choose **Review Selection** to check all paths again. No folder is ever moved as a unit. Confirm each batch before moving files to Trash. The limit of 4,096 saved items is shared with other pending cleanups. Use **Pause Cleanup** and **Activity → Review Remaining** for a fresh check of untouched files and **Recovery Center** for verified receipts. Unconfirmed drafts do not survive a rescan. Busy, replaced or uncertain items require investigation.
+
 ### What Grew?
 
-Open **What Grew?** and choose **Save Baseline**. Rescan the same location and select a saved date to compare top-level folders and files. Enable **Include nested folder names and sizes** when saving to compare changes within those folders later. The optional list includes up to 4,096 of the largest folders through eight levels. It can include hidden names. A folder missing from a capped list may simply have fallen below the cutoff. Nested totals overlap, so only the top level counts toward net change. A rename, move or change in eligibility can appear as a removal and an addition. Select an eligible changed file directly, or use **Review Files** on a changed folder to inspect its largest files. The size increase alone does not indicate how much you can recover.
+Open **What Grew?** and choose **Save Baseline**. Rescan the same location and select a saved date to compare top-level folders and files. Enable **Include nested folder names and sizes** when saving to compare changes within those folders later. The optional list includes up to 4,096 of the largest folders through eight levels. It can include hidden names. A folder missing from a capped list may simply have fallen below the cutoff. Nested totals overlap, so only the top level counts toward net change. A rename, move or change in eligibility can appear as a removal and an addition. Select an eligible changed file directly, or use **Review Files** on an eligible changed folder to filter documents and media. The size increase alone does not indicate how much you can recover.
 
 TidyBeacon keeps up to eight saved dates per location, with a limit of 32 across folder scans. Each drive with a stable volume identifier has separate history. Files named `SpaceBaseline*.json` in `~/Library/Application Support/DiskCove` store the location name, scan date, immediate child names and allocated sizes, optional nested folder names and sizes, plus fingerprints of identity and coverage. No file contents are included. Changes to identity, access or the Ignore List can prevent comparison. Folder scans need complete coverage. Drives can be compared when the recorded exclusions match. Existing single baselines remain readable. If coverage differs, save a fresh scan. **Forget** can remove the selected date or the location’s history without changing scanned files.
 
@@ -292,7 +300,11 @@ Open **Protection → Malware Scan → Monitoring coverage** to see the last com
 
 The app upgrades older helper records under a writer lock, keeping alert acknowledgements, snoozes and existing consent. Older builds cannot write or read the upgraded record. If the last report is incompatible or remains missing after 30 minutes awake and signed in with TidyBeacon closed, check Login Items and review **Protection after quit**. Choose **Repair Registration** from the current copy and confirm to pause checks and request a replacement registration. Repair retains compatible alerts, checkpoints and history. It ends the current monitoring interval. When macOS approves immediately, a previously enabled helper can resume. If approval is pending or repair fails, check Login Items and resume explicitly. Wait for a fresh compatible report before relying on coverage. **Disable Helper** resets checkpoints, saved drops and after-quit delivery. Registration always requires your approval.
 
-While you are signed in and the main app is closed, macOS can start one pass about every 15 minutes. Sleep, permissions and system load can delay checks. The helper samples free space and thermal warnings. If enabled separately, it checks app integrity daily against the app’s saved comparison, watches selected locations for changes and runs due Quick Scans. Integrity changes alone cannot identify malware. Malware checks need an existing ClamAV installation and current signatures. The helper never updates definitions, launches apps, removes files or quarantines anything.
+While you are signed in and the main app is closed, macOS can start one pass about every 15 minutes. Sleep, permissions and system load can delay checks. The helper samples free space and thermal warnings. If enabled separately, it checks app integrity daily against the app’s saved comparison, watches selected locations for changes and runs due Quick Scans. Integrity changes alone cannot identify malware. Malware checks need an existing ClamAV installation and current signatures. The helper never launches apps, removes files or quarantines anything.
+
+**Refresh signatures after quit** is off by default. With an approved helper, a scheduled Quick Scan or an enabled watch, and an existing ClamAV installation including freshclam, choose **Allow Signature Updates** to let the helper contact ClamAV while TidyBeacon is closed. This is separate from automatic updates while open. The two schedules share attempt times. A helper check can refresh roughly every 12 hours, with retry delays of 1, 2, 4, 8 and then 12 hours after failures. Only one scan or update can use the engine at a time. Pausing the helper suspends updates. Turning the option off or disabling the helper revokes permission.
+
+Check **Protection after quit** for a warning in the final day before the seven-day freshness limit. Missing, unreadable or expired signatures block malware checks. A successful refresh lets the helper resume overdue work from the last reliable checkpoint. It cannot establish whether a file appeared and disappeared between checks. Network failures, interrupted passes, permissions and missing tools can leave gaps. Use **Monitoring coverage** for details and recheck the affected locations.
 
 The helper yields when TidyBeacon opens. A pass requests cancellation after ten minutes. Review the last attempt, incomplete coverage and outstanding alerts here when you reopen the app. The helper stores consent, checkpoints, counts and dates in the private local file `BackgroundProtection.json` without file paths or threat names. It stays silent unless you enable delivery separately in Alert Inbox. The menu bar shows the latest coverage count and opens Malware Scan. Up to 12 recent alert records retain scope fingerprints and review status locally. In **Helper alerts**, **Review Now** checks eligible files of all ages within the still-enabled location. Choose **Continue** for remaining manual batches. A confirmed finding requires a fresh detection. Resolution requires a complete, reliable, nonempty recheck with matching location and exclusion rules and no findings across batches. Missing access, empty checks and changed coverage cannot establish resolution. Earlier alerts without location information need manual review. **Review Integrity** opens the separate signature check.
 

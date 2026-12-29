@@ -163,8 +163,9 @@ public struct Scanner: Sendable {
                     preview(early, SmartCleanup.Entry.files(Array(files.suffix(tail))))
                     try CarePacing.checkpoint()
                 }
+                let depth = root.pathComponents.count
                 let buckets = Dictionary(grouping: files) { file in
-                    file.url.pathComponents[root.pathComponents.count]
+                    file.url.pathComponents[depth]
                 }
                 report.groups += buckets.map { name, items in
                     Group(kind: kind, title: name, files: items.sorted { $0.allocated > $1.allocated })
@@ -310,6 +311,7 @@ public struct Scanner: Sendable {
     }
 
     func walk(_ root: URL, kind: Kind?, report: inout Report, early: SmartCleanup.Category? = nil,
+              explorerLimit: Int? = nil,
               rootRead: (Report, [FileItem]) throws -> Void = { _, _ in },
               progress: @Sendable (String, Int) -> Void) throws -> [FileItem] {
         let phase = kind?.rawValue ?? "Reading folder"
@@ -350,6 +352,7 @@ public struct Scanner: Sendable {
             let partialFolder = checkTransfer && Downloads.hasPartialComponent(dir)
             for url in entries {
                 try CarePacing.checkpoint()
+                if let explorerLimit, report.examined + report.ignored >= explorerLimit { return found }
                 if ignored.contains(url) { report.ignored += 1; continue }
                 report.examined += 1
                 if report.examined.isMultiple(of: 512) { progress(phase, report.examined) }
@@ -367,7 +370,12 @@ public struct Scanner: Sendable {
                         report.excluded += 1
                         continue
                     }
-                    if kind != .installers && !excluded(url) { stack.append(url) }
+                    if explorerLimit != nil, !permitsExplorerFolder(url) {
+                        if directoryInfo(url) == nil, errno == EACCES || errno == EPERM {
+                            report.accessDenied += 1
+                            report.skip("Access denied · \(url.path)")
+                        } else { report.excluded += 1 }
+                    } else if kind != .installers && !excluded(url) { stack.append(url) }
                     else { report.excluded += 1 }
                 } else if let file = FileItem(url, info: info), kind?.accepts(file, at: report.date) != false,
                           !checkTransfer || (!partialFolder && Downloads.completeLeaf(file)) {

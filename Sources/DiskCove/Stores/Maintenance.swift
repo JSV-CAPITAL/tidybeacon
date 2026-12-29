@@ -12,6 +12,7 @@ final class Maintenance {
         guard let result = helperStatus else { return nil }
         if result.flagged > 0 { return "Background helper · ClamAV flagged files. Review in Malware Scan." }
         if result.integrityChanges > 0 { return "Background helper · Review App Integrity changes." }
+        if result.signatureIssue != nil { return "Background helper · Review ClamAV signatures" }
         if result.incomplete { return "Background helper · Incomplete check" }
         return nil
     }
@@ -422,6 +423,7 @@ final class Maintenance {
         workspace.scanHealth = metrics.health
         metrics.health.loadInbox(helper)
         helperStatus = helper.status
+        protection.mergeRefresh(helper.signatureRefresh)
         guard timer == nil else { return }
         performWatch = { [weak self, weak workspace, weak metrics] eventsOnly in
             guard let self, let workspace, let metrics else { return }
@@ -448,7 +450,7 @@ final class Maintenance {
                         let gap = workspace.configurationWarning || integrityProblem != nil ||
                             observed.contains { !$0.outcome.isComplete }
                         // App checks cannot clear a gap that the independent helper still reports.
-                        if gap || (helperStatus?.incomplete != true && observed.count == targets.count) {
+                        if gap || (helperStatus?.needsCoverageReview != true && observed.count == targets.count) {
                             inbox.observe(.coverage, active: gap, helper: false, at: .now)
                             metrics.health.saveInbox(inbox)
                         }

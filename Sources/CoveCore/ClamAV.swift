@@ -143,7 +143,11 @@ public struct MalwareScanner: Sendable {
     }
 
     public func update() throws {
-        try invoke(.update)
+        try update(check: {})
+    }
+
+    func update(check: () throws -> Void) throws {
+        try invoke(.update, check: check)
         guard ready else { throw Failure.definitions }
     }
 
@@ -156,9 +160,14 @@ public struct MalwareScanner: Sendable {
     }
 
     @discardableResult
-    func invoke(_ request: Request) throws -> (Int32, Data) {
+    func invoke(_ request: Request, check: () throws -> Void = {}) throws -> (Int32, Data) {
         guard Self.engine.try() else { throw Failure.busy }
         defer { Self.engine.unlock() }
+        // The process-local lock cannot serialize freshclam with the app opening mid-pass.
+        let lock = home.appending(path: "Library/Application Support/org.diskcove.app.clamav.lock")
+        guard let owner = try InstanceLock(at: lock) else { throw Failure.busy }
+        defer { withExtendedLifetime(owner) {} }
+        try check()
         let updating: Bool
         if case .update = request { updating = true } else { updating = false }
         guard let tool = Self.executable(bin, updating ? "freshclam" : "clamscan") else { throw Failure.unavailable }
@@ -204,6 +213,7 @@ public struct MalwareScanner: Sendable {
         task.standardOutput = pipe
         task.standardError = pipe
         try Task.checkCancellation()
+        try check()
         do { try task.run() } catch { throw failure }
         defer {
             if task.isRunning {
@@ -216,9 +226,14 @@ public struct MalwareScanner: Sendable {
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 65536)
         let deadline = ContinuousClock.now + .seconds(updating ? 600 : (testFile == nil ? 3600 : 120))
+        var nextCheck = ContinuousClock.now
         while true {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw failure }
+            if updating && ContinuousClock.now >= nextCheck {
+                try check()
+                nextCheck = ContinuousClock.now + .milliseconds(500)
+            }
             let running = task.isRunning
             let n = read(fd, &bytes, bytes.count)
             if n > 0 {

@@ -71,16 +71,33 @@ public struct SignatureRefresh: Codable, Sendable {
     public private(set) var lastSuccess: Date?
     public private(set) var retryAfter: Date?
     private var failures = 0
+    private var attempted: Date?
     public init() {}
 
+    // Old app schedules stored only the deadline and the retry count.
+    private static let hours = [1, 2, 4, 8, 12]
+    public var lastAttempt: Date? {
+        if let attempted { return attempted }
+        if let retryAfter, (1...Self.hours.count).contains(failures) {
+            return retryAfter - Double(Self.hours[failures - 1] * 3600)
+        }
+        return lastSuccess
+    }
+
+    public mutating func merge(_ other: Self?) {
+        guard let other, let attempt = other.lastAttempt, attempt > (lastAttempt ?? .distantPast) else { return }
+        self = other
+    }
+
     public mutating func finished(success: Bool, at now: Date = .now) {
+        attempted = now
         if success {
             lastSuccess = now
             retryAfter = nil
             failures = 0
         } else {
             // Avoid repeatedly contacting the mirror during an outage or cooldown.
-            let hours = [1, 2, 4, 8, 12]
+            let hours = Self.hours
             failures = min(max(failures, 0), hours.count - 1) + 1
             retryAfter = now + Double(hours[failures - 1] * 3600)
         }

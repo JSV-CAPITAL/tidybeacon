@@ -99,6 +99,8 @@ struct BackgroundProtectionView: View {
     @State private var confirming = false
     @State private var disabling = false
     @State private var repairing = false
+    @State private var confirmRefresh = false
+    @State private var schedule: SignatureRefresh?
     @State private var changing = false
     @State private var issue: String?
 
@@ -150,6 +152,7 @@ struct BackgroundProtectionView: View {
             } else if state == .missing {
                 Text("The packaged helper couldn’t be verified. Use a complete copy of TidyBeacon.").foregroundStyle(.orange)
             }
+            if state == .approved && mode == .enabled || schedule != nil { signatureControl }
             if let last = maintenance.helperStatus { summary(last) }
             if let issue { Text(issue).foregroundStyle(.orange) }
             if mode != .off && state != .missing {
@@ -175,6 +178,17 @@ struct BackgroundProtectionView: View {
         .padding(14).panel()
         .onAppear { refresh() }
         .onChange(of: phase) { if phase == .active { refresh() } }
+        .alert("Refresh signatures after quit?", isPresented: $confirmRefresh) {
+            Button("Cancel", role: .cancel) {}
+            Button("Allow Signature Updates") {
+                apply {
+                    guard canRefresh else { throw CocoaError(.featureUnsupported) }
+                    try control.allowSignatureRefresh(confirmed: true)
+                }
+            }
+        } message: {
+            Text("While TidyBeacon is closed, the approved helper can run the installed freshclam updater to contact ClamAV and download definitions to this Mac. Updates run about every 12 hours with backoff after failures. Files stay on this Mac. No software is installed and no files are quarantined.")
+        }
         .alert("Repair helper registration?", isPresented: $repairing) {
             Button("Cancel", role: .cancel) {}
             Button("Repair Registration") { apply { try await control.repair(confirmed: true) } }
@@ -185,13 +199,40 @@ struct BackgroundProtectionView: View {
             Button("Cancel", role: .cancel) {}
             Button("Disable Helper", role: .destructive) { apply { try await control.disable() } }
         } message: {
-            Text("Stops after-quit checks and notifications. Clears background disk-loss history and checkpoints. Alert summaries stay in place.")
+            Text("Stops after-quit checks, signature updates and notifications. Clears background disk-loss history and checkpoints. Alert summaries stay in place.")
         }
         .alert("Allow checks after quitting TidyBeacon?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Allow Helper") { apply { try control.enable(confirmed: true) } }
         } message: {
             Text("Register a background item with macOS for this account. It checks disk space and thermal warnings, plus any enabled App Integrity checks, watched folders, apps and scheduled Quick Scans. Malware scanning requires ClamAV. It keeps a local summary, never deletes or quarantines files and can be disabled here. macOS may require approval in Login Items.")
+        }
+    }
+
+    private var canRefresh: Bool {
+        mode == .enabled && state == .approved && maintenance.protection.installed &&
+            maintenance.protection.canUpdate && maintenance.coverageTargets.contains { $0 != .integrity }
+    }
+
+    @ViewBuilder
+    private var signatureControl: some View {
+        Toggle("Refresh signatures after quit", isOn: Binding(get: { schedule != nil }, set: { enabled in
+            if enabled { confirmRefresh = true }
+            else { apply { try control.stopSignatureRefresh() } }
+        })).disabled(changing || (schedule == nil && !canRefresh))
+        if !canRefresh {
+            Text("Requires an enabled, approved helper, ClamAV with freshclam and a watched location or scheduled Quick Scan.")
+                .foregroundStyle(.secondary)
+        } else if let schedule {
+            let current = maintenance.protection.refresh
+            let retry = (current.lastAttempt ?? .distantPast) > (schedule.lastAttempt ?? .distantPast)
+                ? current.retryAfter : schedule.retryAfter
+            if let retry {
+                Text("Automatic retry eligible from \(retry.formatted()).").foregroundStyle(.secondary)
+            } else {
+                Text("Checks for updates about every 12 hours, counting refreshes while open. Sleep or delayed checks can leave gaps.")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -207,6 +248,7 @@ struct BackgroundProtectionView: View {
             Text("App Integrity · \(count) checked on \(date.formatted())")
         }
         if let date = last.lastQuickScan { Text("Last Quick Scan · \(date.formatted())") }
+        if let warning = last.signatureIssue { Text(warning.message).foregroundStyle(.orange) }
         if last.incomplete {
             Text(last.engineUnavailable ? "Incomplete check. Verify ClamAV and its signatures." :
                     "Incomplete check. See Monitoring coverage for pending batches or checks needing attention.").foregroundStyle(.orange)
@@ -216,6 +258,8 @@ struct BackgroundProtectionView: View {
     private func refresh() {
         state = Self.registrationState()
         mode = maintenance.helper.mode
+        schedule = maintenance.helper.signatureRefresh
+        maintenance.protection.mergeRefresh(schedule)
         maintenance.helperStatus = maintenance.helper.status
     }
 

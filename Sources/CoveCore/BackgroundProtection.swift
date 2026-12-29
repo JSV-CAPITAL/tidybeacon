@@ -2,12 +2,12 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// One scheduled, read-only pass while the main app is closed. Only the app changes consent.
+/// One scheduled pass while the main app is closed. Only the app changes consent.
 /// The helper has its own checkpoints. It never consumes events or advances the app's history.
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 6
+    private static let revision = 7
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -69,6 +69,22 @@ public struct BackgroundProtection: Sendable {
         }
     }
 
+    public enum SignatureIssue: String, Codable, Sendable {
+        case expiring, unavailable, missingTools, approval, interrupted, failed, clock
+
+        public var message: String {
+            switch self {
+            case .expiring: "ClamAV signatures were within a day of expiry. Check for updates."
+            case .unavailable: "ClamAV or current signatures were unavailable. Check the scanner and update signatures."
+            case .missingTools: "ClamAV or freshclam was missing. Check the installation."
+            case .approval: "Couldn’t verify helper approval. Check Login Items."
+            case .interrupted: "Signature refresh was interrupted. Check for updates."
+            case .failed: "Signature refresh failed. Verify ClamAV and the network connection."
+            case .clock: "Check the Mac’s clock before retrying signature updates."
+            }
+        }
+    }
+
     public struct Status: Codable, Sendable {
         public let date: Date
         fileprivate var writerRevision: Int?
@@ -109,6 +125,8 @@ public struct BackgroundProtection: Sendable {
         public fileprivate(set) var flagged = 0
         public fileprivate(set) var lastFlaggedAt: Date?
         public fileprivate(set) var engineUnavailable = false
+        public fileprivate(set) var signatureIssue: SignatureIssue?
+        public var needsCoverageReview: Bool { incomplete || signatureIssue != nil }
         public fileprivate(set) var incomplete = false
         public fileprivate(set) var coverage: ProtectionCoverage?
         fileprivate var alerts: [Alert]?
@@ -144,6 +162,8 @@ public struct BackgroundProtection: Sendable {
 
     private struct Record: Codable {
         var mode = Mode.off
+        // Only an explicitly approved after-quit refresh creates this schedule.
+        var refresh: SignatureRefresh?
         var status: Status?
         var inbox: AlertInbox?
         // Older records had a single shared watermark. Resume those from each opt-in's anchor.
@@ -203,6 +223,19 @@ public struct BackgroundProtection: Sendable {
     public var isChecking: Bool { occupied("helper") }
     public var mode: Mode { (try? read().record.mode) ?? .off }
     public var status: Status? { try? read().record.status }
+    public var signatureRefresh: SignatureRefresh? { try? read().record.refresh }
+
+    func setSignatureRefresh(_ enabled: Bool) throws {
+        try update { record, _ in
+            if enabled {
+                guard record.mode == .enabled else { throw CocoaError(.featureUnsupported) }
+                if record.refresh == nil { record.refresh = SignatureRefresh() }
+            } else {
+                record.refresh = nil
+                record.status?.signatureIssue = nil
+            }
+        }
+    }
     public func inbox() throws -> AlertInbox? { try read().record.inbox }
 
     /// Seal the existing record before the GUI releases ownership to a scheduled helper.
@@ -334,6 +367,10 @@ public struct BackgroundProtection: Sendable {
             record.status?.losses?.contains(where: { $0.resources != nil }) == true) {
             throw ProtocolError.incompatible
         }
+        if envelope.revision < 7 && (record.refresh != nil || record.status?.signatureIssue != nil) {
+            throw ProtocolError.incompatible
+        }
+        if record.refresh != nil && record.mode == .off { throw CocoaError(.fileReadCorruptFile) }
         if let status = record.status, let details = status.resourceBaseline {
             guard !details.isEmpty, record.inbox?.acceptsDetails(details, at: status.date) == true
             else { throw CocoaError(.fileReadCorruptFile) }
@@ -461,7 +498,7 @@ public struct BackgroundProtection: Sendable {
         }
     }
 
-    public func run() async throws {
+    public func run(approved: @escaping @Sendable () -> Bool = { false }) async throws {
         guard mode == .enabled, !occupied("instance") else { return }
         let deadline = ContinuousClock.now + .seconds(600)
         let work = Task.detached(priority: .background) {
@@ -473,7 +510,7 @@ public struct BackgroundProtection: Sendable {
                       volume: volume?.volumeUUIDString.flatMap(UUID.init(uuidString:)),
                       totalBytes: volume?.volumeTotalCapacity.map { Int64($0) },
                       uptime: Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9,
-                      thermal: ProcessInfo.processInfo.thermalState, scanner: MalwareScanner(home: home)) { history, rules in
+                      thermal: ProcessInfo.processInfo.thermalState, scanner: MalwareScanner(home: home), approved: approved) { history, rules in
                 try history.refreshing(applications: Applications(), startup: StartupItems(), verifier: AppIntegrity(),
                                        ignoring: rules, changes: MalwareChanges(), full: true)
             }
@@ -515,7 +552,7 @@ public struct BackgroundProtection: Sendable {
             case .thermal: return status.thermalWarning
             case .malware: return status.flagged > 0
             case .integrity: return status.integrityChanges > 0
-            case .coverage: return status.incomplete
+            case .coverage: return status.needsCoverageReview
             case .updates, .rapidStorage, .growth, .cpu, .memory, .appLoad, .unresponsive: return false
             }
         }
@@ -536,7 +573,8 @@ public struct BackgroundProtection: Sendable {
 
     func check(preferences: [String: Any], now: Date, freeBytes: Int64?, volume: UUID? = nil,
                totalBytes: Int64? = nil, uptime: TimeInterval? = nil, thermal: ProcessInfo.ThermalState,
-               scanner: MalwareScanner, inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
+               scanner: MalwareScanner, approved: () -> Bool = { false },
+               inspect: (IntegrityHistory, IgnoreList) throws -> IntegrityHistory) throws {
         let started = Date.now
         guard mode == .enabled, !occupied("instance"), let owner = try InstanceLock(at: lock("helper")) else { return }
         defer { withExtendedLifetime(owner) {} }
@@ -699,6 +737,49 @@ public struct BackgroundProtection: Sendable {
                 result.incomplete = true
                 result.coverage?.record(.quick, .clock, at: now)
             }
+        }
+        let scheduled = cadence != .off && (preferences["malwareAnchor"] as? Date ?? .distantFuture) <= now
+        if scheduled || !watches.scopes.isEmpty {
+            if var refresh = record.refresh {
+                if let data = preferences["signatureRefresh"] as? Data, data.count <= 4096 {
+                    refresh.merge(try? JSONDecoder().decode(SignatureRefresh.self, from: data))
+                }
+                if (refresh.lastAttempt ?? .distantPast) > now {
+                    result.signatureIssue = .clock
+                } else if !scanner.installed || !scanner.canUpdate {
+                    result.signatureIssue = .missingTools
+                } else if !approved() {
+                    result.signatureIssue = .approval
+                } else if refresh.next(ready: scanner.ready, now: now) <= now {
+                    try mayContinue()
+                    // Reserve a retry interval before starting the updater, including across a crash.
+                    refresh.finished(success: false, at: now)
+                    record.refresh = refresh
+                    result.signatureIssue = .interrupted
+                    try save()
+                    do {
+                        try scanner.update {
+                            try mayContinue()
+                            guard approved() else { throw CocoaError(.featureUnsupported) }
+                        }
+                        try mayContinue()
+                        refresh.finished(success: true, at: now)
+                        result.signatureIssue = nil
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { result.signatureIssue = approved() ? .failed : .approval }
+                } else if refresh.retryAfter != nil {
+                    result.signatureIssue = previous?.signatureIssue == .interrupted ? .interrupted : .failed
+                }
+                record.refresh = refresh
+            }
+            if result.signatureIssue == nil {
+                if !scanner.ready { result.signatureIssue = .unavailable }
+                else if let date = scanner.definitionDate, now.timeIntervalSince(date) >= 6 * 86_400 {
+                    result.signatureIssue = .expiring
+                }
+            }
+            try mayContinue()
+            try save()
         }
         var findings = Set<URL>()
         var coveredDownloads = false

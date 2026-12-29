@@ -102,6 +102,9 @@ struct AlertInboxView: View {
                 Label("Background delivery was unavailable. Check notification permissions and helper registration.", systemImage: "bell.slash")
                     .foregroundStyle(.orange)
             }
+            if let status = maintenance.helperStatus, let issue = status.signatureIssue {
+                Text("Last helper check · \(status.date.formatted()) · \(issue.message)").foregroundStyle(.orange)
+            }
             if let status = maintenance.helperStatus, status.incomplete {
                 Text(status.engineUnavailable ? "ClamAV or its signatures were unavailable during the last helper check." :
                         "The last helper check was incomplete. Review coverage and any pending batches.").foregroundStyle(.orange)

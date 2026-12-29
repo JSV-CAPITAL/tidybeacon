@@ -307,7 +307,7 @@ public struct AlertInbox: Codable, Sendable, Equatable {
             observe(.storage, active: status.lowSpace, helper: true, at: status.date)
         }
         observe(.thermal, active: status.thermalWarning, helper: true, at: status.date)
-        observe(.coverage, active: status.incomplete, helper: true, at: status.date)
+        observe(.coverage, active: status.needsCoverageReview, helper: true, at: status.date)
         if status.lastFlaggedAt == status.date { observe(.malware, active: true, helper: true, at: status.date) }
         if status.lastIntegrityChange == status.date { observe(.integrity, active: true, helper: true, at: status.date) }
     }

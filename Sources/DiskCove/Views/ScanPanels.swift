@@ -214,7 +214,9 @@ private struct DeepProgress: View {
             Text(workspace.resumeNotice ?? "Mark items while other checks finish. Final results drop overlaps and recheck your choices. You’ll confirm before anything moves.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                // Only rows are lazy. A second estimating stack can move the paging
+                // button underneath a pending click as the user reaches the bottom.
+                VStack(alignment: .leading, spacing: 8) {
                     if workspace.previewGroups.isEmpty {
                         Text("Eligible caches, logs, installers, Xcode outputs and extra copies appear as checks finish. Choose a category above to check coverage.")
                             .foregroundStyle(.secondary).padding()
@@ -284,7 +286,10 @@ private struct PreviewCategory: View {
     let group: Workspace.PreviewGroup
 
     var body: some View {
-        Button { group.expanded.toggle() } label: {
+        Button {
+            workspace.interactingWithPreview()
+            group.expanded.toggle()
+        } label: {
             HStack {
                 Image(systemName: group.expanded ? "chevron.down" : "chevron.right").frame(width: 14)
                 Text(group.id.rawValue).font(.headline)
@@ -295,10 +300,12 @@ private struct PreviewCategory: View {
         if group.expanded {
             Text(group.id.reason).font(.callout).foregroundStyle(.secondary)
             PreviewRows(workspace: workspace, group: group)
-            if group.count > group.shown * SmartCleanup.Section.pageSize {
-                let next = group.pages[group.shown].items.count
-                Button("Show \(next) more · \(group.shown * SmartCleanup.Section.pageSize) of \(group.count) shown") {
-                    if group.shown < group.pages.count { group.shown += 1 }
+            if group.count > group.visibleCount {
+                let page = group.shown
+                let next = group.pages[page].items.count
+                Button("Show \(next) more · \(group.visibleCount) of \(group.count) shown") {
+                    workspace.interactingWithPreview()
+                    group.showNext(after: page)
                 }
             }
         }
@@ -330,8 +337,12 @@ private struct EarlyChoice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Toggle(isOn: Binding(get: { workspace.previewSelection[item.url] != nil },
-                                     set: { workspace.setPreview(item, selected: $0) })) {
+                let selection = workspace.previewSelection
+                Toggle(isOn: Binding(get: { selection[item.url] != nil }, set: { checked in
+                    // Discard delayed writes after Clear, revalidation or a new scan.
+                    guard selection === workspace.previewSelection else { return }
+                    workspace.setPreview(item, selected: checked)
+                })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).fontWeight(.medium)
                         Text(shortPath(item.url)).font(.callout).foregroundStyle(.secondary)

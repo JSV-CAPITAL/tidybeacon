@@ -8,15 +8,18 @@ guard Array(CommandLine.arguments.dropFirst()) == ["--background-check"] else { 
 do {
     let worker = BackgroundProtection()
     let start = Date()
-    try await worker.run()
+    let approved: @Sendable () -> Bool = {
+        let app = Bundle.main.bundleURL
+        return app.pathExtension == "app" && Bundle.main.bundleIdentifier == "org.diskcove.app" &&
+            Bundle.main.executableURL?.path == app.appending(path: "Contents/MacOS/TidyBeaconHelper").path &&
+            HelperRegistration.bundled(in: app) &&
+            SMAppService.agent(plistName: HelperRegistration.label + ".plist").status == .enabled
+    }
+    try await worker.run(approved: approved)
     try await worker.deliverAlerts(since: start, preferences: {
         UserDefaults.standard.persistentDomain(forName: "org.diskcove.app") ?? [:]
     }, authorized: {
-        let app = Bundle.main.bundleURL
-        guard app.pathExtension == "app", Bundle.main.bundleIdentifier == "org.diskcove.app",
-              Bundle.main.executableURL?.path == app.appending(path: "Contents/MacOS/TidyBeaconHelper").path,
-              HelperRegistration.bundled(in: app),
-              SMAppService.agent(plistName: HelperRegistration.label + ".plist").status == .enabled else { return false }
+        guard approved() else { return false }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         return settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
     }, send: {
