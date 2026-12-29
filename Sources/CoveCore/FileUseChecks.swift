@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import Observation
 import os
 
 public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
@@ -50,8 +51,41 @@ public enum FileUseFailure: String, Codable, Sendable, LocalizedError {
 }
 
 /// A timeout belongs to one confirmed operation. Never reuse an idle verdict for another move.
-public final class FileUseChecks: Sendable {
+public final class FileUseChecks: Sendable, Observable {
     @TaskLocal public static var current: FileUseChecks?
+    public static let timeoutSeconds = 25
+    private let observation = ObservationRegistrar()
+    private let probe = OSAllocatedUnfairLock(initialState: Probe?.none)
+
+    /// Only the active check holds a display name. No paths or pressure samples go into history.
+    public struct Probe: Sendable {
+        public let name: String
+        private let start: ContinuousClock.Instant
+
+        init(item: URL?, start: ContinuousClock.Instant = .now) {
+            self.start = start
+            let leaf = item?.lastPathComponent ?? ""
+            if item == nil { name = "Trash on this volume" }
+            else if leaf.isEmpty || leaf.contains("/") || leaf.rangeOfCharacter(from: .controlCharacters.union(.newlines)) != nil {
+                name = "Selected item"
+            } else { name = leaf }
+        }
+
+        public var elapsedSeconds: Int64 { max(0, start.duration(to: .now).components.seconds) }
+    }
+
+    public private(set) var activeProbe: Probe? {
+        get {
+            observation.access(self, keyPath: \.activeProbe)
+            return probe.withLock { $0 }
+        }
+        set {
+            observation.withMutation(of: self, keyPath: \.activeProbe) {
+                probe.withLock { $0 = newValue }
+            }
+        }
+    }
+
     private let stalled = OSAllocatedUnfairLock(initialState: false)
     public var timedOut: Bool { stalled.withLock { $0 } }
     private let holders = OSAllocatedUnfairLock(initialState: [String: (pid: pid_t, checked: Date)]())
@@ -86,10 +120,13 @@ public final class FileUseChecks: Sendable {
         return name
     }
 
-    public static var highLoadAdvice: String? {
+    private static var loadAverage: Double? {
         var load = 0.0
-        guard getloadavg(&load, 1) == 1 else { return nil }
-        return highLoadAdvice(load: load, processors: ProcessInfo.processInfo.activeProcessorCount)
+        return getloadavg(&load, 1) == 1 && load.isFinite && load >= 0 ? load : nil
+    }
+
+    public static var highLoadAdvice: String? {
+        loadAverage.flatMap { highLoadAdvice(load: $0, processors: ProcessInfo.processInfo.activeProcessorCount) }
     }
 
     static func highLoadAdvice(load: Double, processors: Int) -> String? {
@@ -97,12 +134,46 @@ public final class FileUseChecks: Sendable {
         return "System load was high over the last minute. File checks may finish faster after busy tasks settle."
     }
 
+    /// Advisory only. Neither reading says whether an individual item is in use.
+    public struct Pressure: Sendable {
+        public let busy: Bool?
+        public let filePercent: Int?
+
+        init(load: Double?, processors: Int, openFiles: Int32?, limit: Int32?) {
+            if let load, load.isFinite, load >= 0, processors > 0 {
+                busy = FileUseChecks.highLoadAdvice(load: load, processors: processors) != nil
+            } else { busy = nil }
+            if let openFiles, let limit, limit > 0, openFiles >= 0 {
+                filePercent = Int(openFiles) * 100 / Int(limit)
+            } else { filePercent = nil }
+        }
+
+        public var warning: String? {
+            if let filePercent, filePercent >= 90 {
+                return "System open files at \(filePercent)% of the limit. Save work and close unused apps before retrying."
+            }
+            guard busy == true else { return nil }
+            return "High system load. File checks may time out. Consider waiting for busy tasks to finish."
+        }
+    }
+
+    public static var pressure: Pressure {
+        func value(_ name: String) -> Int32? {
+            var number: Int32 = 0
+            var size = MemoryLayout.size(ofValue: number)
+            guard sysctlbyname(name, &number, &size, nil, 0) == 0, size == MemoryLayout.size(ofValue: number) else { return nil }
+            return number
+        }
+        return Pressure(load: loadAverage, processors: ProcessInfo.processInfo.activeProcessorCount,
+                        openFiles: value("kern.num_files"), limit: value("kern.maxfiles"))
+    }
+
     static func checkCancellation() throws {
         if Task.isCancelled || current?.stop() == true { throw FileUseFailure.cancelled }
     }
 
     static func query(_ paths: [String], shouldStop: () -> Bool, stopOnMatch: Bool,
-                      timeout: Duration = .seconds(25), item: URL? = nil,
+                      timeout: Duration = .seconds(timeoutSeconds), item: URL? = nil,
                       completed: (Set<pid_t>, Date) -> Void = { _, _ in }) throws -> Set<ino_t> {
         let operation = current
         func checkStop() throws {
@@ -111,6 +182,8 @@ public final class FileUseChecks: Sendable {
         try checkStop()
         guard operation?.stalled.withLock({ $0 }) != true else { throw FileUseFailure.deferred }
         guard !paths.isEmpty else { throw FileUseFailure.unverified }
+        operation?.activeProbe = Probe(item: item)
+        defer { operation?.activeProbe = nil }
         operation?.progress()
         let task = Process()
         let output = Pipe()
@@ -192,7 +265,7 @@ public final class FileUseChecks: Sendable {
         let urls = [url] + (locks.map { [$0] } ?? [])
         let before = try urls.map { try identity($0, regularFile: regularFile) }
         var single: (pid_t, Date)?
-        let open = try query(arguments(urls, regularFile), shouldStop: { false }, stopOnMatch: false) { pids, date in
+        let open = try query(arguments(urls, regularFile), shouldStop: { false }, stopOnMatch: false, item: url) { pids, date in
             if pids.count == 1, let pid = pids.first { single = (pid, date) }
         }
         guard try urls.map({ try identity($0, regularFile: regularFile) }) == before else { throw FileUseFailure.unverified }

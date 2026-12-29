@@ -13,6 +13,7 @@ struct Overview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                     banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
+                    CareDraftBanner(workspace: workspace)
                     if workspace.maintenance.resumeDeepScan && workspace.care?.options.isQuick != true {
                         DeepScanPrompt(workspace: workspace, resuming: true)
                     }

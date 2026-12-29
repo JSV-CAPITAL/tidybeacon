@@ -103,7 +103,11 @@ public struct ActivityHistory: Sendable {
         return paused.filter { $0.groups.allSatisfy { $0.expires > .now } }
     }
     private var retries = [CleanupRetry]()
-    public var cleanupRetries: [CleanupRetry] { retries.filter { $0.expires > .now } }
+    public var cleanupRetries: [CleanupRetry] {
+        // An unresolved journal may contain the result of a previously blocked move.
+        guard readable, pending == nil else { return [] }
+        return retries.filter { $0.expires > .now }
+    }
     public private(set) var warning: String?
     public var canClear: Bool { stamp != nil || pending != nil || (readable && !records.isEmpty) }
     private static let limit = 10_000

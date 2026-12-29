@@ -36,6 +36,35 @@ final class FileUseTests: XCTestCase {
         XCTAssertNotNil(FileUseChecks.highLoadAdvice(load: 20, processors: 8))
     }
 
+    func testSystemFilePressureIsIndependentOfLoadAndUnavailableReadings() {
+        typealias Pressure = FileUseChecks.Pressure
+        let missing = Pressure(load: .nan, processors: 8, openFiles: -1, limit: 0)
+        XCTAssertNil(missing.busy)
+        XCTAssertNil(missing.filePercent)
+        XCTAssertNil(missing.warning)
+        let busy = Pressure(load: 10, processors: 8, openFiles: nil, limit: 100)
+        XCTAssertEqual(busy.busy, true)
+        XCTAssertNil(busy.filePercent)
+        XCTAssertNotNil(busy.warning)
+        let high = Pressure(load: 2, processors: 8, openFiles: 900, limit: 1_000)
+        XCTAssertEqual(high.busy, false)
+        XCTAssertEqual(high.filePercent, 90)
+        XCTAssertNotNil(high.warning)
+        let recovered = Pressure(load: 8, processors: 8, openFiles: 899, limit: 1_000)
+        XCTAssertEqual(recovered.filePercent, 89)
+        XCTAssertNil(recovered.warning)
+    }
+
+    func testProbeDisplaysElapsedTimeAndOnlySafeLeafNames() {
+        let check = FileUseChecks.Probe(item: URL(filePath: "/private/parent/sample.log"),
+                                        start: ContinuousClock.now - .seconds(6))
+        XCTAssertEqual(check.name, "sample.log")
+        XCTAssertGreaterThanOrEqual(check.elapsedSeconds, 6)
+        XCTAssertEqual(FileUseChecks.timeoutSeconds, 25)
+        XCTAssertEqual(FileUseChecks.Probe(item: URL(filePath: "/payload/\u{202E}txt")).name, "Selected item")
+        XCTAssertEqual(FileUseChecks.Probe(item: nil).name, "Trash on this volume")
+    }
+
     func testAmbiguityAndPermissionsNeverApprove() {
         for (output, status, reason) in [
             ("", 0, FileUseFailure.unverified), ("p1\nf2\ni7", 1, .unverified),
@@ -58,12 +87,16 @@ final class FileUseTests: XCTestCase {
         let items = try service.scan { _ in false }.items
         XCTAssertEqual(items.count, 1)
         let attempts = OSAllocatedUnfairLock(initialState: 0)
-        let checks = FileUseChecks(progress: { attempts.withLock { $0 += 1 } })
+        let checks = FileUseChecks(progress: {
+            XCTAssertEqual(FileUseChecks.current?.activeProbe?.name, root.lastPathComponent)
+            attempts.withLock { $0 += 1 }
+        })
         try FileUseChecks.$current.withValue(checks) {
             XCTAssertThrowsError(try FileUseChecks.query(["+D", root.path], shouldStop: { false },
-                                                         stopOnMatch: true, timeout: .zero)) {
+                                                         stopOnMatch: true, timeout: .zero, item: root)) {
                 XCTAssertEqual($0 as? FileUseFailure, .timedOut)
             }
+            XCTAssertNil(checks.activeProbe)
             let held = service.clean(items, isRunning: { _ in false }) { _ in XCTFail("Unexpected move"); return nil }
             XCTAssertEqual(held.first?.fileUseFailure, .deferred)
             XCTAssertEqual(attempts.withLock { $0 }, 1)
@@ -87,6 +120,7 @@ final class FileUseTests: XCTestCase {
             XCTAssertThrowsError(try FileUseChecks.requireIdle(home)) {
                 XCTAssertEqual($0 as? FileUseFailure, .cancelled)
             }
+            XCTAssertNil(checks.activeProbe)
         }
     }
 

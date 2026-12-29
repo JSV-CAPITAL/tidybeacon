@@ -30,6 +30,57 @@ final class BulkCleanupTests: XCTestCase {
         return plan
     }
 
+    private func readiness(_ id: UUID, in history: ActivityHistory, home: URL,
+                           ignoring rules: IgnoreList = .init()) throws -> Bool {
+        try history.checkReadiness(of: id, ignoring: rules,
+                                   applications: Applications(home: home, applications: home.appending(path: "Apps")),
+                                   isRunning: { _ in false }, isKnown: { _ in false },
+                                   xcodeIsBusy: { false }, smartFolders: [])
+    }
+
+    func testReadinessRechecksOnlyLiveRemindersWithoutChangingHistory() async throws {
+        let (home, plan, bulk) = try selection(3)
+        var history = await ActivityHistory.load(home: home)
+        let log = try history.startBatch(source: "Downloads", planned: 3, bulk: bulk)
+        let done = plan.files[0].url, blocked = plan.files[1].url
+        let completed = ActivityRecord(.trash, title: "Done", detail: done.path)
+        var held = ActivityRecord(.trash, title: "Held", detail: blocked.path, failure: "Timed out")
+        held.fileUseFailure = .timedOut
+        let rows = [completed, held]
+        for row in rows { log.record(row) }
+        history = await history.adding(rows, completing: log, retries: CleanupRetry.trash(plan, results: rows))
+        history = await ActivityHistory.load(home: home)
+        let batch = try XCTUnwrap(history.remaining.first)
+        XCTAssertEqual([batch.completed, batch.blocked, batch.remaining], [1, 1, 1])
+        let untouched = try XCTUnwrap(batch.groups.first?.items.first)
+        let retired = try XCTUnwrap(bulk.groups.flatMap(\.items).first { $0.url == done })
+        XCTAssertFalse(try readiness(retired.id, in: history, home: home))
+        XCTAssertFalse(try readiness(untouched.id, in: history, home: home, ignoring: .init(paths: [untouched.url.path])))
+        try FileUseChecks.$current.withValue(FileUseChecks()) {
+            XCTAssertThrowsError(try FileUseChecks.query(["--", blocked.path], shouldStop: { false },
+                                                         stopOnMatch: true, timeout: .zero))
+            XCTAssertThrowsError(try readiness(held.id, in: history, home: home)) {
+                XCTAssertEqual($0 as? FileUseFailure, .deferred)
+            }
+        }
+        let handle = try FileHandle(forReadingFrom: blocked)
+        XCTAssertThrowsError(try readiness(held.id, in: history, home: home)) {
+            XCTAssertEqual($0 as? FileUseFailure, .inUse)
+        }
+        try handle.close()
+        XCTAssertTrue(try readiness(held.id, in: history, home: home))
+        XCTAssertTrue(try readiness(untouched.id, in: history, home: home))
+        try Data("replacement".utf8).write(to: untouched.url, options: .atomic)
+        XCTAssertFalse(try readiness(untouched.id, in: history, home: home))
+        XCTAssertTrue(plan.files.allSatisfy { fm.fileExists(atPath: $0.url.path) })
+        let after = await ActivityHistory.load(home: home)
+        XCTAssertEqual(after.records.map(\.id), history.records.map(\.id))
+        XCTAssertTrue(after.hasReminder(untouched.id))
+        XCTAssertTrue(after.hasReminder(held.id))
+        let dismissed = await after.dismissingRetries([held.id])
+        XCTAssertFalse(try readiness(held.id, in: dismissed, home: home))
+    }
+
     func testBoundsAndRestartBeyondRetryQueueLimit() async throws {
         let (home, plan, bulk) = try selection(603)
         var history = await ActivityHistory.load(home: home)
@@ -77,6 +128,23 @@ final class BulkCleanupTests: XCTestCase {
         XCTAssertEqual(history.records.count, 101)
     }
 
+    func testUnresolvedJournalHidesOlderRetryForReadiness() async throws {
+        let (home, plan, _) = try selection(2)
+        let initial = await ActivityHistory.load(home: home)
+        var held = ActivityRecord(.trash, title: "Held", detail: plan.files[0].url.path, failure: "Busy")
+        held.fileUseFailure = .inUse
+        let saved = await initial.adding([held], retries: CleanupRetry.trash(plan, results: [held]))
+        XCTAssertTrue(saved.hasReminder(held.id))
+        _ = try saved.startBatch(source: "Downloads", planned: 1)
+        let journal = home.appending(path: "Library/Application Support/DiskCove/Cleanup.jsonl")
+        try Data("incomplete".utf8).write(to: journal)
+        let reopened = await ActivityHistory.load(home: home)
+        XCTAssertNotNil(reopened.warning)
+        XCTAssertTrue(reopened.cleanupRetries.isEmpty)
+        XCTAssertFalse(try readiness(held.id, in: reopened, home: home))
+        XCTAssertTrue(fm.fileExists(atPath: plan.files[0].url.path))
+    }
+
     func testPendingMoveReconciledBeforeOfferingRemainingAfterCrash() async throws {
         for uncertain in [false, true] {
             let (home, plan, bulk) = try selection(3)
@@ -101,6 +169,9 @@ final class BulkCleanupTests: XCTestCase {
             history = await ActivityHistory.load(home: home)
             let saved = try XCTUnwrap(history.remaining.first)
             XCTAssertTrue(history.cleanupRetries.isEmpty)
+            XCTAssertFalse(history.hasReminder(skip.id))
+            let retired = try XCTUnwrap(bulk.groups.flatMap(\.items).first { $0.url == first })
+            XCTAssertFalse(try readiness(retired.id, in: history, home: home))
             XCTAssertEqual(saved.uncertain, uncertain ? 1 : 0)
             XCTAssertEqual(saved.completed, uncertain ? 0 : 1)
             XCTAssertEqual(saved.remaining, 2)
@@ -166,6 +237,8 @@ final class BulkCleanupTests: XCTestCase {
         XCTAssertEqual(try review(group, home)?.files.count, 3)
         let keeper = try XCTUnwrap(plan.keepers[plan.files[0].url])
         try Data("other".utf8).write(to: keeper.url, options: .atomic)
+        let candidate = try XCTUnwrap(group.items.first { $0.url == plan.files[0].url })
+        XCTAssertFalse(try readiness(candidate.id, in: history, home: home))
         let ignored = IgnoreList(paths: [plan.files[1].url.path])
         let checked = try XCTUnwrap(review(group, home, ignoring: ignored))
         XCTAssertEqual(checked.files.map(\.url), [plan.files[2].url])
@@ -174,5 +247,6 @@ final class BulkCleanupTests: XCTestCase {
         XCTAssertNotNil(checked.execute { _ in XCTFail("Keeper changed") }.first?.failure)
         let expired = await ActivityHistory.load(home: home, now: .now + 604_801)
         XCTAssertTrue(expired.remaining.isEmpty)
+        XCTAssertFalse(expired.hasReminder(candidate.id))
     }
 }

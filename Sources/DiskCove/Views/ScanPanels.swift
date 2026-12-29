@@ -279,6 +279,10 @@ private struct ReviewCounter: View {
     var body: some View {
         HStack {
             Text("Early review").font(.title3.bold())
+            Button(workspace.deepPaused ? "Search & Sort…" : "Pause & Search…") {
+                workspace.openCareFiles(early: true)
+            }.disabled(workspace.previewGroups.isEmpty || workspace.stoppingSmartScan || workspace.recheckingPreview)
+                .help("Review a snapshot of available files. The scan stays paused until you resume.")
             Spacer()
             let selection = workspace.previewSelection
             Text("\(selection.count.formatted()) marked · \(bytes(selection.bytes))").monospacedDigit()
@@ -331,9 +335,16 @@ private struct PreviewRows: View {
         LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(0..<group.shown, id: \.self) { index in
                 let page = group.pages[index]
-                PreviewPageControls(workspace: workspace, group: group, index: index)
-                ForEach(page.items) { item in
-                    EarlyChoice(workspace: workspace, section: page, item: item)
+                // Immutable pages give the lazy stack one row per index, including each header.
+                let first = index * (SmartCleanup.Section.pageSize + 1)
+                ForEach(first...(first + page.items.count), id: \.self) { row in
+                    VStack(alignment: .leading) {
+                        if row == first {
+                            PreviewPageControls(workspace: workspace, group: group, index: index)
+                        } else {
+                            EarlyChoice(workspace: workspace, section: page, item: page.items[row - first - 1])
+                        }
+                    }
                 }
             }
         }
@@ -366,6 +377,7 @@ private struct PreviewPageControls: View {
             .accessibilityIdentifier("preview.unmark.\(index)")
             .accessibilityLabel("Unmark page \(index + 1) of \(group.id.rawValue)")
         }
+        .buttonStyle(.link)
         .padding(.horizontal, 12)
     }
 }
@@ -429,6 +441,29 @@ private struct ScanCount: View {
     }
 }
 
+private struct FileUseProgress: View {
+    let probe: FileUseChecks.Probe
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let pressure = FileUseChecks.pressure
+            VStack(spacing: 8) {
+                Label("Checking file use", systemImage: "doc.text.magnifyingglass").font(.headline)
+                Text(verbatim: probe.name).lineLimit(1).truncationMode(.middle).privacySensitive()
+                Text("\(probe.elapsedSeconds) s elapsed · \(FileUseChecks.timeoutSeconds) s check limit")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                if let warning = pressure.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else if pressure.busy == nil || pressure.filePercent == nil {
+                    Text("Some system pressure readings are unavailable.").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout).multilineTextAlignment(.center)
+            .frame(maxWidth: 440, minHeight: 128).padding(14).panel(12)
+        }
+    }
+}
+
 struct ProgressPanel: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -456,7 +491,9 @@ struct ProgressPanel: View {
 
     var body: some View {
         VStack(spacing: 21) {
-            if let run = workspace.updateRun {
+            if let probe = workspace.activeProbe {
+                FileUseProgress(probe: probe)
+            } else if let run = workspace.updateRun {
                 UpdateProgress(run: run)
             } else if !workspace.deepChecks.isEmpty {
                 DeepProgress(workspace: workspace, active: activeStep)

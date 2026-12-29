@@ -30,6 +30,42 @@ final class SmartCleanupTests: XCTestCase {
         return try (home, SmartCleanup(smart: report, browsers: browser.items + browser.items, mail: downloads.items))
     }
 
+    func testReviewSearchesOnlyEligibleRowsAndSortsByCapturedMetadata() async throws {
+        let (home, cleanup) = try prepare()
+        let index = try await CareReviewIndex(sections: cleanup.sections + cleanup.sections, ignoring: .init())
+        let all = try await index.results(for: .init())
+        XCTAssertEqual(all.count, cleanup.count)
+        XCTAssertEqual(Set(all.map(\.id)).count, cleanup.count)
+        for keeper in all.compactMap(\.item.keeper) {
+            XCTAssertFalse(all.contains { $0.id == keeper.url })
+        }
+        let name = try await index.results(for: .init(search: "  THUMBnaIL "))
+        XCTAssertEqual(name.map(\.id.lastPathComponent), ["thumbnail"])
+        let path = try await index.results(for: .init(search: "/Library/Logs/"))
+        XCTAssertEqual(path.map(\.id.lastPathComponent), ["example.log"])
+        let marked = try XCTUnwrap(name.first)
+        let retained = try XCTUnwrap(path.first)
+        let selected = [marked.id: marked.item.bytes, retained.id: retained.item.bytes]
+        let visible = try await index.review(.init(category: .logs), picks: selected, anchor: retained.id)
+        XCTAssertEqual(visible.offset, 0)
+        XCTAssertEqual(visible.hidden, 1)
+        let reset = try await index.review(.init(), picks: selected, anchor: home)
+        XCTAssertNil(reset.offset)
+        XCTAssertEqual(reset.hidden, 0)
+        let app = try await index.results(for: .init(category: .xcode, search: "xCode"))
+        XCTAssertEqual(app.map(\.source), ["Xcode"])
+        let missing = try await index.results(for: .init(category: .logs, search: "thumbnail"))
+        XCTAssertTrue(missing.isEmpty)
+        let byName = try await index.results(for: .init(order: .name))
+        let names = byName.map(\.id.lastPathComponent)
+        XCTAssertEqual(names, names.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        let largest = try await index.results(for: .init(order: .size))
+        XCTAssertEqual(largest.map(\.item.bytes), all.map(\.item.bytes).sorted(by: >))
+        let oldest = try await index.results(for: .init(order: .age))
+        XCTAssertEqual(oldest.compactMap(\.modified), all.compactMap(\.modified).sorted())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: "Library/Logs/example.log").path))
+    }
+
     func testSmartRetryOnlyRefreshesSkippedToolItems() throws {
         let (home, cleanup) = try prepare()
         let plan = try XCTUnwrap(cleanup.plan(selecting: Set(cleanup.sections.flatMap(\.items).map(\.url))))

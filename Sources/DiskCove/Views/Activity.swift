@@ -7,9 +7,7 @@ struct Activity: View {
     @State private var clearing = false
     @State private var confirmingDismissal = false
     @State private var latestOnly = false
-    @State private var showingRemaining = false
-    @State private var forgetting: UUID?
-    @State private var showingSkips = false
+    @State private var recoveryTab: CleanupRecoveryReview.Tab?
     @State private var filter = Filter.all
 
     private enum Filter: String, CaseIterable {
@@ -35,13 +33,20 @@ struct Activity: View {
                 if workspace.cleanupSession == nil, let outcome = workspace.lastOutcome {
                     completion(outcome)
                 }
-                if !history.remaining.isEmpty {
-                    remainingPanel(history.remaining)
-                }
-                if !workspace.cleanupRetries.isEmpty {
-                    TimelineView(.periodic(from: .now, by: 60)) { _ in
-                        let groups = workspace.cleanupRetries
-                        if !groups.isEmpty { retrySkippedItems(groups) }
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    let untouched = history.remaining.reduce(0) { $0 + $1.remaining }
+                    let blocked = history.cleanupRetries.reduce(0) { $0 + $1.count }
+                    if untouched + blocked > 0 || history.records.contains(where: { ($0.kind == .trash || $0.kind == .restore) && !$0.failed }) {
+                        HStack {
+                            Button("Cleanup Review…") { recoveryTab = .completed }
+                            Spacer()
+                            if blocked > 0 {
+                                Button("Retry Skipped Items (\(blocked))…") { recoveryTab = .blocked }
+                            }
+                            if untouched > 0 {
+                                Button("Review Remaining (\(untouched))…") { recoveryTab = .untouched }
+                            }
+                        }.disabled(workspace.locked)
                     }
                 }
                 HStack {
@@ -77,6 +82,8 @@ struct Activity: View {
                     }
                     results(history.records, restored: restored, deleted: deleted)
                 }
+            }.sheet(item: $recoveryTab) { tab in
+                CleanupRecoveryReview(workspace: workspace, history: history, tab: tab)
             }.confirmationDialog("Clear all activity history?", isPresented: $clearing, titleVisibility: .visible) {
                 Button("Clear History", role: .destructive) { workspace.clearHistory() }
                 Button("Cancel", role: .cancel) {}
@@ -84,167 +91,6 @@ struct Activity: View {
                 Text("This removes saved paths, remaining selections, skipped items and Put Back options from TidyBeacon. Items in Trash stay there. Use Finder to check them.")
             }
         } else { ProgressView("Loading activity…") }
-    }
-
-    private func remainingPanel(_ batches: [BulkCleanup]) -> some View {
-        HStack {
-            Label("\(batches.reduce(0) { $0 + $1.remaining }) untouched items", systemImage: "pause.circle")
-            Spacer()
-            Button("Review Remaining…") { showingRemaining = true }
-                .disabled(workspace.locked)
-        }
-        .sheet(isPresented: $showingRemaining) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Review Remaining").font(.title2.bold())
-                Text("Only untouched items can return here. Recheck up to 100 at a time and confirm again. Review blocked items separately. Check uncertain moves in Finder.")
-                    .fixedSize(horizontal: false, vertical: true)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(batches) { batch in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(batch.date, format: .dateTime.month().day().hour().minute()).bold()
-                                    Spacer()
-                                    Button("Forget Selection…") { forgetting = batch.id }
-                                }
-                                Text("\(batch.completed) moved · \(batch.blocked) blocked · \(batch.uncertain) uncertain · \(batch.remaining) untouched")
-                                if batch.dismissed > 0 { Text("\(batch.dismissed) forgotten").foregroundStyle(.secondary) }
-                                ForEach(batch.groups) { group in
-                                    ForEach(Array(group.pages.enumerated()), id: \.offset) { index, page in
-                                        remainingPage(page, index: index)
-                                    }
-                                }
-                            }.padding(12).panel(12)
-                        }
-                    }
-                }.frame(maxHeight: 320)
-                Text("Saved for up to seven days. No prior approval carries over.").font(.callout).foregroundStyle(.secondary)
-                HStack { Spacer(); Button("Done") { showingRemaining = false }.keyboardShortcut(.cancelAction) }
-            }
-            .padding(24).frame(width: 560)
-            .confirmationDialog("Forget the remaining selection?", isPresented: Binding(
-                get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }
-            ), titleVisibility: .visible, presenting: forgetting) { batch in
-                Button("Forget Selection", role: .destructive) {
-                    showingRemaining = false
-                    workspace.dismissRemaining(batch)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Forgetting an app also forgets its optional file selections. Files and existing Trash receipts stay in place.")
-            }
-        }
-    }
-
-    private func remainingPage(_ page: CleanupRetry, index: Int) -> some View {
-        DisclosureGroup {
-            ForEach(page.items) { item in
-                HStack {
-                    Text(shortPath(item.url)).lineLimit(1).truncationMode(.middle).help(item.url.path)
-                    Spacer()
-                    Button("Forget…") { forgetting = item.id }
-                }.font(.callout)
-            }
-        } label: {
-            HStack {
-                Text("\(page.title) · Group \(index + 1)")
-                Spacer()
-                Button("Review \(page.count)…") {
-                    showingRemaining = false
-                    workspace.reviewSkippedItems(page, remaining: true)
-                }
-            }
-        }
-    }
-
-    private func retrySkippedItems(_ groups: [CleanupRetry]) -> some View {
-        let count = groups.reduce(0) { $0 + $1.count }
-        return HStack(spacing: 12) {
-            Label("\(count.formatted()) skipped \(count == 1 ? "item" : "items") available for review.",
-                  systemImage: "clock.arrow.circlepath")
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("Retry Skipped Items…") { showingSkips = true }
-                .popover(isPresented: $showingSkips) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Skipped items").font(.title2.bold())
-                        Text("Review one item to check for a blocking app. Only individual retries can request a quit. Groups leave busy items in place. Confirm again before anything moves. Dismiss removes the reminder only. Up to 500 skips are kept for seven days.")
-                        if let advice = FileUseChecks.highLoadAdvice {
-                            Label(advice, systemImage: "clock").foregroundStyle(.orange)
-                        }
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 12) {
-                                ForEach(groups) { group in
-                                    Divider()
-                                    HStack {
-                                        VStack(alignment: .leading) {
-                                            Text(verbatim: group.title).font(.headline)
-                                            Text("Expires \(group.expires.formatted())").foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if group.count > 1 { retryActions(group, label: "Review \(group.count)…") }
-                                    }
-                                    if let destination = destination(for: group) {
-                                        HStack {
-                                            if group.canRescanPaths {
-                                                Button("Rescan Paths…") {
-                                                    showingSkips = false
-                                                    workspace.rescanSkippedItems(group)
-                                                }
-                                                .help("Check only these paths again and start with nothing selected.")
-                                            }
-                                            Button("Open \(destination.rawValue)") {
-                                                showingSkips = false
-                                                workspace.page = destination
-                                            }
-                                        }
-                                    }
-                                    ForEach(group.items) { item in
-                                        HStack(spacing: 12) {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(verbatim: item.url.path).lineLimit(1).truncationMode(.middle)
-                                                    .help(item.url.path)
-                                                if let name = workspace.blockingApps[item.id] {
-                                                    Text("Open during the last check by \(name)").fontWeight(.medium)
-                                                }
-                                                Text(item.reason?.localizedDescription ?? "Review required").foregroundStyle(.secondary)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                            }
-                                            Spacer()
-                                            if let single = group.selecting(item.id) { retryActions(single, label: "Review…") }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }.font(.callout).frame(width: 530, height: 380).padding(18)
-                }
-        }.disabled(workspace.locked)
-    }
-
-    private func destination(for group: CleanupRetry) -> Page? {
-        switch group.tool {
-        case .browser: .browser
-        case .xcode: .developer
-        case .advanced: .advanced
-        case .ai: .ai
-        case .mail: .mail
-        case .leftovers: .leftovers
-        case nil: group.fileScope?.page
-        }
-    }
-
-    private func retryActions(_ selection: CleanupRetry, label: String) -> some View {
-        HStack {
-            Button(label) {
-                showingSkips = false
-                workspace.reviewSkippedItems(selection)
-            }
-            Button("Dismiss") {
-                showingSkips = false
-                workspace.dismissSkippedItems(selection)
-            }
-        }.fixedSize()
     }
 
     private func interruption(_ pending: InterruptedCleanup) -> some View {

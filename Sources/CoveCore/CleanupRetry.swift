@@ -398,3 +398,41 @@ extension CleanupRetry {
         return (review, blocker)
     }
 }
+
+extension ActivityHistory {
+    private func reminderGroup(_ id: UUID) -> CleanupRetry? {
+        (cleanupRetries + remaining.flatMap(\.groups)).first { $0.items.contains { $0.id == id } }
+    }
+
+    public func hasReminder(_ id: UUID) -> Bool { reminderGroup(id) != nil }
+
+    /// Inspect one live reminder. Never return a plan, blocker or authorization to the caller.
+    public func checkReadiness(of id: UUID, ignoring ignored: IgnoreList, applications: Applications,
+                               isRunning: @Sendable (String) -> Bool, isKnown: @Sendable (String) -> Bool,
+                               xcodeIsBusy: @Sendable () -> Bool, smartFolders: [URL]) throws -> Bool {
+        try FileUseChecks.checkCancellation()
+        guard let group = reminderGroup(id),
+              let single = group.selecting(id), let item = single.items.first else { return false }
+        // Related data cannot be checked independently before its bundle has moved.
+        if let bundle = group.uninstallBundle, bundle != item.url, group.items.contains(where: { $0.url == bundle }) {
+            return false
+        }
+        guard let result = try single.checkedReview(ignoring: ignored, history: self, applications: applications,
+            isRunning: isRunning, isKnown: isKnown, xcodeIsBusy: xcodeIsBusy, smartFolders: smartFolders),
+              result.review.count == 1 else { return false }
+        guard result.blocker == nil else { throw FileUseFailure.inUse }
+        switch result.review {
+        case .app(let plan):
+            guard let file = plan.items.first, file.url == item.url else { return false }
+            try FileUseChecks.requireIdle(file.url, regularFile: !file.url.hasDirectoryPath)
+            guard file.isCurrent(), !plan.apps.contains(where: { $0.isRunning(isRunning) }) else { return false }
+        case .restore(let receipts):
+            guard let receipt = receipts.first, receipt.original == item.url else { return false }
+            try FileUseChecks.requireIdle(receipt.trashed, regularFile: !receipt.isFolder)
+            guard receipt.unavailableReason(ignoring: ignored) == nil else { return false }
+        case .files, .trash: break // checkedReview already probes the file or containing cache and its locks.
+        }
+        try FileUseChecks.checkCancellation()
+        return single.expires > .now
+    }
+}

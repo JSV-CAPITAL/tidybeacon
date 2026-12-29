@@ -23,7 +23,7 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
-                    *(["-D", "PAGE_CONTROLS"] if product == "build" else []),
+                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build") else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
 
@@ -71,8 +71,8 @@ def measure(run, binary, load, large, trace=None, clicks=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.51 debug products in build51")
-    parser.add_argument("--clicks", action="store_true", help="Exercise the new page and scan controls in the current build")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.52 debug products in build52")
+    parser.add_argument("--clicks", action="store_true", help="Exercise the page and scan controls in v0.52 or newer")
     parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
     parser.add_argument("--include-49", action="store_true", help="Also include build49 and build50 in comparisons")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
@@ -80,8 +80,8 @@ if __name__ == "__main__":
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     args = parser.parse_args()
-    if args.clicks and (args.compare or args.baseline):
-        parser.error("--clicks needs the current build, separate from prior-version comparisons")
+    if args.clicks and args.include_49:
+        parser.error("--clicks requires the page controls introduced in v0.52")
     if args.include_49 and not args.compare:
         parser.error("--include-49 needs --compare")
     if args.profile and (args.compare or args.repeat != 1):
@@ -92,9 +92,11 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     preflight()
     with harness(args.run) as root, tempfile.TemporaryDirectory(dir=root) as directory:
-        products = ["build51" if args.baseline else "build"]
+        products = ["build52" if args.baseline else "build"]
         if args.compare:
-            products = (["build49", "build50"] if args.include_49 else []) + ["build51", "build"]
+            products = ["build52", "build"]
+            if not args.clicks:
+                products = (["build49", "build50"] if args.include_49 else []) + ["build51"] + products
         binaries = {}
         for product in products:
             preflight()

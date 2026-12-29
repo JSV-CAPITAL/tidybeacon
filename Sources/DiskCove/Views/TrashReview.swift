@@ -208,6 +208,7 @@ private struct TrashConfirmation: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Permanently delete \(plan.count.formatted()) \(plan.count == 1 ? "file" : "files")?",
                   systemImage: "exclamationmark.triangle").font(.title2.bold()).foregroundStyle(.red)
+            FileUseAdvisory()
             Text("\(bytes(plan.bytes)) selected \(plan.cleanupID == nil ? "across all volumes and filters" : "from this cleanup only, including filtered selections"). This cannot be undone. Put Back and Finder recovery will no longer be available for these files.")
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {

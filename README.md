@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.52.0
+## What’s new in 0.53.0
 
-- **Smart Care** lets you mark or unmark a displayed page in one step. The selected count and size update as you review.
-- **Storage monitoring** can focus on a tested folder inside Downloads or Movies when the whole folder exceeds the measurement limits.
-- **App Manager** separates apps ready to uninstall from those that need attention. Review the ready apps now and resume untouched removals later.
+- **Cleanup Review** separates completed moves, blocked attempts and untouched selections. See which file is being checked and check readiness again without moving it.
+- **Smart Care search** finds files by name, app label or path. Sort by size, filename or modification date and track marks across filters and pages.
+- **Saved reviews** let you return to your place for seven days. A fresh local scan checks your choices and retained copies before you review them again.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.52.0
+## Getting around in 0.53.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -53,11 +53,15 @@ By default, **Quick Scan** in Smart Care checks old caches and logs, closed brow
 
 During a manual Deep Scan, **Early review** shows eligible items while scanning continues. Open a section to review up to 64 items at a time. Cache and log pages arrive as the scan finds them. Use **Mark Page** or **Unmark Page** to change only that page. Later results stay unmarked. The counter shows the combined size of marked paths before final checks. It does not predict free space. Use **Show more** to review later pages without waiting for the folder scan to finish. Browser caches, eligible installers, idle Xcode build outputs and verified extra copies can appear as their checks finish. Check the path of the retained copy before marking an exact duplicate. Similar images stay in their own review.
 
-These lists are provisional. Resuming and finishing a scan rechecks marked items, busy apps and builds, and any retained copies. Exact copies must still match in contents and metadata. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards the draft.
+These lists are provisional. Resuming and finishing a scan rechecks marked items, busy apps and builds, and any retained copies. Exact copies must still match in contents and metadata. No files move while the scan runs. Check your choices against the final results before confirming. A changed file, an exclusion, a protected copy or an overlapping folder can prevent a choice from carrying through. Cancelling discards unsaved early marks.
 
 **Pause Deep Scan** stops at the next checkpoint. The current browser, network or scanner request may need to finish first. Keep the app open. **Resume Deep Scan** rechecks marked files and browser eligibility before continuing. The completed report checks choices again before review. Deep Scan yields processing time during high system load, heat, low power mode or slow duplicate reads. It keeps the same file and safety checks. Preview pages for visible categories take priority while scrolling. **Cancel Scan** shows a stopping message while active checks finish. The previous report stays locked until the scan and any selection rechecks have stopped.
 
-**Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Stop & Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. After Quick finishes or a manual Deep Scan is interrupted, only a reminder carries across launches. Continuing starts a fresh scan. Selections and approvals never carry over to a new scan.
+**Continue with Deep Scan** checks again using current Scan Options and asks before replacing selections. To go back, choose **Stop & Review Quick Results**. TidyBeacon stops the deeper checks before unlocking the earlier review. By default only a reminder carries across launches. Continuing starts a fresh scan.
+
+Choose **Pause & Search** during early review or **Search & Sort** after scanning. Filter by category, filename, app label or any part of a path. App labels come from local folders, tools and download metadata and do not establish ownership. Unknown dates sort last. Page controls affect the displayed matches. The total includes marks on other pages and outside the filter. Reset the filters to see them. **Protected items** explains exclusions and retained copies. **Keep Selection** returns these choices to Smart Care for review.
+
+**Save Draft** is optional. It saves one private local snapshot for seven days, including the scan mode, category, search text, sort, page, first visible path and up to 4,096 marked paths with file and keeper identities. Hidden marks are included. The snapshot excludes file contents and cleanup approvals. Expired drafts are removed on next access. **Forget Draft** removes the saved review independently of Activity. **Resume Draft** runs a fresh local scan with your current settings and no online update checks. Check the summary for changed, excluded, missing or busy items. Review the remaining marks and confirm cleanup again.
 
 Check the action and selected size before confirming. **Activity** separates completed items from failures. The latest cleanup shows the observed change in free space separately from the size of processed items. Other apps and system writes may affect this measurement. Moving files to Trash does not immediately free disk space. Removing local iCloud downloads keeps the originals in iCloud. Docker reports its own reclaimed space, which can differ from the change in Mac free space.
 
@@ -203,6 +207,10 @@ The local review covers supported regular-file and exact-copy selections, browse
 TidyBeacon keeps up to 4,096 untouched identities across selections for up to seven days. Paths, metadata and keeper identities stay with your private activity records. If the selection cannot be saved, choose fewer items or finish or forget older selections. Activity prioritizes recovery receipts when storage is tight. Check its warning before quitting. Clear History removes saved selections too.
 
 ### When a file-use check stops cleanup
+
+When load is high or system open files reach 90% of the limit, TidyBeacon warns you that checks may time out. Watch the current item and elapsed check time. The 25-second file-use limit and per-item checks still apply. Missing pressure readings never authorize cleanup.
+
+In **Activity → Cleanup Review**, compare completed moves with blocked attempts and untouched selections. **Check Readiness** inspects an eligible reminder without closing apps or moving files. A positive result is temporary. Review and confirm again for fresh checks. Uncertain moves need inspection and cannot be replayed.
 
 **Stop Checking** cancels a pending open-file check. Completed work stays in effect. An open file, denied access, an inconclusive result or a timeout keeps the affected item in place. After a 25-second timeout TidyBeacon skips further open-file checks and their associated moves in that confirmation. Related model and lock folders share a probe. A new operation never relies on an earlier idle result. Another process can still open a file after the check.
 
@@ -493,7 +501,7 @@ The read-only investigation opens **What Grew?** with the drop interval. It pref
 
 The timeline estimates the unexplained difference only when comparable tracked folders have readings close to both ends of the drop. Folder sizes and changes in free space can differ. Nearby disk writes and APFS snapshots provide context only. Managed disks, worktrees and Codex runs remain inspection-only. You can clear the timeline independently. Clearing all storage history also clears the timeline.
 
-**Assistant** brings together active alerts and findings from your last Smart Scan. A fresh tool check can differ from the original snapshot. Detailed scan results stay in memory during the session. Preferences and the last scan time are saved locally.
+**Assistant** brings together active alerts and findings from your last Smart Scan. A fresh tool check can differ from the original snapshot. Detailed scan results stay in memory during the session. A saved review keeps only the local draft details described above. Preferences and the last scan time are saved locally.
 
 **Background scan** and **Checkup reminder** start off. Set each independently to daily, weekly or every 30 days. TidyBeacon checks for due work about once a minute while running, including with the window closed. Quitting stops these checkups and reminders. After sleep or relaunch, overdue work waits for the next available check. Cancelling a due scan or an error delays automatic retry by an hour. **Scan in Background** checks now without enabling a schedule. Completed scans reset the scan interval. A manual checkup, opening the background result or dismissing a reminder resets the reminder interval.
 

@@ -73,9 +73,13 @@ struct ContentView: View {
             workspace.removals.start(workspace: workspace)
             workspace.maintenance.start(workspace: workspace, metrics: metrics)
         }
+        .task { _ = try? await workspace.scanner.careDraft() }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .onChange(of: workspace.page) { workspace.scanNotice = nil }
+        .sheet(item: $workspace.careFiles) { review in
+            CareFileReview(workspace: workspace, review: review)
+        }
         .sheet(isPresented: $workspace.reviewingPhotos) {
             if let scan = workspace.libraryScan {
                 LibraryConfirmation(workspace: workspace, scan: scan, ids: workspace.libraryPicks)

@@ -42,6 +42,7 @@ final class Workspace {
     let maintenance = Maintenance()
     let beaconUpdates = BeaconUpdates()
     var reviewTool: CareTool?
+    var careFiles: CareFileSession?
     var smart: SmartReport? { care?.smart }
     var care: CareReport? {
         didSet { clearTaskSelection() }
@@ -122,6 +123,7 @@ final class Workspace {
     var coverageNotice: String?
     private var retrying: CareTool?
     private var scheduledReport = false
+    private var localDraftReport = false
     var confirmingRescan = false
     private(set) var requestedQuickScan = false
     private(set) var continuingDeepScan = false
@@ -226,6 +228,8 @@ final class Workspace {
     private(set) var startedAt: Date?
     private(set) var moveTotal: Int?
     private(set) var operationStop: OSAllocatedUnfairLock<Bool>?
+    private var fileChecks: FileUseChecks?
+    var activeProbe: FileUseChecks.Probe? { fileChecks?.activeProbe }
     private(set) var updatingApps = false
     private(set) var runningTasks = false
     private(set) var permanentlyDeleting = false
@@ -314,7 +318,7 @@ final class Workspace {
     private var scanTask: Task<Void, Never>?
     private var token: UUID?
     var scanning: Bool { busy != nil }
-    var reviewing: Bool { plan != nil || changedExplorerFiles != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
+    var reviewing: Bool { careFiles != nil || plan != nil || changedExplorerFiles != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
     var locked: Bool { moving || scanning || reviewing || beaconUpdates.showing || beaconUpdates.installing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
@@ -461,6 +465,33 @@ final class Workspace {
         previewSelection.set(items, selected: selected)
     }
 
+    func openCareFiles(early: Bool = false) {
+        guard rulesAreCurrent(), careFiles == nil else { return }
+        if early {
+            guard busy == .overview, !deepChecks.isEmpty, !previewGroups.isEmpty,
+                  !stoppingSmartScan, !recheckingPreview else { return }
+            if !deepPaused { toggleDeepPause() }
+            guard deepPaused else { return }
+            careFiles = CareFileSession(sections: previewSections, options: scanOptions(background: false),
+                                        picks: previewPicks, date: nil)
+        } else if !locked, let care {
+            careFiles = CareFileSession(sections: care.cleanup.sections, options: care.options,
+                                        picks: picks[.overview] ?? [:], date: care.date)
+        }
+    }
+
+    func applyCareFiles(_ review: CareFileSession) {
+        guard careFiles?.id == review.id, rulesAreCurrent() else { careFiles = nil; return }
+        if let date = review.date {
+            guard !scanning, care?.date == date else { return }
+            picks[.overview] = review.selection.picks
+        } else {
+            guard deepPaused, !stoppingSmartScan, !recheckingPreview else { return }
+            previewSelection = PreviewSelection(review.selection.picks)
+        }
+        careFiles = nil
+    }
+
     func clearPreview() {
         guard !stoppingSmartScan, !recheckingPreview else { return }
         interactingWithPreview()
@@ -517,13 +548,14 @@ final class Workspace {
 
     typealias CareOperation = @Sendable (CoveCore.Scanner, @Sendable (String, Int) -> Void) async throws -> CareReport
 
-    private func scanOptions(background: Bool, quick: Bool = false) -> CareOptions {
+    private func scanOptions(background: Bool, quick: Bool = false, localOnly: Bool = false) -> CareOptions {
         if quick {
             var options = CareOptions.quick
             options.excluded = maintenance.skippedChecks.intersection(options.enabledChecks)
             return options
         }
         var settings = maintenance.options(background: background)
+        if localOnly { settings.includeUpdates = false }
         settings.includeStore = !background && settings.includeUpdates && includeStore
         settings.includePublishers = !background && settings.includeUpdates && includePublishers
         settings.ignoredUpdates = maintenance.ignoredUpdates
@@ -532,8 +564,8 @@ final class Workspace {
         return settings
     }
 
-    func careOperation(background: Bool, quick: Bool = false, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
-        let options = scanOptions(background: background, quick: quick)
+    func careOperation(background: Bool, quick: Bool = false, localOnly: Bool = false, retry: (report: CareReport, tool: CareTool)? = nil) -> CareOperation {
+        let options = scanOptions(background: background, quick: quick, localOnly: localOnly)
         let processContext: @MainActor @Sendable () -> CarePerformance.Context = { [weak scanHealth] in
             scanHealth?.scanContext ?? .init()
         }
@@ -595,6 +627,38 @@ final class Workspace {
         }
     }
 
+    func resumeCareDraft(_ draft: CareDraft) {
+        guard !locked, rulesAreCurrent() else { return }
+        let quick = draft.isQuick
+        let options = scanOptions(background: false, quick: quick, localOnly: true)
+        guard !options.enabledChecks.isEmpty else { error = "Enable a local check in Scan Options first."; return }
+        guard !options.includeMalware || !maintenance.protection.refreshing else {
+            error = "Wait for the signature update before resuming."
+            return
+        }
+        let operation = careOperation(background: false, quick: quick, localOnly: true)
+        runScan(.overview, operation: { [browsers] scanner, progress in
+            guard try await scanner.careDraft()?.id == draft.id else {
+                throw CocoaError(.fileReadNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The saved review expired or changed. Check Smart Care again."])
+            }
+            let result = try await operation(scanner, progress)
+            progress("Rechecking saved choices", 0)
+            let checked = try draft.resume(using: scanner, report: result, browsers: browsers, isRunning: appIsRunning)
+            return (result, checked)
+        }) { result, checked in
+            guard self.rulesAreCurrent(), self.scanOptions(background: false, quick: quick, localOnly: true) == options else {
+                self.error = "Settings changed during the check. Review the draft again."
+                return
+            }
+            self.accept(result)
+            self.localDraftReport = true
+            self.showingSuggestions = true
+            self.previewNotice = checked.notice
+            self.careFiles = CareFileSession(sections: result.cleanup.sections, options: options, picks: checked.picks,
+                                             date: result.date, position: draft.position)
+        }
+    }
+
     func retryCheck(_ tool: CareTool) {
         guard !locked, rulesAreCurrent(), let original = care,
               original.checks.contains(where: { $0.id == tool && $0.status != .off }) else { return }
@@ -602,7 +666,7 @@ final class Workspace {
             error = "Wait for the signature update to finish before retrying."
             return
         }
-        let operation = careOperation(background: scheduledReport, quick: original.options.isQuick, retry: (original, tool))
+        let operation = careOperation(background: scheduledReport, quick: original.options.isQuick, localOnly: localDraftReport, retry: (original, tool))
         let selected = picks[.overview] ?? [:]
         let brewEnabled = includeBrew
         retrying = tool
@@ -612,7 +676,7 @@ final class Workspace {
             return (refreshed, refreshed.retainedPicks(selected, from: original))
         }) { result, retained in
             guard self.rulesAreCurrent(), self.care?.date == original.date else { return }
-            guard self.scanOptions(background: self.scheduledReport, quick: original.options.isQuick) == result.options,
+            guard self.scanOptions(background: self.scheduledReport, quick: original.options.isQuick, localOnly: self.localDraftReport) == result.options,
                   tool != .updates || self.includeBrew == brewEnabled else {
                 self.error = "Scan settings changed. Start a new Smart Scan."
                 return
@@ -638,6 +702,7 @@ final class Workspace {
 
     func accept(_ result: CareReport, background: Bool = false) {
         scheduledReport = background
+        localDraftReport = false
         showingCoverage = false
         coverageNotice = nil
         care = result
@@ -884,6 +949,8 @@ final class Workspace {
                 }
             }
         }
+        let checks = destination == .activity ? FileUseChecks() : nil
+        fileChecks = checks
         let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
             var active = scanner
             if destination == .overview || destination == .space {
@@ -893,16 +960,18 @@ final class Workspace {
                     DispatchQueue.main.async { [weak self] in self?.deliver(buffer, for: id) }
                 }
             }
-            return try await CarePacing.$current.withValue(deepControl) {
-                try await operation(active) { phase, count in
-                    guard !Task.isCancelled, deepControl?.shouldPublish(phase, count) != false else { return }
-                    Task { @MainActor in
-                        guard self.token == id, !self.recheckingPreview, !self.stoppingSmartScan else { return }
-                        if self.phase != phase { self.phase = phase }
-                        if self.count != count { self.count = count }
-                    }
+            let progress: @Sendable (String, Int) -> Void = { phase, count in
+                guard !Task.isCancelled, deepControl?.shouldPublish(phase, count) != false else { return }
+                Task { @MainActor in
+                    guard self.token == id, !self.recheckingPreview, !self.stoppingSmartScan else { return }
+                    if self.phase != phase { self.phase = phase }
+                    if self.count != count { self.count = count }
                 }
             }
+            if let checks {
+                return try await FileUseChecks.$current.withValue(checks) { try await operation(active, progress) }
+            }
+            return try await CarePacing.$current.withValue(deepControl) { try await operation(active, progress) }
         }
         scanTask = Task {
             let result = await withTaskCancellationHandler {
@@ -960,6 +1029,8 @@ final class Workspace {
     }
 
     private func finishScan() {
+        if careFiles?.date == nil { careFiles = nil }
+        fileChecks = nil
         manualScanID = nil
         continuingDeepScan = false
         stoppingSmartScan = false
@@ -1074,14 +1145,10 @@ final class Workspace {
         beginOperation("Moving \(total.formatted()) \(total == 1 ? "file" : "files") to Trash", total: total)
         Task {
             guard let journal = await prepareJournal(total, files: plan) else { return }
+            let stopping: @Sendable () -> Bool = { journal.shouldPause || stop.withLock { $0 } }
+            let checks = FileUseChecks(shouldStop: stopping)
+            fileChecks = checks
             let (results, holders) = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                let stopping: @Sendable () -> Bool = { journal.shouldPause || stop.withLock { $0 } }
-                let checks = FileUseChecks(shouldStop: stopping) { [self] in
-                    Task { @MainActor in
-                        guard operationStop != nil, !stopping() else { return }
-                        phase = "Checking file use…"
-                    }
-                }
                 let entries = CleanupJournal.$current.withValue(journal) {
                     FileUseChecks.$current.withValue(checks) {
                         plan.moveRecording(ignoring: ignored, shouldStop: stopping, record: journal.record) { number in
@@ -1271,6 +1338,9 @@ final class Workspace {
             let change: UpdateQueue.Change = { [self] item, result in
                 await noteUpdate(item, result: result)
             }
+            let stopping: @Sendable () -> Bool = { journal?.shouldPause == true || stop?.withLock { $0 } == true }
+            let checks = FileUseChecks(shouldStop: stopping)
+            fileChecks = checks
             let (results, holders, quitIssue) = await Task.detached(priority: .userInitiated) {
                 [self, history, applications, leftovers, xcode, docker, brew, cloud, startup, browsers, models, mail, privacy, advanced, ignored, malware] in
                 let progress: @Sendable (Int, String) -> Void = { [self] number, stage in
@@ -1280,7 +1350,6 @@ final class Workspace {
                         count = number
                     }
                 }
-                let stopping: @Sendable () -> Bool = { journal?.shouldPause == true || stop?.withLock { $0 } == true }
                 let record: @Sendable (ActivityRecord) -> Void = { result in
                     journal?.record(result)
                 }
@@ -1299,9 +1368,6 @@ final class Workspace {
                         progress(results.count, request.progress)
                     }
                     return results
-                }
-                let checks = FileUseChecks(shouldStop: stopping) {
-                    progress(journal?.count ?? 0, "Checking file use…")
                 }
                 func execute() async -> [ActivityRecord] {
                     switch request.action {
@@ -1427,8 +1493,10 @@ final class Workspace {
         beginOperation("Rechecking selected Trash files", total: selection.count)
         Task {
             guard let journal = await prepareJournal(selection.count) else { return }
+            let checks = FileUseChecks()
+            fileChecks = checks
             let results = await Task.detached(priority: .userInitiated) { [self, ignored] in
-                FileUseChecks.$current.withValue(FileUseChecks()) {
+                FileUseChecks.$current.withValue(checks) {
                     selection.execute(ignoring: ignored, shouldStop: { journal.shouldPause || stop.withLock { $0 } }, record: journal.record) { number, message in
                         Task { @MainActor in
                             guard permanentlyDeleting, !stop.withLock({ $0 }), number >= count else { return }
@@ -1450,12 +1518,13 @@ final class Workspace {
         phase = checkingFileUse ? "Stopping the file-use check" : "Stopping after the current item"
     }
 
-    var checkingFileUse: Bool { phase.hasPrefix("Checking file use") }
+    var checkingFileUse: Bool { activeProbe != nil }
 
     private func finish(_ results: [ActivityRecord], skipped: Int = 0, outstanding: [String] = [], goal: Int64? = nil,
                         journal: CleanupJournal? = nil, followUpID: UUID? = nil, request: ToolRequest? = nil,
                         trashPlan: TrashPlan? = nil) async {
         operationStop = nil
+        fileChecks = nil
         canPauseCleanup = false
         phase = "Saving activity"
         moveTotal = nil

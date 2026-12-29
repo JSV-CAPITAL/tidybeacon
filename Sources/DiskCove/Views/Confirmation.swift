@@ -1,6 +1,15 @@
 import SwiftUI
 import CoveCore
 
+struct FileUseAdvisory: View {
+    var body: some View {
+        if let warning = FileUseChecks.pressure.warning {
+            Label(warning, systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct Confirmation: View {
     @Environment(Workspace.self) private var workspace
     let plan: TrashPlan
@@ -92,6 +101,7 @@ private struct TrashImpact: View {
                     .font(.headline).monospacedDigit()
                 Text("Items still use space in Trash. Check Recovery Center or Finder before emptying it.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                FileUseAdvisory()
             }
             Spacer(minLength: 0)
         }
@@ -199,6 +209,7 @@ struct ToolConfirmation: View {
                                  folders > 0 ? "\(folders.formatted()) \(folders == 1 ? "folder" : "folders")" : nil]
                     .compactMap { $0 }.joined(separator: " and ")
                 Text("Put \(selection) back?").font(.title.bold())
+                FileUseAdvisory()
                 Text("TidyBeacon rechecks each item and its original location. Existing items won’t be replaced. Restoring synced files can affect other devices.")
                 if files.contains(where: { $0.application != nil }) {
                     Text("Quit the affected apps. TidyBeacon verifies the original signed app before restoring its data. Apps stay closed. If a check fails, remaining items can stay in Trash.")

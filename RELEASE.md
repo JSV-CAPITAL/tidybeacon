@@ -8,7 +8,7 @@ Use a clean, trusted Git checkout on macOS 14 or later. Select Xcode with Swift 
 
 Use a logged-in graphical session. Both fresh and reused runs open disposable AppKit and SwiftUI fixtures with isolated bundle IDs. Leave the wait prompt alone during the delayed handoff. The check requires dashboard startup on the first open, checks contention and a busy owner, and fails if a fixture is left running.
 
-Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.52.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
+Update the app version and build number in `Resources/Info.plist` and the matching extension version in `BrowserExtension/manifest.json`. Refresh the `## What’s new in 0.53.0` heading and bullets in the README for the new version. They supply the highlights for the GitHub draft. Commit the reviewed changes. From the project root run
 
 ```sh
 ./script/prepare_release.sh
@@ -16,21 +16,21 @@ Update the app version and build number in `Resources/Info.plist` and the matchi
 
 The command creates a private, marked run under `~/.codex/runs`, tests disposable fixtures and builds a universal release. It stops on test failures, skipped tests, changed inputs, an existing output path or an invalid package. It never installs the app, registers services, creates Git tags, uploads assets or publishes anything.
 
-The candidate folder and its matching source archive sit next to the checkout. For version 0.52.0, check all archive hashes together with
+The candidate folder and its matching source archive sit next to the checkout. For version 0.53.0, check all archive hashes together with
 
 ```sh
-cd ../TidyBeacon-0.52.0
+cd ../TidyBeacon-0.53.0
 shasum -a 256 -c SHA256SUMS
 ```
 
-Keep `../TidyBeacon-0.52.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
+Keep `../TidyBeacon-0.53.0-source.zip` in place for this check. Hashes detect changed files. The hashes and ad hoc signatures alone cannot establish publisher identity.
 
 | Output | Checks performed |
 | --- | --- |
 | `TidyBeacon.app`, `TidyBeacon.zip` | Compare the extracted bundle to the build, inspect app metadata and resources, verify the app and helper signatures, hardened runtime, arm64 and x86_64 slices and macOS 14 minimum. |
-| `TidyBeacon-0.52.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
+| `TidyBeacon-0.53.0.dmg.zip` | Compress the installation image, verify its checksum, mount it privately read-only, verify the app, Applications link, icon and guide, and compare the wrapped image byte for byte. Finder controls icon placement. |
 | `BrowserExtension.zip` | Compare the eight files to both the source and bundled extension. |
-| `../TidyBeacon-0.52.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
+| `../TidyBeacon-0.53.0-source.zip` | Compare the Git commit, tracked paths, file contents and executable bits. |
 | `SHA256SUMS`, `GitHub-release.md` | Provide local checksums and a draft with commit, version, requirements and installation notes for review. |
 
 The run keeps small test and build logs in `~/.codex/evidence/tidybeacon/<run-id>`. The generated DMG stays inside its ZIP for transport. The cleanup handler ejects only the matching test mount, then removes temporary images and the run directory. If mount ownership is unclear, inspect the reported directory before cleanup. Keep existing candidates and unrelated run directories intact.
@@ -59,23 +59,21 @@ Copy verified outputs from `$R/ready/` to fresh destinations before ending the o
 
 ## Measure Smart Care responsiveness
 
-Use an active private release run with the current arm64 debug test products in `$R/build` and a writable `$R/dist`. Build v0.51.0 with the same debug configuration in `$R/build51`. For a longer comparison, prepare v0.49.0 and v0.50.0 in `$R/build49` and `$R/build50` and add `--include-49`. The benchmark rotates the starting build each round and reverses the order with the worker active. Omit `--compare` to measure only the current build. Run the disposable blocker check separately.
+Use an active private release run with the current arm64 debug test products in `$R/build` and a writable `$R/dist`. Build v0.51.0 and v0.52.0 with the same debug configuration in `$R/build51` and `$R/build52`. For a longer comparison, prepare v0.49.0 and v0.50.0 in `$R/build49` and `$R/build50` and add `--include-49`. The benchmark rotates the starting build each round and reverses the order with the worker active. Omit `--compare` to measure only the current build. Run the disposable blocker check separately.
 
 ```sh
 LC_ALL=C python3 -B script/test_blocker.py "$R"
 LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --repeat 3
 LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --repeat 3 --large
-LC_ALL=C python3 -B script/test_care_ui.py "$R" --clicks
-LC_ALL=C python3 -B script/test_care_ui.py "$R" --clicks --load
-LC_ALL=C python3 -B script/test_care_ui.py "$R" --clicks --large
-LC_ALL=C python3 -B script/test_care_ui.py "$R" --clicks --large --load
+LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --clicks --repeat 3
+LC_ALL=C python3 -B script/test_care_ui.py "$R" --compare --clicks --repeat 3 --large
 ```
 
 The blocker fixture runs a locally signed app under the private test home and checks refusal, approved quit, cancellation, reopening and stale identity. No installed app should participate. The cross-version benchmark sets marks and cancels through the model. It times cancellation acknowledgement separately from safe unlock. The current build also checks cancellation during selection revalidation after the timed sequence. It checks active and paused cancellation and preservation of the prior result and selection. Record host load separately for each run with and without the read and hash worker.
 
-Use `--clicks` separately for the current build. It sends mouse events to the fixture’s own window. Each of the first two pages is marked, unmarked and marked again. Each press requires a changed counter image, the expected file identities and the correct count and bytes. All 128 marks must survive the final checks. It exercises Show More, pause and cancellation in both active and paused scans. Report click-to-render feedback separately from the time to safe unlock. A terminal reading means cancellation finished before a Stopping frame was observed. Timings include the local render probe. Keep these results separate from the cross-version data because the interaction sequences differ.
+Use `--clicks --compare` for v0.52 and the current build. It sends mouse events to the fixture’s own window. Each of the first two pages is marked, unmarked and marked again. Each press requires a changed counter image, the expected file identities and the correct count and bytes. All 128 marks must survive the final checks. It exercises Show More, pause and cancellation in both active and paused scans. Report click-to-render feedback separately from the time to safe unlock. A terminal reading means cancellation finished before a Stopping frame was observed. Timings include the local render probe. Keep these results separate from the individual-selection data because the interaction sequences differ.
 
-This native fixture creates 10,000 synthetic Downloads files and 1,024 old logs. It expands the native review and verifies eight viewport changes by displacement and rendered pixels. It checks for 100 duplicate pairs, zero skips, a second page that opens without jumping back to the top, 32 retained choices and rendered changes after selection. It measures time to a stable early review, expansion, selection redraw, scrolling and the whole scan. Use the same fixture for both versions. The test uses local Vision text recognition on its own synthetic footer to locate the Show More button before clicking once. The second-page timer starts at the click. Total scan time includes locating the control. No screen recording or system accessibility permission is needed. Earlier single-log measurements are not comparable. Main event loop gaps include a requested 10 ms polling interval and rendering overhead. Compare the Review window through the first multi-selection redraw as well as the entire scan. Shorter scans can have fewer idle samples after interaction. Keep these results separate from physical pointer latency and scanner-only timings. Run the benchmark without other builds when possible.
+This native fixture creates 10,000 synthetic Downloads files and 1,024 old logs. It expands the native review and verifies eight viewport changes by displacement and rendered pixels. It checks for 100 duplicate pairs, zero skips, a second page that opens without jumping back to the top, 32 retained choices and rendered changes after selection. It measures time to a stable early review, expansion, selection redraw, scrolling and the whole scan. Use the same fixture for all versions. The test uses local Vision text recognition on its own synthetic footer to locate the Show More button before clicking once. The second-page timer starts at the click. Total scan time includes locating the control. No screen recording or system accessibility permission is needed. Earlier single-log measurements are not comparable. Main event loop gaps include a requested 10 ms polling interval and rendering overhead. Compare the Review window through the first multi-selection redraw as well as the entire scan. Shorter scans can have fewer idle samples after interaction. Keep these results separate from physical pointer latency and scanner-only timings. Run the benchmark without other builds when possible.
 
 The larger case doubles Downloads to 20,000 files with 200 pairs, creates 4,096 old logs and checks 96 retained choices plus 16 successive single-item redraws. Measure the interval to a confirmed pause separately from cancellation. For a separate SwiftUI Instruments recording, use `--profile --large --load` with or without `--baseline` for one fixture at a time. This requires local profiling permissions. Keep traces inside the marked run, retain only small summary evidence, and keep instrumented samples out of the comparisons.
 
