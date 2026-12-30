@@ -469,7 +469,7 @@ struct ProgressPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var scanGuidance: String {
-        if workspace.stoppingSmartScan { return "Stopping safely… Your previous results and selections will stay in place." }
+        if workspace.stoppingSmartScan { return "Finishing active checks safely. Early marks stay in memory until you quit." }
         if workspace.deepPaused {
             if workspace.recheckingPreview { return "Rechecking marked files before resuming…" }
             return workspace.deepWaiting ? "Paused. Keep TidyBeacon open to resume with these choices."
@@ -568,7 +568,8 @@ struct ProgressPanel: View {
                         Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
                             .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
                     }
-                    Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
+                    Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan
+                           ? "Stopping…" : workspace.busy == .overview ? "Stop Scan" : "Cancel Scan") { workspace.cancel() }
                         .keyboardShortcut(.cancelAction)
                 }.controlSize(.large).disabled(workspace.stoppingSmartScan)
             }

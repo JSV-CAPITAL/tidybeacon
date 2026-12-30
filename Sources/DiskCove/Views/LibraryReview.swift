@@ -69,7 +69,8 @@ struct LibraryReview: View {
                         LibraryCoverage(scan: scan)
                     }
                 }
-                if scan.limited || scan.skipped + scan.stale > 0 {
+                PhotoDraftControls(workspace: workspace, scan: scan)
+                if scan.limited || scan.skipped + scan.stale + scan.droppedSelections > 0 {
                     Label((scan.limited ? "Limited access. " : "") + "\(scan.skipped) skipped · \(scan.stale) excluded after changes · \(scan.droppedSelections) selections dropped this pass.",
                           systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
                 }
@@ -104,7 +105,7 @@ struct LibraryReview: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(workspace.libraryPicks.count.formatted()) selected · up to \(PhotoPage.selectionLimit) per review").font(.headline)
-                            Text("Only checked originals can be selected. Removal can sync across devices.")
+                            Text("Keep a checked original in each group. Media estimates can differ from local savings. Removal can sync across devices.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -127,6 +128,7 @@ struct LibraryReview: View {
                     .frame(maxWidth: 435)
                 Text("Photos may ask for read and write access. Nothing changes until you review and confirm. Removing a photo can affect every device using iCloud Photos.")
                     .foregroundStyle(.secondary).frame(maxWidth: 435)
+                PhotoDraftControls(workspace: workspace, scan: nil)
                 Toggle("Choose a creation date range", isOn: $chooseDates).toggleStyle(.checkbox)
                 if chooseDates {
                     HStack {
@@ -142,6 +144,72 @@ struct LibraryReview: View {
                 Button("Compare a local folder instead") { workspace.page = .similar }.buttonStyle(.link)
             }.multilineTextAlignment(.center).lineSpacing(3).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private struct PhotoDraftControls: View {
+    let workspace: Workspace
+    let scan: LibraryScan?
+    @State private var draft: PhotoDraft?
+    @State private var failed = false
+    @State private var revision = 0
+    @State private var save = false
+    @State private var resume = false
+    @State private var forget = false
+
+    var body: some View {
+        HStack {
+            if failed {
+                Text("Couldn’t read the Photos draft.").foregroundStyle(.orange)
+                Button("Recheck") { revision += 1 }
+            } else if let draft {
+                Label("\(draft.count) saved marks · expires \(draft.expires.formatted())", systemImage: "bookmark")
+                if scan == nil { Button("Resume Draft…") { resume = true } }
+            }
+            if draft != nil || failed { Button("Forget Draft…") { forget = true } }
+            if let scan {
+                Spacer()
+                if scan.submitted > 0 {
+                    Text("\(scan.submitted) held out").help("Previously submitted or uncertain items are excluded from this review. Check Recently Deleted in Photos.")
+                }
+                Button(draft == nil ? "Save Draft…" : "Update Draft…") { save = true }.disabled(failed)
+            }
+        }.font(.callout).disabled(workspace.locked)
+        .task(id: revision) {
+            do {
+                let saved = try await workspace.scanner.photoDraft()
+                try Task.checkCancellation()
+                draft = saved
+                failed = false
+                if let saved {
+                    try await Task.sleep(for: .seconds(max(1, saved.expires.timeIntervalSinceNow)))
+                    revision += 1
+                }
+            } catch is CancellationError { }
+            catch { if !Task.isCancelled { draft = nil; failed = true } }
+        }
+        .alert(draft == nil ? "Save a private Photos draft?" : "Replace the saved Photos draft?", isPresented: $save) {
+            Button("Save Draft") { workspace.savePhotoDraft(draft) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Store the scope, progress, filters, page and hashed references to choices and keepers on this Mac for seven days. Submitted items are excluded before removal. No pictures or approvals are saved. Save again to keep later edits.")
+        }
+        .alert("Rebuild this Photos review?", isPresented: $resume) {
+            Button("Resume Draft") { if let draft { workspace.resumePhotoDraft(draft) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Recheck local previews and originals in batches using current Photos access. The previous review covered \(draft?.examined.formatted() ?? "0") images. This can take time. Only unchanged choices return for fresh confirmation. \(draft?.excluded ?? 0) previous or uncertain submissions stay excluded.")
+        }
+        .alert("Forget this Photos draft?", isPresented: $forget) {
+            Button("Forget Draft", role: .destructive) {
+                Task {
+                    do { try await workspace.scanner.forgetPhotoDraft(draft) }
+                    catch { workspace.error = "Couldn’t forget the draft. Check its status." }
+                    revision += 1
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Only the saved review and its exclusions are cleared. Your photos stay in place.") }
     }
 }
 
@@ -210,6 +278,7 @@ private struct LibraryCoverage: View {
             Text("\(counts.checked) of \(counts.images) checked · \(counts.exactImages) in exact sets · \(counts.checked - counts.exactImages) similar only")
             Text("\(counts.pending) pending · \(counts.protected) protected · \(counts.unavailable) unavailable · \(counts.oversized) over 32 MiB")
             Text("Each pass allows 512 local reads including repeat checks, up to 32 MiB each and 512 MiB total. Check more to finish pending comparisons or retry unavailable originals. Exact sets require matching bytes. Albums and metadata can differ.")
+            Text("Ranking uses checked originals across a whole group. It keeps one of each exact set, or the largest checked image for similar groups. Filters may hide some images.")
             Text("No iCloud downloads requested. Media sizes can differ from local savings. Close Results to start a different scan.")
         }.font(.callout).padding(18).frame(width: 400).fixedSize(horizontal: false, vertical: true)
     }

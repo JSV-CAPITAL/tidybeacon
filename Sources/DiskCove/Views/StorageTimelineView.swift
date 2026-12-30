@@ -198,13 +198,15 @@ private struct StorageEventCard: View {
     @ViewBuilder private func guidance(_ disk: Disk) -> some View {
         let reserve = metrics.health.reserve
         Text("Now · \(bytes(disk.available)) free · \(reserve.label) reserve").fontWeight(.semibold)
-        if let amount = reserve.shortfall(free: disk.available, total: disk.total) {
-            Text("Aim for another \(bytes(amount)) to reach today’s reserve, rounded up to whole MB. Moving files to Trash alone does not free this space.")
+        if let plan = reserve.recoveryGoal(at: disk.reading, volume: disk.volume, background: background) {
+            Text(plan.targetFree == reserve.bytes
+                 ? "\(bytes(plan.amount)) below the reserve. Moving files to Trash alone leaves their space in use."
+                 : "Reserve met. You can restore \(bytes(plan.amount)) of lost headroom to reach the free space measured before this drop.")
             Button("Plan Cleanup…") {
-                let current = Disk()
-                guard let current, background?.matches(current.reading, volume: current.volume) == true,
-                      reserve == metrics.health.reserve, reserve.shortfall(free: current.available, total: current.total) == amount
+                guard let current = Disk(), reserve == metrics.health.reserve,
+                      reserve.recoveryGoal(at: current.reading, volume: current.volume, background: background)?.targetFree == plan.targetFree
                 else { metrics.refresh(); return }
+                workspace.planningDrop = background
                 dismiss()
                 workspace.settingGoal = true
             }.disabled(workspace.locked)

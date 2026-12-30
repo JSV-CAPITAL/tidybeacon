@@ -1,7 +1,9 @@
 import AppKit
 import CryptoKit
+import Observation
 import SwiftUI
 import Vision
+import os
 @testable import CoveCore
 @testable import TidyBeacon
 
@@ -13,6 +15,48 @@ import Vision
     static let logCount = large ? 4_096 : 1_024
     static let clicks = CommandLine.arguments.contains("--clicks")
     static let marks = clicks ? 128 : large ? 96 : 32
+    #if STOP_REVIEW
+    static let stopButton = "Stop Scan"
+    #else
+    static let stopButton = "Cancel Scan"
+    #endif
+
+    #if LIVE_REVIEW
+    // Timestamp on the detached task itself. Polling on the main actor folds
+    // sheet animation, task joins and rendering delays into the result.
+    struct ExitProbe {
+        private let exitTime = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+        private let clearingBusy = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+
+        @MainActor init(_ w: Workspace) {
+            w.scanWorkerExited = { [exitTime] in
+                let time = ContinuousClock.now
+                exitTime.withLock { $0 = time }
+            }
+        }
+
+        // busy changes once after the joins. Capture willSet synchronously,
+        // before the main actor can spend a frame dismissing the sheet.
+        @MainActor func watchFinish(_ w: Workspace) {
+            withObservationTracking {
+                _ = w.busy
+            } onChange: { [clearingBusy] in
+                let time = ContinuousClock.now
+                clearingBusy.withLock { $0 = time }
+            }
+        }
+
+        func record(_ phase: String, from click: ContinuousClock.Instant, released: ContinuousClock.Instant,
+                    unlocked: ContinuousClock.Instant) throws {
+            guard let time = exitTime.withLock({ $0 }), let clearing = clearingBusy.withLock({ $0 }),
+                  released <= time, time <= clearing, clearing <= unlocked else {
+                throw Failure.incorrectResult
+            }
+            print("Exit phase=\(phase) clickToExit=\(time-click) releaseToExit=\(time-released) exitToUnlock=\(unlocked-time) " +
+                  "exitToClear=\(clearing-time) clearToObserved=\(unlocked-clearing)")
+        }
+    }
+    #endif
 
     static func main() {
         let app = NSApplication.shared
@@ -206,6 +250,9 @@ import Vision
         let prior = w.care?.date
         let picks = w.picks[.overview]
         let target = paused ? "Reading Downloads" : "Comparing file contents"
+        #if LIVE_REVIEW
+        let probe = ExitProbe(w)
+        #endif
         w.startSmartScan(replacingSelection: true)
         while w.busy == .overview && !(w.phase == target && (1..<(projects * 100)).contains(w.count)) {
             try await Task.sleep(for: .milliseconds(2))
@@ -226,13 +273,16 @@ import Vision
         if clicks {
             let deadline = ContinuousClock.now + .seconds(2)
             while cancel == nil {
-                do { cancel = try button("Cancel Scan", in: host) }
+                do { cancel = try button(stopButton, in: host) }
                 catch Failure.missingControl where w.busy == .overview && ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(30))
                 }
             }
         }
         let before = try cancel.map { try render(host, in: $0) }
+        #if LIVE_REVIEW
+        probe.watchFinish(w)
+        #endif
         let request = ContinuousClock.now
         if let cancel { try click(host, in: cancel) }
         else { w.cancel() }
@@ -247,6 +297,9 @@ import Vision
             try await Task.sleep(for: .milliseconds(1))
         }
         let stopped = ContinuousClock.now
+        #if LIVE_REVIEW
+        try probe.record(paused ? "paused" : "active", from: request, released: request, unlocked: stopped)
+        #endif
         if let cancel {
             // A fast worker can finish before a Stopping frame. Observe the
             // disappearance of the progress controls in that case.
@@ -281,6 +334,9 @@ import Vision
         while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
         for entry in page.items { w.setPreview(entry, selected: true) }
         guard !w.previewPicks.isEmpty else { throw Failure.incorrectResult }
+        #if STOP_REVIEW
+        let count = w.previewPicks.count
+        #endif
         w.toggleDeepPause()
         guard w.recheckingPreview else { throw Failure.incorrectResult }
         w.cancel()
@@ -288,6 +344,9 @@ import Vision
         while w.busy != nil { try await Task.sleep(for: .milliseconds(2)) }
         guard w.scanNotice?.cancelled == true, w.care?.date == prior, w.picks[.overview] == picks,
               w.previewPicks.isEmpty, !w.locked, !w.recheckingPreview, w.error == nil else { throw Failure.incorrectResult }
+        #if STOP_REVIEW
+        guard w.stoppedPreviewCount == count else { throw Failure.incorrectResult }
+        #endif
         print("Cancelled during resume validation with previous results preserved")
     }
 
@@ -311,6 +370,7 @@ import Vision
         window.setContentSize(NSSize(width: 1160, height: 800))
         window.contentView = dashboard
         try await Task.sleep(for: .milliseconds(250))
+        let probe = ExitProbe(w)
         w.startSmartScan()
         try await wait("early logs") { w.previewSections.contains { $0.id == .logs } }
         w.openCareFiles(early: true)
@@ -397,21 +457,30 @@ import Vision
         guard let anchor = review.top, review.visible.contains(where: { $0.id == anchor }), w.scanning,
               Set(review.selection.picks.keys) == expected else { throw Failure.incorrectResult }
         try await wait("final scan step") { entered.wait(timeout: .now()) == .success }
-        let cancel = try button("Cancel Scan", in: host, region: banner)
+        let cancel = try button(stopButton, in: host, region: banner)
         let notice = NSRect(x: banner.minX, y: banner.minY, width: 300, height: banner.height)
         let message = try render(host, in: notice)
+        probe.watchFinish(w)
         let stop = ContinuousClock.now
         try click(host, in: cancel)
+        try await wait("acknowledgement") { w.stoppingSmartScan }
+        let ack = ContinuousClock.now
         try await wait("stopping") { try w.stoppingSmartScan && render(host, in: notice) != message }
         let stopping = ContinuousClock.now
         guard w.locked else { throw Failure.incorrectResult }
+        let released = ContinuousClock.now
         gate.signal()
-        try await wait("worker shutdown") { !w.scanning && !w.locked }
+        try await wait("safe unlock") { !w.scanning && !w.locked }
         let ended = ContinuousClock.now
         guard w.careFiles == nil, w.scanNotice?.cancelled == true, w.toolRequest == nil, !w.moving,
               w.selectedTaskCount == 0 else { throw Failure.incorrectResult }
         try await wait("sheet dismissal") { window.attachedSheet == nil }
-        print("Full stopping=\(stopping-stop) shutdown=\(ended-stopping) unlock=\(ended-stop) dismissed=\(ContinuousClock.now-stop)")
+        let dismissed = ContinuousClock.now
+        try probe.record("sheet", from: stop, released: released, unlocked: ended)
+        print("Full stopping=\(stopping-stop) shutdown=\(ended-released) unlock=\(ended-stop) dismissed=\(dismissed-stop) modelAck=\(ack-stop)")
+        #if STOP_REVIEW
+        guard w.stoppedPreviewCount == expected.count else { throw Failure.incorrectResult }
+        #endif
     }
 
     static func liveReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore) async throws {
@@ -526,6 +595,33 @@ import Vision
         try await wait("restart") { !w.previewSections.isEmpty }
         w.openCareFiles(early: true)
         guard w.careFiles != nil, !w.deepPaused else { throw Failure.incorrectResult }
+        #if STOP_REVIEW
+        guard let early = w.careFiles else { throw Failure.incorrectResult }
+        early.filter = .init(category: .logs, search: "old-", order: .name)
+        let secondHost = NSHostingView(rootView: CareFileReview(workspace: w, review: early).environment(w)
+            .frame(width: 960, height: 730).background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = secondHost
+        try await wait("restart logs") { early.ready && early.matches.count >= 2 && reviewList(secondHost) != nil }
+        let retained = early.matches[0].item
+        let changed = early.matches[1].item
+        early.selection.set([retained, changed], selected: true)
+        guard let bounds = reviewList(secondHost)?.contentView else { throw Failure.missingScroll }
+        let region = secondHost.convert(bounds.bounds, from: bounds)
+        let footer = NSRect(x: region.minX, y: secondHost.isFlipped ? region.maxY : region.minY - 90,
+                            width: region.width, height: 90)
+        try click(secondHost, in: button("Close Review", in: secondHost, region: footer))
+        try await wait("close without stopping") { w.careFiles == nil }
+        guard w.scanning, !w.stoppingSmartScan, w.previewPicks == early.selection.picks else { throw Failure.incorrectResult }
+        try await wait("second duplicates") { w.previewSections.contains { $0.id == .copies } }
+        w.openCareFiles(early: true)
+        guard let reopened = w.careFiles, reopened.filter == early.filter, reopened.selection.picks == early.selection.picks,
+              let duplicate = reopened.sections.first(where: { $0.id == .copies })?.items.first,
+              let newKeeper = duplicate.keeper,
+              newKeeper.url.pathComponents.starts(with: home.appending(path: "Downloads").pathComponents),
+              changed.url.pathComponents.starts(with: home.appending(path: "Library/Logs").pathComponents)
+        else { throw Failure.incorrectResult }
+        reopened.selection.set([duplicate], selected: true)
+        #endif
         let cancel = ContinuousClock.now
         w.cancel()
         gate.signal()
@@ -534,6 +630,19 @@ import Vision
               w.picks[.overview] == expected, w.toolRequest == nil else { throw Failure.incorrectResult }
         print("Live review scroll=preserved pairs=\(projects) skips=0 retained=\(expected.count) changed=2 " +
               "confirmed=false cancel=\(ContinuousClock.now-cancel) elapsedWithGate=\(ContinuousClock.now-start)")
+        #if STOP_REVIEW
+        guard w.stoppedPreviewCount == 3 else { throw Failure.incorrectResult }
+        try Data("replaced after stop".utf8).write(to: changed.url, options: .atomic)
+        try Data("keeper replaced after stop".utf8).write(to: newKeeper.url, options: .atomic)
+        w.resumeStoppedPreview()
+        guard w.scanning, w.toolRequest == nil else { throw Failure.incorrectResult }
+        gate.signal()
+        try await wait("resume stopped marks") { !w.scanning }
+        guard let resumed = w.careFiles, resumed.date != nil, resumed.date == w.care?.date, resumed.date != prior,
+              resumed.selection.picks == [retained.url: retained.bytes], w.stoppedPreviewCount == 0,
+              w.toolRequest == nil, !w.moving, w.selectedTaskCount == 0 else { throw Failure.incorrectResult }
+        print("Close Review kept scan and marks. Stop retained 3 marks. Fresh resume kept 1 and cleared changed file and keeper. No approval.")
+        #endif
     }
     #endif
 

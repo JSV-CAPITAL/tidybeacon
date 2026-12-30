@@ -41,6 +41,29 @@ public struct StorageReserve: Hashable, Sendable {
         let rounded = (bytes - free + 999_999) / 1_000_000 * 1_000_000
         return rounded <= total - free ? rounded : nil
     }
+
+    /// Below the reserve, target its exact byte boundary. Above it, a warning can
+    /// suggest restoring a measured high point, without projecting future writes.
+    public func recoveryGoal(at point: StorageTrend.Point?, volume: UUID?,
+                             live: StorageTrend.Pace.Warning? = nil,
+                             background: StorageTimeline.BackgroundDrop? = nil,
+                             now: Date = .now) -> CleanupGoal? {
+        guard let point, let volume, point.total > bytes,
+              (0...45).contains(now.timeIntervalSince(point.date)) else { return nil }
+        if let background, !background.matches(point, volume: volume, now: now) { return nil }
+        let target: Int64
+        if point.free < bytes {
+            target = bytes
+        } else if let background, background.event.status != .recovered {
+            target = background.event.start.free
+        } else if background == nil, let live, live.reserve == self, live.volume == volume,
+                  live.start.total == point.total, (0...45).contains(point.date.timeIntervalSince(live.date)) {
+            target = live.start.free
+        } else {
+            return nil
+        }
+        return CleanupGoal(amount: target - point.free, start: point, volume: volume)
+    }
 }
 
 extension StorageTrend {

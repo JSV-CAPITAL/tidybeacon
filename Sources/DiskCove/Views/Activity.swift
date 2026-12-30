@@ -3,6 +3,7 @@ import CoveCore
 
 struct Activity: View {
     let workspace: Workspace
+    let reserve: StorageReserve
     @State private var search = ""
     @State private var clearing = false
     @State private var confirmingDismissal = false
@@ -21,7 +22,7 @@ struct Activity: View {
             let restored = Set(history.records.compactMap(\.restoredID))
             let deleted = Set(history.records.compactMap(\.deletedID))
             VStack(alignment: .leading, spacing: 14) {
-                CleanupGoalStatus(workspace: workspace)
+                CleanupGoalStatus(workspace: workspace, reserve: reserve)
                 TrashInterruptionReview(workspace: workspace)
                 if let pending = history.interrupted {
                     interruption(pending)

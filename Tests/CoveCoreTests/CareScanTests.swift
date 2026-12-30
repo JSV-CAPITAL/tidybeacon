@@ -394,6 +394,44 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(retained, picks)
     }
 
+    func testStoppedReviewRechecksMarksAndKeepersWithCurrentExclusions() async throws {
+        let home = try prepare()
+        let logs = ["kept", "changed", "ignored"].map { home.appending(path: "Library/Logs/\($0).log") }
+        func writeOld(_ file: URL) throws {
+            try Data(repeating: 9, count: 4096).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
+        }
+        try logs.forEach(writeOld)
+        var options = CareOptions(includeIntegrity: false)
+        options.excluded = CareOptions.standard.subtracting([.cleanup, .duplicates])
+        let pages = OSAllocatedUnfairLock(initialState: [SmartCleanup.Section]())
+        _ = try await Self.scan(home, options: options, preview: {
+            if case .review(let page) = $0 { pages.withLock { $0.append(page) } }
+        })
+        let sections = pages.withLock { $0 }
+        let keeper = try XCTUnwrap(sections.flatMap(\.items).compactMap(\.keeper).first)
+        let marks = Dictionary(uniqueKeysWithValues: sections.flatMap(\.items).map { ($0.url, $0.bytes) })
+        let position = CareDraft.Position(category: .logs, search: "kept", sort: "size", anchor: logs[0])
+        let stopped = CareDraft.Stopped(position: position, picks: marks, sections: sections)
+        XCTAssertEqual(stopped.position, position)
+        XCTAssertEqual(stopped.count, 4)
+        let browsers = BrowserStorage(home: home)
+        var scanner = CoveCore.Scanner(home: home)
+        let current = try await Self.scan(home, options: options)
+        XCTAssertEqual(try stopped.resume(using: scanner, report: current, browsers: browsers) { _ in false }.picks, marks)
+        // Same paths, contents and lengths, but replacement files must lose their marks.
+        try writeOld(logs[1])
+        try Data(repeating: 123, count: 4096).write(to: keeper.url, options: .atomic)
+        scanner.ignored = IgnoreList(paths: [logs[2].path])
+        XCTAssertThrowsError(try stopped.resume(using: scanner, report: current, browsers: browsers) { _ in false })
+        let updated = try await Self.scan(home, options: options, ignoring: scanner.ignored)
+        let valid = try stopped.resume(using: scanner, report: updated, browsers: browsers) { _ in false }
+        XCTAssertEqual(valid.picks, [logs[0]: try XCTUnwrap(marks[logs[0]])])
+        XCTAssertTrue(valid.notice.contains("Cleared 3"))
+        let saved = try await scanner.careDraft()
+        XCTAssertNil(saved)
+    }
+
     func testEarlyInstallerAndExactCopiesRecheckTransferAndRetainedCopy() async throws {
         let home = try prepare()
         let downloads = home.appending(path: "Downloads", directoryHint: .isDirectory)

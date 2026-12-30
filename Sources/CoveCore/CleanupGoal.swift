@@ -53,7 +53,7 @@ public struct CleanupOptions: Sendable {
     }
 
     public let options: [Option]
-    public let inTrash: Int64?
+    public let inTrash: HeldInTrash?
     public let skipped: Int
 
     public init(home: URL, goal: CleanupGoal, remaining: Int64, ignoring rules: IgnoreList,
@@ -92,7 +92,7 @@ public struct CleanupOptions: Sendable {
             return a.bytes > b.bytes
         }
         if let history {
-            inTrash = try? TrashInventory(home: home, mounts: []).verifiedBytes(
+            inTrash = try? TrashInventory(home: home, mounts: []).heldInTrash(
                 since: goal.start.date, history: history, ignoring: rules)
         } else { inTrash = nil }
         try Task.checkCancellation()

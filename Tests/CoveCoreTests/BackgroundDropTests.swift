@@ -354,6 +354,14 @@ final class BackgroundDropTests: XCTestCase {
         let drop = try XCTUnwrap(status.diskHistory().first)
         XCTAssertFalse(drop.event.rapid)
         XCTAssertEqual(drop.reserveMinutes, 60)
+        let reserve = StorageReserve(60, binary: true)
+        func goal(_ free: Int64, on id: UUID) -> CleanupGoal? {
+            reserve.recoveryGoal(at: .init(available: free * gib, total: 500 * gib), volume: id, background: drop)
+        }
+        XCTAssertEqual(goal(64, on: volume)?.targetFree, drop.event.start.free)
+        XCTAssertEqual(goal(59, on: volume)?.targetFree, reserve.bytes)
+        XCTAssertNil(goal(59, on: UUID()))
+        XCTAssertNil(goal(70, on: volume))
         XCTAssertEqual(try helper.inbox()?.entries.first { $0.kind == .backgroundLoss }?.date, drop.warningDate)
         try sample(home, 3, 63, uptime: 1900)
         XCTAssertNil(helper.status?.disk?.warning)

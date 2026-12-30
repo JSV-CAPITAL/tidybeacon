@@ -2,8 +2,8 @@ import Foundation
 import SQLite3
 import CoreGraphics
 
-public struct PhotoFilter: Equatable, Sendable {
-    public enum Confidence: String, CaseIterable, Sendable {
+public struct PhotoFilter: Equatable, Sendable, Codable {
+    public enum Confidence: String, CaseIterable, Sendable, Codable {
         case all = "All matches"
         case exact = "Exact originals"
         case similar = "Similar only"
@@ -28,6 +28,7 @@ public struct PhotoPage: Sendable {
     public let groups: [[PhotoCandidate]]
     public let originals: PhotoOriginals
     public let matches: Set<String>
+    public let potential: [PhotoCandidate.ID: Int64]
     public let filter: PhotoFilter
     public let number, count: Int
     public var last: Int { max(0, count - 1) / Self.size }
@@ -57,7 +58,7 @@ private final class PhotoDatabase {
             CREATE TABLE anchors (gid INTEGER PRIMARY KEY, n INTEGER, aspect REAL, hash INTEGER, pixels BLOB);
             CREATE TABLE bands (band INTEGER, gid INTEGER, PRIMARY KEY (band, gid)) WITHOUT ROWID;
             CREATE INDEX by_group ON bands(gid);
-            CREATE TABLE photos (seq INTEGER PRIMARY KEY, id TEXT UNIQUE, gid INTEGER, info BLOB, screen INTEGER,
+            CREATE TABLE photos (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, key BLOB UNIQUE, gid INTEGER, info BLOB, screen INTEGER,
                                  created REAL, bytes INTEGER, state INTEGER, digest BLOB, exact INTEGER, attempt INTEGER);
             CREATE INDEX by_anchor ON photos(gid);
             CREATE INDEX originals ON photos(gid, digest);
@@ -136,6 +137,7 @@ actor PhotoIndex {
 
     private struct Row {
         let seq, group: Int
+        var potential: Int64 = 0
         let state: State
         let digest: Data?
         let exact: Int?
@@ -261,9 +263,9 @@ actor PhotoIndex {
         let created = item.created.map { String($0.timeIntervalSince1970) } ?? "NULL"
         let bytes = item.bytes.map { String($0) } ?? "NULL"
         try db.rows("""
-            INSERT INTO photos(id, gid, info, screen, created, bytes, state, attempt)
-            VALUES(?, \(group), ?, \(item.isScreenshot ? 1 : 0), \(created), \(bytes), \(State(item).rawValue), 0)
-            """, [.text(item.id), .blob(try JSONEncoder().encode(info))])
+            INSERT INTO photos(id, key, gid, info, screen, created, bytes, state, attempt)
+            VALUES(?, ?, \(group), ?, \(item.isScreenshot ? 1 : 0), \(created), \(bytes), \(State(item).rawValue), 0)
+            """, [.text(item.id), .blob(PhotoDraft.key(item.id)), .blob(try JSONEncoder().encode(info))])
     }
 
     // Never reuse a changed anchor or split a previously verified keeper set.
@@ -332,11 +334,14 @@ actor PhotoIndex {
         try db.run("UPDATE photos SET state = \(State.unavailable.rawValue), attempt = \(attempt) WHERE seq = \(row.seq)")
     }
 
-    private func rows(_ predicate: String, _ bindings: [PhotoDatabase.Value] = []) throws -> [Row] {
+    private func rows(_ predicate: String, _ bindings: [PhotoDatabase.Value] = [], ranked: Bool = false) throws -> [Row] {
         var result = [Row]()
-        try db.rows("SELECT \(columns) FROM photos " + predicate, bindings) {
+        let projection = ranked ? columns + ", potential" : columns
+        try db.rows("SELECT \(projection) FROM photos " + predicate, bindings) {
             try Task.checkCancellation()
-            result.append(try Row($0))
+            var row = try Row($0)
+            if ranked { row.potential = Int64($0.integer(7)) }
+            result.append(row)
             return true
         }
         return result
@@ -368,7 +373,7 @@ actor PhotoIndex {
     private func page(_ filter: PhotoFilter, _ number: Int, selected: Set<String>) throws -> PhotoPage {
         guard selected.count <= PhotoPage.selectionLimit, (0...1_000_000).contains(filter.minimumMiB)
         else { throw PhotoLibrary.Problem.selection }
-        var clause = "JOIN anchors USING(gid) WHERE n > 1"
+        var clause = " WHERE n > 1"
         if filter.screenshots { clause += " AND screen = 1" }
         if filter.minimumMiB > 0 { clause += " AND bytes >= \(filter.minimumMiB * 1_048_576)" }
         if let dates = filter.dates {
@@ -381,10 +386,25 @@ actor PhotoIndex {
         case .unchecked: clause += " AND digest IS NULL"
         }
         var count = 0
-        try db.rows("SELECT count(*) FROM photos " + clause) { count = $0.integer(0); return false }
+        let joined = "JOIN anchors USING(gid)"
+        try db.rows("SELECT count(*) FROM photos " + joined + clause) { count = $0.integer(0); return false }
         let size = PhotoPage.size
         let page = min(max(0, number), max(0, count - 1) / size)
-        let matches = try rows("\(clause) ORDER BY photos.gid, seq LIMIT \(size) OFFSET \(page * size)")
+        // Rank entire groups before slicing a page. Reserve one original per exact set,
+        // or the largest checked image if the group has similar previews only.
+        let ranking = """
+            LEFT JOIN (
+                SELECT gid, SUM(total) - CASE WHEN count(exact) = 0 THEN MAX(largest)
+                    ELSE SUM(CASE WHEN exact IS NOT NULL THEN largest ELSE 0 END) END AS potential
+                FROM (SELECT gid, exact, sum(bytes) AS total, max(bytes) AS largest
+                      FROM photos WHERE digest IS NOT NULL GROUP BY gid, exact)
+                GROUP BY gid
+            ) USING(gid)
+            """
+        let matches = try rows("""
+            \(joined) \(ranking) \(clause)
+            ORDER BY coalesce(potential, 0) DESC, photos.gid, seq LIMIT \(size) OFFSET \(page * size)
+            """, ranked: true)
         return try context(matches, selected: selected, filter: filter, number: page, count: count)
     }
 
@@ -399,20 +419,111 @@ actor PhotoIndex {
         try activate(id)
         let selections = try selectedRows(selected)
         guard selections.count == selected.count else { throw PhotoLibrary.Problem.changed }
-        let review = try context(selections, selected: selected, filter: .init(), number: 0, count: selections.count)
+        let review = try context(selections, selected: selected, filter: .init(), number: 0,
+                                 count: selections.count, requireCheckedKeeper: true)
         let groups = try PhotoLibrary.review(groups: review.groups.map { $0.compactMap(\.asset) }, selected: selected)
         guard try recheck(groups.flatMap { $0 }).isEmpty else { throw PhotoLibrary.Problem.changed }
         return review
     }
 
+    func marks(id: UUID, selected: Set<String>, recheck: Recheck) throws -> [PhotoDraft.Mark] {
+        try activate(id)
+        guard !selected.isEmpty else { return [] }
+        let page = try review(id: id, selected: selected, recheck: recheck)
+        let originals = page.originals
+        var marks = [PhotoDraft.Mark]()
+        for group in page.groups {
+            let items = group.compactMap(\.asset)
+            for item in items where selected.contains(item.id) {
+                let set = originals.number(item.id)
+                guard let keeper = items.first(where: {
+                    !selected.contains($0.id) && (set == nil || set == originals.number($0.id))
+                }) else { throw PhotoLibrary.Problem.selection }
+                marks.append(try PhotoDraft.Mark(target: originals.reference(item),
+                                                  keeper: originals.reference(keeper), exact: set != nil))
+            }
+        }
+        return marks
+    }
+
+    func restored(id: UUID, marks: [PhotoDraft.Mark], recheck: Recheck) throws -> Set<String> {
+        try activate(id)
+        guard marks.count <= PhotoPage.selectionLimit else { throw PhotoLibrary.Problem.selection }
+        var selected = Set<String>()
+        for mark in marks {
+            guard let target = try rows("WHERE key = ?", [.blob(mark.target.key)]).first,
+                  let keeper = try rows("WHERE key = ?", [.blob(mark.keeper.key)]).first,
+                  target.group == keeper.group, target.state == .checked, keeper.state == .checked,
+                  target.item.id != keeper.item.id, (target.exact != nil) == mark.exact,
+                  !mark.exact || keeper.exact == target.exact,
+                  try PhotoDraft.Reference(target.item, digest: target.digest) == mark.target,
+                  try PhotoDraft.Reference(keeper.item, digest: keeper.digest) == mark.keeper,
+                  try recheck([target.item, keeper.item]).isEmpty else { continue }
+            selected.insert(target.item.id)
+        }
+        if !selected.isEmpty { _ = try review(id: id, selected: selected, recheck: recheck) }
+        return selected
+    }
+
+    /// Rebuild the preview anchor and original sets from survivors before another batch.
+    func continuing(id: UUID, removed: Set<String>, filter: PhotoFilter, number: Int, recheck: Recheck,
+                    preview: (Item) -> CGImage?) throws -> Result {
+        try activate(id)
+        let targets = try selectedRows(removed)
+        guard !removed.isEmpty, targets.count == removed.count else { throw PhotoLibrary.Problem.changed }
+        try db.run("BEGIN")
+        do {
+            for (gid, rowsToRemove) in Dictionary(grouping: targets, by: \.group) {
+                let first = try rows("WHERE gid = \(gid) ORDER BY seq LIMIT 1").first
+                guard let first else { throw PhotoLibrary.Problem.changed }
+                for row in rowsToRemove {
+                    try db.run("DELETE FROM photos WHERE seq = \(row.seq)")
+                }
+                for set in Set(rowsToRemove.compactMap(\.exact)) {
+                    try db.run("""
+                        UPDATE photos SET exact = NULL WHERE exact = \(set)
+                        AND (SELECT count(*) FROM photos WHERE exact = \(set)) = 1
+                        """)
+                }
+                try db.run("UPDATE anchors SET n = n - \(rowsToRemove.count) WHERE gid = \(gid)")
+                guard removed.contains(first.item.id) else { continue }
+                guard let keeper = try rows("WHERE gid = \(gid) ORDER BY seq LIMIT 1").first?.item,
+                      let image = preview(keeper),
+                      let fp = SimilarImages.Fingerprint(image, width: keeper.width, height: keeper.height)
+                else { throw PhotoLibrary.Problem.changed }
+                let keys = SimilarImages.Index<PhotoCandidate>.keys(fp, screenshot: keeper.isScreenshot)
+                try db.run("DELETE FROM bands WHERE gid = \(gid)")
+                try db.run("INSERT INTO bands VALUES " + keys.map { "(\($0), \(gid))" }.joined(separator: ","))
+                try db.rows("""
+                    UPDATE anchors SET aspect = \(fp.aspect), hash = \(Int64(bitPattern: fp.hash)), pixels = ? WHERE gid = \(gid)
+                    """, [.blob(Data(fp.pixels))])
+            }
+            let stale = try revalidate(recheck, progress: { _, _ in })
+            let result = Result(id: UUID(), page: try page(filter, number, selected: []), coverage: try coverage(),
+                                selected: [], unsupported: 0, unavailable: 0, lowDetail: 0, stale: stale)
+            try db.run("COMMIT")
+            revision = result.id
+            return result
+        } catch {
+            try? db.run("ROLLBACK")
+            throw error
+        }
+    }
+
     // A filter or page boundary may hide all the keepers. Bring back one copy for
     // each affected exact set and one preview companion for any remaining singleton.
-    private func context(_ seeds: [Row], selected: Set<String>, filter: PhotoFilter, number: Int, count: Int) throws -> PhotoPage {
+    private func context(_ seeds: [Row], selected: Set<String>, filter: PhotoFilter, number: Int,
+                         count: Int, requireCheckedKeeper: Bool = false) throws -> PhotoPage {
         var groups = [[PhotoCandidate]]()
         var originals = PhotoOriginals()
         let matches = Set(seeds.map(\.item.id))
-        for (group, members) in Dictionary(grouping: seeds, by: \.group).sorted(by: { $0.key < $1.key }) {
-            var display = members
+        var potential = [PhotoCandidate.ID: Int64]()
+        var previous: Int?
+        let grouped = Dictionary(grouping: seeds, by: \.group)
+        for first in seeds where first.group != previous {
+            let group = first.group
+            previous = group
+            var display = grouped[group] ?? []
             func companion(_ subset: [Row], exact: Int?) throws {
                 guard subset.count == 1 || subset.allSatisfy({ selected.contains($0.item.id) }) else { return }
                 var fallback: Row?
@@ -420,7 +531,7 @@ actor PhotoIndex {
                 try db.rows("SELECT \(columns) FROM photos WHERE \(clause) ORDER BY seq") { record in
                     try Task.checkCancellation()
                     let row = try Row(record)
-                    if matches.contains(row.item.id) { return true }
+                    if matches.contains(row.item.id) || (requireCheckedKeeper && row.state != .checked) { return true }
                     fallback = row
                     return selected.contains(row.item.id)
                 }
@@ -428,7 +539,7 @@ actor PhotoIndex {
                 else { throw PhotoLibrary.Problem.selection }
                 display.append(fallback)
             }
-            for (key, copies) in Dictionary(grouping: members, by: \.exact) where key != nil {
+            for (key, copies) in Dictionary(grouping: display, by: \.exact) where key != nil {
                 try companion(copies, exact: key)
             }
             try companion(display, exact: nil)
@@ -436,8 +547,9 @@ actor PhotoIndex {
             for row in display {
                 try originals.add(row.item.id, state: row.state, digest: row.digest, exact: row.exact)
             }
+            if let id = display.first?.candidate.id { potential[id] = first.potential }
             groups.append(display.map(\.candidate))
         }
-        return PhotoPage(groups: groups, originals: originals, matches: matches, filter: filter, number: number, count: count)
+        return PhotoPage(groups: groups, originals: originals, matches: matches, potential: potential, filter: filter, number: number, count: count)
     }
 }

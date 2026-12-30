@@ -25,6 +25,38 @@ public struct CareDraft: Identifiable, Sendable {
         public let notice: String
     }
 
+    /// Session-only. Keep just the marked entries and their keeper evidence, never a cleanup plan.
+    public struct Stopped: Sendable {
+        public let position: Position
+        private let picks: [URL: Int64]
+        private let sections: [SmartCleanup.Section]
+        public var count: Int { picks.count }
+
+        public init(position: Position, picks: [URL: Int64], sections: [SmartCleanup.Section]) {
+            self.position = position
+            self.picks = picks
+            self.sections = sections.compactMap { section in
+                let items = section.items.filter { picks[$0.url] == $0.bytes }
+                guard !items.isEmpty else { return nil }
+                return .init(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes },
+                             home: section.home, copyRoots: section.copyRoots)
+            }
+        }
+
+        public func resume(using scanner: Scanner, report: CareReport, browsers: BrowserStorage,
+                           isRunning: @Sendable (String) -> Bool) throws -> Review {
+            try Task.checkCancellation()
+            guard !report.options.isQuick, !report.options.includeUpdates, report.ignored == scanner.ignored,
+                  report.smart.cleanup.home == scanner.home,
+                  browsers.root == scanner.home.appending(path: Kind.caches.path, directoryHint: .isDirectory)
+            else { throw CareRetryError.settingsChanged }
+            let valid = try report.retainedPreviewPicks(picks, from: sections, browsers: browsers, isRunning: isRunning)
+            let dropped = count - valid.count
+            let note = dropped == 0 ? "All marks still match." : "Cleared \(dropped) changed, missing or ineligible marks."
+            return Review(picks: valid, notice: "Rechecked \(count) early marks. \(note) Review before confirming cleanup.")
+        }
+    }
+
     fileprivate struct Mark: Codable, Sendable {
         let category: String
         let url: URL

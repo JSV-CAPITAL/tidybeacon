@@ -38,6 +38,14 @@ extension ActivityHistory {
     }
 }
 
+/// Verified allocations still occupying the home volume. None are free space.
+public struct HeldInTrash: Sendable {
+    public let sinceStart: Int64
+    public let earlier: Int64
+    public let skipped: Int
+    public var hasReceipts: Bool { sinceStart > 0 || earlier > 0 }
+}
+
 extension TrashInventory {
     /// Look up only names from the requested cleanup. Never walk other Trash entries or other volumes.
     public func scan(cleanupID: UUID, history: ActivityHistory, ignoring rules: IgnoreList = .init()) throws -> TrashReport {
@@ -46,16 +54,22 @@ extension TrashInventory {
         return TrashReport(bins: [bin], cleanupID: cleanupID, incompleteVolumes: false)
     }
 
-    // Limit the goal estimate to outstanding, freshly checked home Trash receipts.
-    public func verifiedBytes(since start: Date, history: ActivityHistory, ignoring rules: IgnoreList) throws -> Int64? {
+    public func heldInTrash(since start: Date, history: ActivityHistory, ignoring rules: IgnoreList) throws -> HeldInTrash? {
         let resolved = Set(history.records.compactMap(\.resolvedReceiptID))
         let moves = history.records.filter {
             guard let receipt = $0.recovery, !resolved.contains(receipt.id) else { return false }
-            return $0.date >= start && $0.cleanupID != nil
+            return $0.cleanupID != nil && $0.kind == .trash && !$0.failed
         }
         let bin = try receiptBin(moves, history: history, ignoring: rules, checkingRestore: false)
         guard !bin.unavailable else { return nil }
-        return bin.items.isEmpty ? 0 : CleanupOutcome.total(bin.items.map(\.bytes))
+        let recent = Set(moves.lazy.filter { $0.date >= start }.compactMap { $0.recovery?.id })
+        var sinceStart: Int64 = 0, earlier: Int64 = 0
+        for item in bin.items {
+            guard let id = item.receipt?.id, item.bytes >= 0,
+                  item.bytes <= Int64.max - sinceStart - earlier else { return nil }
+            if recent.contains(id) { sinceStart += item.bytes } else { earlier += item.bytes }
+        }
+        return HeldInTrash(sinceStart: sinceStart, earlier: earlier, skipped: bin.skipped)
     }
 
     /// Trigger at most on verified, day-old receipts. Missing metadata never contributes to an estimate.

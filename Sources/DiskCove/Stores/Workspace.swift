@@ -45,7 +45,10 @@ final class Workspace {
     var careFiles: CareFileSession?
     var smart: SmartReport? { care?.smart }
     var care: CareReport? {
-        didSet { clearTaskSelection() }
+        didSet {
+            clearTaskSelection()
+            maintenance.goalDownloads = nil
+        }
     }
     var trashDrive: ConnectedDrive?
     private(set) var trashCleanupID: UUID?
@@ -120,6 +123,7 @@ final class Workspace {
     var privacySearch = ""
     var careCategory = CareCategory.cleanup
     var settingGoal = false
+    var planningDrop: StorageTimeline.BackgroundDrop?
     var showingSuggestions = false {
         didSet { if showingSuggestions { showingCoverage = false } }
     }
@@ -187,6 +191,7 @@ final class Workspace {
         maintenance.protection.inspect(malware)
         Task { await loadHistory() }
         Task { _ = try? await scanner.explorerDraft() }
+        Task { _ = try? await scanner.photoDraft() }
     }
 
     private func loadHistory() async {
@@ -316,6 +321,13 @@ final class Workspace {
     }
     private(set) var previewSelection = PreviewSelection()
     var previewPicks: [URL: Int64] { previewSelection.picks }
+    private var previewPosition = CareDraft.Position()
+    private var stoppedPreview: CareDraft.Stopped?
+    var stoppedPreviewCount: Int { stoppedPreview?.count ?? 0 }
+    @ObservationIgnored private var preparingPreview: Task<CareDraft.Stopped, Never>?
+    #if DEBUG
+    @ObservationIgnored var scanWorkerExited: (@Sendable () -> Void)?
+    #endif
     private(set) var recheckingPreview = false
     var previewNotice: String?
     private(set) var previewSpace: SpaceProgress?
@@ -478,22 +490,32 @@ final class Workspace {
                   !stoppingSmartScan, !recheckingPreview else { return }
             interactingWithPreview()
             careFiles = CareFileSession(sections: previewSections, options: scanOptions(background: false),
-                                        picks: previewPicks, date: nil)
+                                        picks: previewPicks, date: nil, position: previewPosition)
         } else if !locked, let care {
             careFiles = CareFileSession(sections: care.cleanup.sections, options: care.options,
                                         picks: picks[.overview] ?? [:], date: care.date)
         }
     }
 
-    func applyCareFiles(_ review: CareFileSession) {
-        guard careFiles === review, review.ready, rulesAreCurrent() else { return }
-        if let date = review.date {
-            guard !scanning, care?.date == date else { return }
-            picks[.overview] = review.selection.picks
-        } else {
-            guard busy == .overview, !deepChecks.isEmpty, !stoppingSmartScan, !recheckingPreview else { return }
-            previewSelection = PreviewSelection(review.selection.picks)
+    func closeCareFiles(_ review: CareFileSession, discarding: Bool = false) {
+        guard careFiles === review, !stoppingSmartScan else { return }
+        if !discarding {
+            guard review.ready, rulesAreCurrent(), review.date == nil, busy == .overview,
+                  !deepChecks.isEmpty, !recheckingPreview else { return }
+            previewSelection = review.selection
+            previewPosition = review.currentPosition
         }
+        review.stop()
+        Task {
+            await review.waitForWorker()
+            if careFiles === review { careFiles = nil }
+        }
+    }
+
+    func applyCareFiles(_ review: CareFileSession) {
+        guard careFiles === review, review.ready, rulesAreCurrent(), let date = review.date,
+              !scanning, care?.date == date else { return }
+        picks[.overview] = review.selection.picks
         careFiles = nil
     }
 
@@ -501,6 +523,7 @@ final class Workspace {
         guard !stoppingSmartScan, !recheckingPreview else { return }
         interactingWithPreview()
         previewSelection = PreviewSelection()
+        previewPosition = .init()
     }
 
     func toggleDeepPause() {
@@ -641,8 +664,27 @@ final class Workspace {
     }
 
     func resumeCareDraft(_ draft: CareDraft) {
+        resumeCareReview(quick: draft.isQuick, position: draft.position, savedID: draft.id) { scanner, result, browsers in
+            try draft.resume(using: scanner, report: result, browsers: browsers, isRunning: appIsRunning)
+        }
+    }
+
+    func forgetStoppedPreview() {
+        guard !locked else { return }
+        stoppedPreview = nil
+        maintenance.resumeDeepScan = false
+    }
+
+    func resumeStoppedPreview() {
+        guard let draft = stoppedPreview else { return }
+        resumeCareReview(quick: false, position: draft.position) { scanner, result, browsers in
+            try draft.resume(using: scanner, report: result, browsers: browsers, isRunning: appIsRunning)
+        }
+    }
+
+    private func resumeCareReview(quick: Bool, position: CareDraft.Position, savedID: UUID? = nil,
+                                  recheck: @escaping @Sendable (CoveCore.Scanner, CareReport, BrowserStorage) throws -> CareDraft.Review) {
         guard !locked, rulesAreCurrent() else { return }
-        let quick = draft.isQuick
         let options = scanOptions(background: false, quick: quick, localOnly: true)
         guard !options.enabledChecks.isEmpty else { error = "Enable a local check in Scan Options first."; return }
         guard !options.includeMalware || !maintenance.protection.refreshing else {
@@ -651,12 +693,12 @@ final class Workspace {
         }
         let operation = careOperation(background: false, quick: quick, localOnly: true)
         runScan(.overview, operation: { [browsers] scanner, progress in
-            guard try await scanner.careDraft()?.id == draft.id else {
+            if let savedID, try await scanner.careDraft()?.id != savedID {
                 throw CocoaError(.fileReadNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The saved review expired or changed. Check Smart Care again."])
             }
             let result = try await operation(scanner, progress)
             progress("Rechecking saved choices", 0)
-            let checked = try draft.resume(using: scanner, report: result, browsers: browsers, isRunning: appIsRunning)
+            let checked = try recheck(scanner, result, browsers)
             return (result, checked)
         }) { result, checked in
             guard self.rulesAreCurrent(), self.scanOptions(background: false, quick: quick, localOnly: true) == options else {
@@ -664,11 +706,15 @@ final class Workspace {
                 return
             }
             self.accept(result)
+            if savedID == nil {
+                self.stoppedPreview = nil
+                self.maintenance.resumeDeepScan = false
+            }
             self.localDraftReport = true
             self.showingSuggestions = true
             self.previewNotice = checked.notice
             self.careFiles = CareFileSession(sections: result.cleanup.sections, options: options, picks: checked.picks,
-                                             date: result.date, position: draft.position)
+                                             date: result.date, position: position)
         }
     }
 
@@ -771,6 +817,24 @@ final class Workspace {
         }
     }
 
+    func savePhotoDraft(_ draft: PhotoDraft?) {
+        guard let scan = libraryScan else { return }
+        runScan(.photos) { [libraryPicks] scanner, progress in
+            progress("Saving private Photos draft", 0)
+            try await scan.saveDraft(using: scanner, selected: libraryPicks, replacing: draft)
+        } receive: { _ in }
+    }
+
+    func resumePhotoDraft(_ draft: PhotoDraft) {
+        guard libraryScan == nil else { return }
+        runScan(.photos) { scanner, progress in
+            try await LibraryScan.resume(draft, using: scanner, progress: progress)
+        } receive: {
+            self.libraryScan = $0.scan
+            self.libraryPicks = $0.selected
+        }
+    }
+
     func showPhotos(_ filter: PhotoFilter, number: Int) {
         guard let scan = libraryScan else { return }
         runScan(.photos) { [libraryPicks] _, progress in
@@ -796,15 +860,25 @@ final class Workspace {
         beginOperation("Verifying images with Apple Photos")
         Task {
             do {
-                try await scan.delete(selected: ids)
+                try await scan.delete(selected: ids, using: scanner)
                 libraryScan = nil
                 libraryPicks.removeAll()
+                phase = "Rechecking remaining photo groups"
+                do { libraryScan = try await scan.continuing(afterRemoval: ids) }
+                catch { self.error = "Photos confirmed removal. The remaining review changed or is unavailable. Rescan or resume your saved draft." }
                 await finish([ActivityRecord(.photos, title: "\(ids.count) \(ids.count == 1 ? "image" : "images") in Apple Photos")])
+                if libraryScan != nil { page = .photos }
             } catch {
                 moving = false
                 startedAt = nil
                 diskBefore = nil
-                self.error = "Photos didn’t confirm removal. Check your library before retrying. \(error.localizedDescription)"
+                if error is PhotoLibrary.Submission {
+                    libraryScan = nil
+                    libraryPicks.removeAll()
+                    self.error = error.localizedDescription
+                } else {
+                    self.error = "Removal stopped before submission. Check the draft and current Photos access. \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -819,12 +893,20 @@ final class Workspace {
         guard !locked, rulesAreCurrent(), let goal = maintenance.cleanupGoal else { return }
         maintenance.refreshGoal()
         guard (maintenance.remainingGoal ?? 0) > 0 else { return }
+        maintenance.goalDownloads = nil
         runScan(.cloud) { [cloud, home = maintenance.home, cleanup = care?.cleanup, picks, explorerSelection] scanner, progress in
             let selected = Set(picks.values.flatMap { $0.keys } + explorerSelection.selected.map(\.url))
             return try cloud.scanForGoal(goal, home: home, cleanup: cleanup, selected: selected,
                                          ignoring: scanner.ignored, progress: progress)
         } receive: {
             self.maintenance.refreshGoal()
+            guard self.maintenance.remainingGoal != nil,
+                  self.maintenance.cleanupGoal?.start.date == $0.goalStart, self.rulesAreCurrent() else {
+                self.cloudReport = nil
+                self.error = "The goal, volume or exclusions changed. Check space and scan downloads again."
+                return
+            }
+            self.maintenance.goalDownloads = ($0.date, $0.total.eligible, $0.skipped)
             self.cloudReport = $0
         }
     }
@@ -984,7 +1066,13 @@ final class Workspace {
         }
         let checks = destination == .activity ? FileUseChecks() : nil
         fileChecks = checks
+        #if DEBUG
+        let observer = scanWorkerExited
+        #endif
         let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
+            #if DEBUG
+            defer { observer?() }
+            #endif
             var active = scanner
             if destination == .overview || destination == .space {
                 let buffer = OSAllocatedUnfairLock(initialState: CarePreviews())
@@ -1014,6 +1102,7 @@ final class Workspace {
             if stoppingSmartScan {
                 if let resuming { _ = await resuming.result }
                 await careFiles?.waitForWorker()
+                if let preparingPreview { stoppedPreview = await preparingPreview.value }
                 guard token == id else { return }
                 retrying = nil
                 finishScan()
@@ -1081,6 +1170,8 @@ final class Workspace {
         droppedOnResume = 0
         previewGroups = []
         previewSelection = PreviewSelection()
+        previewPosition = .init()
+        preparingPreview = nil
         recheckingPreview = false
         previewSpace = nil
         scanTask = nil
@@ -1105,6 +1196,16 @@ final class Workspace {
         scanTask?.cancel()
         deepControl?.setPaused(false)
         resuming?.cancel()
+        if busy == .overview, !deepChecks.isEmpty {
+            let marks = careFiles?.selection.picks ?? previewPicks
+            if !marks.isEmpty {
+                let position = careFiles?.currentPosition ?? previewPosition
+                let sections = careFiles?.sections ?? previewSections
+                preparingPreview = Task.detached(priority: .userInitiated) {
+                    CareDraft.Stopped(position: position, picks: marks, sections: sections)
+                }
+            }
+        }
         if manualScanID != nil {
             finishScan()
             protectionNotice = maintenance.protection.checkpoint == nil

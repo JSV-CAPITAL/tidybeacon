@@ -29,14 +29,19 @@ final class Maintenance {
             else { defaults.removeObject(forKey: "resumeDeepScan") }
         }
     }
+    // Keep only the dated estimate when returning from cloud review. Actions require a fresh scan.
+    var goalDownloads: (date: Date, bytes: Int64, skipped: Int)?
     var cleanupGoal: CleanupGoal? {
         didSet {
+            goalDownloads = nil
             if let cleanupGoal {
                 defaults.set(try? JSONEncoder().encode(cleanupGoal), forKey: "cleanupGoal")
             } else { defaults.removeObject(forKey: "cleanupGoal") }
         }
     }
-    var goalDisk: Disk?
+    var goalDisk: Disk? {
+        didSet { if remainingGoal == nil { goalDownloads = nil } }
+    }
     var remainingGoal: Int64? {
         cleanupGoal?.remaining(at: goalDisk?.reading, volume: goalDisk?.volume)
     }

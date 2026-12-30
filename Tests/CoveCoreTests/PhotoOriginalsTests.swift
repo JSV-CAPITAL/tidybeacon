@@ -20,14 +20,18 @@ final class PhotoOriginalsTests: XCTestCase {
         XCTAssertTrue(PhotoLibrary.Batch.positions(start: 0, count: 0).isEmpty)
     }
 
-    private func source(_ items: [Item]) throws -> PhotoIndex.Source {
+    private func preview() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
             bytesPerRow: 32, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
         context.setFillColor(gray: 0, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 16, height: 32))
-        let preview = try XCTUnwrap(context.makeImage())
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    private func source(_ items: [Item]) throws -> PhotoIndex.Source {
+        let preview = try preview()
         return { visit, _ in
             for item in items { try visit(item, preview) }
             return (0, 0)
@@ -243,5 +247,157 @@ final class PhotoOriginalsTests: XCTestCase {
         XCTAssertEqual(result.page.groups.first?.compactMap { $0.asset?.id }, ["first", "last"])
         let tail = try await index.page(id: result.id, filter: .init(), number: result.page.last, selected: [])
         XCTAssertEqual(tail.matches, ["3-9998", "3-9999"])
+    }
+
+    @MainActor func testRankingUsesWholeGroupsWithOneKeeperPerExactSetAndIgnoresUnchecked() async throws {
+        let items = [item("a"), item("b"), item("c"), item("d"),
+                     item("x", screen: true), item("y", screen: true), item("z", screen: true)]
+        let index = try PhotoIndex()
+        let result = try await index.advance(after: nil, batch: 1, source: source(items), recheck: { _ in [] }, read: { item in
+            switch item.id {
+            case "a", "b": Data(repeating: 1, count: 5)
+            case "c", "d": Data(repeating: 2, count: 10)
+            case "x": Data(repeating: 3, count: 30)
+            case "y": Data(repeating: 4, count: 20)
+            default: nil
+            }
+        })
+        XCTAssertEqual(result.page.groups.first?.first?.asset?.id, "x")
+        XCTAssertEqual(result.page.potential[.asset("x")], 20)
+        XCTAssertEqual(result.page.potential[.asset("a")], 15)
+        XCTAssertEqual(result.coverage.unchecked, 1)
+    }
+
+    @MainActor func testUncheckedCompanionCannotAuthorizeRemovalAndKeeperBytesAreRechecked() async throws {
+        let index = try PhotoIndex()
+        let group = [item("target"), item("unchecked"), item("keeper"), item("twin")]
+        let partial = try await index.advance(after: nil, batch: 1, source: source(group),
+            pass: .init(reads: 1), recheck: { _ in [] }, read: { _ in Data([1]) })
+        do {
+            _ = try await index.review(id: partial.id, selected: ["target"], recheck: { _ in [] })
+            XCTFail("An unchecked image alone cannot stand in for a keeper")
+        } catch PhotoLibrary.Problem.selection {}
+        let complete = try await index.advance(after: partial.id, batch: 1, source: nil,
+            recheck: { _ in [] }, read: { $0.id == "unchecked" ? nil : Data([2]) })
+        let page = try await index.review(id: complete.id, selected: ["target"], recheck: { _ in [] })
+        let reviewed = page.groups.flatMap { $0.compactMap(\.asset) }
+        XCTAssertEqual(reviewed.map(\.id), ["target", "keeper"])
+        do {
+            try await page.originals.verify(reviewed, selected: ["target"]) { $0.id == "target" ? Data([1]) : Data([3]) }
+            XCTFail("Changing a retained exact-set member must stop submission")
+        } catch PhotoLibrary.Problem.changed {}
+    }
+
+    @MainActor func testResumeRequiresUnchangedTargetsKeepersAndAccessEvenWhenPhotosReorder() async throws {
+        let original = [item("keeper"), item("extra"), item("watch"), item("stay", screen: true), item("take", screen: true)]
+        let first = try PhotoIndex()
+        let pass = try await first.advance(after: nil, batch: 1, source: source(original),
+                                           recheck: { _ in [] }, read: { _ in Data([1]) })
+        let marks = try await first.marks(id: pass.id, selected: ["extra", "take"], recheck: { _ in [] })
+        XCTAssertEqual(marks.count, 2)
+        for change in ["reorder", "changed", "access", "keeper", "Favorite", "Edited", "Live Photo", "unchecked"] {
+            let next = try PhotoIndex()
+            let items = original.reversed().compactMap { entry -> Item? in
+                if change == "keeper", entry.id == "keeper" { return nil }
+                if ["Favorite", "Edited", "Live Photo"].contains(change), entry.id == "extra" {
+                    return item("extra", protected: change)
+                }
+                return entry
+            }
+            let resumed = try await next.advance(after: nil, batch: 1, source: source(items),
+                recheck: { _ in [] }, read: { item in
+                    if item.id == "extra", change == "unchecked" { return nil }
+                    return Data([item.id == "extra" && change == "changed" ? 3 : 1])
+                })
+            let valid = try await next.restored(id: resumed.id, marks: marks, recheck: { items in
+                change == "access" && items.contains(where: { $0.id == "keeper" }) ? ["keeper"] : []
+            })
+            XCTAssertEqual(valid, change == "reorder" ? ["take", "extra"] : ["take"], change)
+        }
+        do {
+            _ = try await first.restored(id: pass.id, marks: marks, recheck: { _ in throw PhotoLibrary.Problem.access })
+            XCTFail("Access must still be available")
+        } catch PhotoLibrary.Problem.access {}
+    }
+
+    @MainActor func testPrivateDraftIsOptionalExpiresRejectsStaleWritesAndFencesUncertainBatch() async throws {
+        let home = try fixture()
+        let support = home.appending(path: "Library/Application Support")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let scanner = CoveCore.Scanner(home: home)
+        let url = support.appending(path: "DiskCove/PhotoDraft.json")
+        let index = try PhotoIndex()
+        let target = "secret-original.jpg"
+        let preview = try await index.advance(after: nil, batch: 1, source: source([item("private-keeper"), item(target)]),
+                                               recheck: { _ in [] }, read: { _ in Data([1]) })
+        let marks = try await index.marks(id: preview.id, selected: [target], recheck: { _ in [] })
+        try scanner.excludeSubmittedPhotos([target], session: UUID(), filter: .init(), page: 0, examined: 2, checked: 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        var filter = PhotoFilter()
+        filter.confidence = .exact
+        filter.minimumMiB = 10
+        let record = PhotoDraft.Record(session: UUID(), saved: .now, dates: nil, examined: 10_001, checked: 531,
+                                       filter: filter, page: 3, marks: marks, excluded: [])
+        let saved = try scanner.writePhotoDraft(record, replacing: nil)
+        let json = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(json.contains(target))
+        XCTAssertFalse(json.contains("private-keeper"))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int, 0o600)
+        let fresh = CoveCore.Scanner(home: home)
+        let draft = try XCTUnwrap(fresh.readPhotoDraft())
+        XCTAssertEqual(draft.record.filter, filter)
+        XCTAssertEqual(draft.record.page, 3)
+        XCTAssertEqual(draft.count, 1)
+        try scanner.excludeSubmittedPhotos([target], session: draft.id, filter: filter, page: 2, examined: 10_001, checked: 532)
+        let uncertain = try XCTUnwrap(fresh.readPhotoDraft())
+        XCTAssertEqual(uncertain.record.page, 2)
+        XCTAssertEqual(uncertain.count, 0)
+        XCTAssertEqual(uncertain.record.excluded, [PhotoDraft.key(target)])
+        XCTAssertThrowsError(try fresh.excludeSubmittedPhotos([target], session: draft.id, filter: filter,
+                                                             page: 2, examined: 10_001, checked: 532))
+        XCTAssertThrowsError(try fresh.writePhotoDraft(record, replacing: saved))
+        var invalid = uncertain.record
+        invalid.marks = marks
+        XCTAssertThrowsError(try fresh.writePhotoDraft(invalid, replacing: uncertain))
+        XCTAssertNotNil(try fresh.readPhotoDraft(now: saved.expires - 1))
+        XCTAssertNil(try fresh.readPhotoDraft(now: saved.expires))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try Data("corrupt".utf8).write(to: url)
+        XCTAssertThrowsError(try fresh.readPhotoDraft())
+        XCTAssertThrowsError(try fresh.excludeSubmittedPhotos([target], session: draft.id, filter: filter, page: 0, examined: 2, checked: 2))
+        try await fresh.forgetPhotoDraft(nil)
+        XCTAssertNil(try fresh.readPhotoDraft())
+    }
+
+    @MainActor func testContinueAfterFiveHundredRequiresANewReviewAndRetainsLastCopy() async throws {
+        let index = try PhotoIndex()
+        let photo = try preview()
+        let items = (0..<502).map { item("image-\($0)") }
+        var batch = try await index.advance(after: nil, batch: 1, source: source(items),
+                                            recheck: { _ in [] }, read: { _ in Data([42]) })
+        batch = try await index.advance(after: batch.id, batch: 1, source: nil,
+                                         recheck: { _ in [] }, read: { _ in Data([42]) })
+        XCTAssertEqual(batch.coverage.checked, items.count)
+        let ids = Set(items.prefix(500).map(\.id))
+        let confirmed = try await index.review(id: batch.id, selected: ids, recheck: { _ in [] })
+        XCTAssertEqual(confirmed.matches, ids)
+        let after = try await index.continuing(id: batch.id, removed: ids, filter: .init(), number: 4,
+                                              recheck: { _ in [] }, preview: { _ in photo })
+        XCTAssertTrue(after.selected.isEmpty)
+        XCTAssertEqual(after.page.number, 0)
+        XCTAssertEqual(after.coverage.exactImages, 2)
+        XCTAssertEqual(after.page.matches, ["image-500", "image-501"])
+        for staleID in [batch.id, after.id] {
+            do {
+                _ = try await index.review(id: staleID, selected: ids, recheck: { _ in [] })
+                XCTFail("A previous batch must not be replayed")
+            } catch PhotoLibrary.Problem.changed {}
+        }
+        let fresh = try await index.review(id: after.id, selected: ["image-501"], recheck: { _ in [] })
+        XCTAssertTrue(fresh.originals.mustKeep("image-500", selected: fresh.matches))
+        let end = try await index.continuing(id: after.id, removed: fresh.matches, filter: .init(), number: 0,
+                                             recheck: { _ in [] }, preview: { _ in photo })
+        XCTAssertEqual(end.coverage.groups, 0)
+        XCTAssertTrue(end.page.groups.isEmpty)
     }
 }

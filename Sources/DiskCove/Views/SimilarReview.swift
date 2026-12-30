@@ -146,7 +146,9 @@ struct PhotoGallery: View {
             }.font(.callout)
             if let originals {
                 let spanning = group.first?.batchNumber != group.last?.batchNumber
-                Text(originals.label(group) + (spanning ? " · Across batches" : ""))
+                let potential = group.first.flatMap { workspace.libraryScan?.page.potential[$0.id] } ?? 0
+                Text(originals.label(group) + (spanning ? " · Across batches" : "") +
+                     (potential > 0 ? " · Up to \(bytes(potential)) of media across the group" : ""))
                     .font(.callout.weight(.medium)).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 12)], alignment: .leading, spacing: 12) {

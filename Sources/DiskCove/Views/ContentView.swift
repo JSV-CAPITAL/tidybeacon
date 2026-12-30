@@ -23,6 +23,7 @@ struct ContentView: View {
                 } else {
                     switch workspace.page {
                     case .overview:
+                        if workspace.stoppedPreviewCount > 0 { StoppedCareReview(workspace: workspace) }
                         if let report = workspace.care, workspace.showingSummary {
                             CareSummary(workspace: workspace, report: report, metrics: metrics).id(report.date)
                         } else { Overview(workspace: workspace, metrics: metrics) }
@@ -42,7 +43,7 @@ struct ContentView: View {
                     case .privacy: PrivacyReview(workspace: workspace)
                     case .uninstaller: Uninstaller(workspace: workspace)
                     case .developer: DeveloperStorage(workspace: workspace, trends: metrics.trends)
-                    case .activity: Activity(workspace: workspace)
+                    case .activity: Activity(workspace: workspace, reserve: metrics.health.reserve)
                     case .ignored: IgnoreReview(workspace: workspace)
                     case .mail: MailReview(workspace: workspace)
                     case .trash: TrashReview(workspace: workspace)
@@ -73,7 +74,10 @@ struct ContentView: View {
             workspace.removals.start(workspace: workspace)
             workspace.maintenance.start(workspace: workspace, metrics: metrics)
         }
-        .task { _ = try? await workspace.scanner.careDraft() }
+        .task {
+            _ = try? await workspace.scanner.careDraft()
+            _ = try? await workspace.scanner.photoDraft()
+        }
         .onChange(of: scenePhase) { if scenePhase == .active { metrics.refresh() } }
         .onChange(of: workspace.moving) { if !workspace.moving { metrics.refresh() } }
         .onChange(of: workspace.page) { workspace.scanNotice = nil }
@@ -85,7 +89,12 @@ struct ContentView: View {
                 LibraryConfirmation(workspace: workspace, scan: scan, review: review)
             }
         }
-        .sheet(isPresented: $workspace.settingGoal) {
+        .onChange(of: metrics.updated) {
+            if workspace.settingGoal || workspace.maintenance.cleanupGoal != nil {
+                workspace.maintenance.goalDisk = metrics.disk
+            }
+        }
+        .sheet(isPresented: $workspace.settingGoal, onDismiss: { workspace.planningDrop = nil }) {
             CleanupGoalEditor(workspace: workspace, metrics: metrics)
         }
         .sheet(isPresented: $beaconUpdates.showing) {
@@ -133,7 +142,7 @@ struct ContentView: View {
         return HStack(spacing: 12) {
             Image(systemName: notice.cancelled ? "stop.circle" : "checkmark.circle.fill")
                 .foregroundStyle(notice.cancelled ? Color.secondary : .teal).accessibilityHidden(true)
-            Text(notice.cancelled ? "Scan cancelled. No files changed." : "\(title) finished")
+            Text(notice.cancelled ? "Scan stopped. No files changed." : "\(title) finished")
                 .font(.headline).lineLimit(1)
             if !notice.cancelled {
                 Button("View Results") { workspace.showResults(notice.page) }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CleanupGoalStatus: View {
     let workspace: Workspace
+    let reserve: StorageReserve
     private var maintenance: Maintenance { workspace.maintenance }
 
     var body: some View {
@@ -15,18 +16,40 @@ struct CleanupGoalStatus: View {
                             .font(.headline)
                         Text("Free space · \(bytes(goal.start.free)) at start → \(bytes(disk.available)) now · \(bytes(goal.targetFree)) target")
                             .foregroundStyle(.secondary).monospacedDigit()
+                        if disk.available < reserve.bytes {
+                            Text("\(bytes(reserve.bytes - disk.available)) below your \(reserve.label) reserve. Review Trash receipts or local cloud downloads.")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("\(reserve.label) reserve met.").foregroundStyle(.secondary)
+                        }
                     } else {
                         Text("Cleanup goal paused").font(.headline)
                         Text("The original volume reading can’t be compared.").foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
+                Button("Check Space") { maintenance.refreshGoal() }
                 Button(maintenance.remainingGoal == 0 ? "Review Goal…" : "Continue Goal…") {
                     workspace.settingGoal = true
                 }
             }
             .font(.callout).padding(12).panel(12).disabled(workspace.locked)
             .onAppear { maintenance.refreshGoal() }
+        }
+    }
+}
+
+struct ReceiptEstimate: View {
+    let held: HeldInTrash?
+
+    var body: some View {
+        if let held {
+            VStack(alignment: .leading) {
+                Text("Verified in Trash · \(bytes(held.sinceStart)) since starting · \(bytes(held.earlier)) earlier")
+                if held.skipped > 0 { Text("\(held.skipped) unverified receipts excluded.").foregroundStyle(.secondary) }
+            }.monospacedDigit()
+        } else {
+            Text("Trash estimate unavailable")
         }
     }
 }
@@ -41,19 +64,24 @@ struct CleanupGoalEditor: View {
     @State private var replaceSelection = false
     @State private var changed = false
     @State private var revision = 0
+    private enum Mode { case saved, recovery, custom }
+    @State private var mode = Mode.custom
+    @State private var targetChanged = false
 
     private var maintenance: Maintenance { workspace.maintenance }
     private var saved: CleanupGoal? { maintenance.cleanupGoal }
-    private var target: Int64? { SmartCleanup.target(amount, gigabytes: gigabytes) }
-    private var existing: Bool { saved != nil && target == saved?.amount }
-    private var shortfall: Int64? {
+    private var existing: Bool { mode == .saved && saved != nil }
+    private var recovery: CleanupGoal? {
         guard let disk = maintenance.goalDisk else { return nil }
-        return metrics.health.reserve.shortfall(free: disk.available, total: disk.total)
+        return metrics.health.reserve.recoveryGoal(at: disk.reading, volume: disk.volume,
+            live: metrics.trends.rapid, background: workspace.planningDrop)
     }
-
-    private var recentLoss: Int64? {
-        guard let disk = maintenance.goalDisk else { return nil }
-        return metrics.trends.rapid?.restoreAmount(at: disk.reading, volume: disk.volume)
+    private var target: Int64? {
+        switch mode {
+        case .saved: saved?.amount
+        case .recovery: recovery?.amount
+        case .custom: SmartCleanup.target(amount, gigabytes: gigabytes)
+        }
     }
 
     private var issue: String? {
@@ -61,7 +89,9 @@ struct CleanupGoalEditor: View {
               saved == nil || maintenance.remainingGoal != nil else {
             return "The original volume or capacity can’t be verified. Check again or remove the goal to start over."
         }
-        guard let target else { return "Enter a positive whole number." }
+        guard let target else {
+            return mode == .recovery ? "The warning is no longer current. Check space or choose a custom goal." : "Enter a positive whole number."
+        }
         if !existing && target > disk.total - disk.available { return "That exceeds the space currently used on this volume." }
         return nil
     }
@@ -74,6 +104,7 @@ struct CleanupGoalEditor: View {
                 Button("Check Again") {
                     maintenance.refreshGoal()
                     changed = false
+                    targetChanged = false
                     revision += 1
                 }
             }
@@ -85,6 +116,10 @@ struct CleanupGoalEditor: View {
                     .accessibilityLabel("Measured free-space progress")
                 Text("Started \(saved.start.date.formatted()) with \(bytes(saved.start.free)) free. Target \(bytes(saved.targetFree)). Free space reflects all disk activity.")
                     .font(.callout).foregroundStyle(.secondary)
+                if let estimate = maintenance.goalDownloads {
+                    Text("Eligible iCloud downloads · \(bytes(estimate.bytes)) at \(estimate.date.formatted()) · \(estimate.skipped) skipped. Check again to review.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             if checking, let saved, let remaining = maintenance.remainingGoal, remaining > 0 {
                 options(saved, remaining: remaining)
@@ -95,32 +130,44 @@ struct CleanupGoalEditor: View {
         }.padding(22).frame(width: 574)
         .onAppear {
             maintenance.refreshGoal()
-            if let value = saved?.amount ?? shortfall ?? recentLoss { set(value) }
+            mode = saved != nil ? .saved : recovery != nil ? .recovery : .custom
         }
     }
 
     @ViewBuilder private var editor: some View {
-        Text("How much extra space would you like?").font(.headline)
-        HStack {
-            TextField("Amount", text: $amount).frame(width: 90).monospacedDigit()
-            Picker("Unit", selection: $gigabytes) {
-                Text("MB").tag(false)
-                Text("GB").tag(true)
-            }.labelsHidden().frame(width: 76)
-            Spacer()
-            ForEach([5, 10, 30, 50], id: \.self) { value in
-                Button("\(value) GB") { gigabytes = true; amount = String(value) }
+        if let disk = maintenance.goalDisk {
+            let reserve = metrics.health.reserve
+            Text("\(bytes(disk.available)) free · \(reserve.label) reserve · " +
+                 (disk.available >= reserve.bytes ? "Reserve met" : "\(bytes(reserve.bytes - disk.available)) below reserve"))
+                .font(.headline).monospacedDigit()
+        }
+        Picker("Free-space goal", selection: $mode) {
+            if saved != nil { Text("Continue saved goal").tag(Mode.saved) }
+            if recovery != nil || mode == .recovery {
+                Text(recovery?.targetFree == metrics.health.reserve.bytes ? "Reach reserve" : "Restore headroom").tag(Mode.recovery)
             }
+            Text("Custom").tag(Mode.custom)
+        }.pickerStyle(.segmented)
+        if mode == .custom {
+            HStack {
+                TextField("Extra space", text: $amount).frame(width: 90).monospacedDigit()
+                Picker("Unit", selection: $gigabytes) {
+                    Text("MB").tag(false)
+                    Text("GB").tag(true)
+                }.labelsHidden().frame(width: 76)
+                Spacer()
+                ForEach([5, 10, 30, 50], id: \.self) { value in
+                    Button("\(value) GB") { gigabytes = true; amount = String(value) }
+                }
+            }
+        } else if mode == .recovery, let plan = recovery {
+            Text("Aim for \(bytes(plan.targetFree)) free · \(bytes(plan.amount)) to go. " +
+                 (plan.targetFree == metrics.health.reserve.bytes ? "This targets the configured reserve." :
+                  "This restores the measured level before the drop. Future writes may change the gap."))
         }
+        if targetChanged { Text("The disk reading changed. Review the updated target and try again.").foregroundStyle(.orange) }
         if let issue { Text(issue).foregroundStyle(.orange) }
-        if let shortfall {
-            Button("Reach \(metrics.health.reserve.label) reserve · add \(bytes(shortfall))") { set(shortfall) }.buttonStyle(.link)
-        } else if let recentLoss {
-            Button("Replace the recent drop · add \(bytes(recentLoss))") { set(recentLoss) }.buttonStyle(.link)
-            Text("Based on measured loss, rounded up to whole MB. Future writes can change your free space.")
-                .font(.callout).foregroundStyle(.secondary)
-        }
-        Text(saved != nil && !existing ? "Changing the amount starts a new goal from the current free space." :
+        Text(saved != nil && !existing ? "Continuing with this choice replaces the saved goal using current free space." :
                 "The goal and starting volume reading stay on this Mac across launches. Selections aren’t saved. Files in Trash still occupy space.")
             .foregroundStyle(.secondary)
         if !existing || maintenance.remainingGoal != 0 {
@@ -135,9 +182,9 @@ struct CleanupGoalEditor: View {
                     workspace.scanGoalDownloads()
                 }.disabled(issue != nil || workspace.locked)
             }
-            Text("Build a unified plan with a fresh Smart Scan. Review caches, installers, Xcode data, duplicates and large or old files together. Scan Options controls folders, Advanced Cleanup, Mail and online checks.")
+            Text("Build a unified plan with a fresh Smart Scan. Scan Options controls folders, Mail, Advanced Cleanup and online checks.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("Quick Options checks common caches, Xcode, Downloads installers and Trash receipts separately. Nothing is selected or moved.")
+            Text("Quick Options checks caches, Xcode, installers and Trash receipts. Nothing is selected or moved.")
                 .font(.callout).foregroundStyle(.secondary)
             Text("Check Cloud Downloads scans file details in recognized drives on this volume. Review iCloud downloads here and other providers in Finder. macOS may request access.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -181,18 +228,21 @@ struct CleanupGoalEditor: View {
         workspace.startSmartScan(replacingSelection: true, openPlanner: true)
     }
 
-    private func set(_ value: Int64) {
-        gigabytes = value.isMultiple(of: 1_000_000_000)
-        amount = String(value / (gigabytes ? 1_000_000_000 : 1_000_000))
-    }
-
     private func save() -> Bool {
+        let proposed = recovery
+        let originalVolume = maintenance.goalDisk?.volume
         maintenance.refreshGoal()
+        guard originalVolume == maintenance.goalDisk?.volume,
+              mode != .recovery || proposed?.targetFree == recovery?.targetFree else {
+            targetChanged = true
+            return false
+        }
         guard !workspace.locked, issue == nil, let target else { return false }
         if !existing {
             guard let goal = CleanupGoal(amount: target, start: maintenance.goalDisk?.reading,
                                          volume: maintenance.goalDisk?.volume) else { return false }
             maintenance.cleanupGoal = goal
+            mode = .saved
         }
         return maintenance.remainingGoal != 0
     }
@@ -206,9 +256,9 @@ struct CleanupGoalEditor: View {
         }) { result in
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(result.inTrash.map { "\(bytes($0)) verified in Trash since starting" } ?? "Trash estimate unavailable")
+                    ReceiptEstimate(held: result.inTrash)
                     Spacer()
-                    if let held = result.inTrash, held > 0 {
+                    if result.inTrash?.hasReceipts == true {
                         Button("Review Receipts") {
                             dismiss()
                             workspace.page = .activity

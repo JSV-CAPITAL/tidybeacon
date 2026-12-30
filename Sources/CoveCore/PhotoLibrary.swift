@@ -28,13 +28,20 @@ public enum PhotoLibrary {
         }
     }
 
+    public enum Submission: LocalizedError {
+        case uncertain
+        public var errorDescription: String? {
+            "Photos didn’t confirm the change. Check Photos and Recently Deleted. This batch won’t be replayed."
+        }
+    }
+
     enum Problem: LocalizedError {
         case access, selection, changed
 
         var errorDescription: String? {
             switch self {
             case .access: "Photos access is unavailable. Check System Settings → Privacy & Security → Photos."
-            case .selection: "Select only eligible photos and keep at least one image in every group."
+            case .selection: "Select only eligible photos. Keep a checked original in each group and each exact set. Check more originals if needed."
             case .changed: "A photo changed, is unavailable or no longer matches a retained image. Scan Photos again."
             }
         }
@@ -147,7 +154,7 @@ public enum PhotoLibrary {
         }
     }
 
-    static func scan(_ batch: Batch, visit: (Item, CGImage) throws -> Void, progress: (Int, Int) -> Void) throws
+    static func scan(_ batch: Batch, excluding: Set<Data>, visit: (Item, CGImage) throws -> Void, progress: (Int, Int) -> Void) throws
         -> (unsupported: Int, unavailable: Int) {
         var fresh = [String: PHAsset]()
         var unsupported = 0
@@ -173,6 +180,7 @@ public enum PhotoLibrary {
             }
             try autoreleasepool {
                 let saved = batch.assets.object(at: index)
+                if !excluding.isEmpty && excluding.contains(PhotoDraft.key(saved.localIdentifier)) { return }
                 guard let asset = fresh[saved.localIdentifier], asset.creationDate == saved.creationDate,
                       asset.modificationDate == saved.modificationDate, let item = snapshot(asset)
                 else { unsupported += 1; return }
@@ -317,7 +325,8 @@ public enum PhotoLibrary {
     }
 
     /// The caller must present the full selection and sync warning before requesting this Photos change.
-    static func delete(groups: [[Item]], selected: Set<String>, originals: PhotoOriginals, limited: Bool) async throws {
+    static func delete(groups: [[Item]], selected: Set<String>, originals: PhotoOriginals, limited: Bool,
+                       beforeSubmit: @Sendable () throws -> Void) async throws {
         let touched = try review(groups: groups, selected: selected)
         let items = touched.flatMap { $0 }
         guard try limitedAccess() == limited else { throw Problem.access }
@@ -326,13 +335,16 @@ public enum PhotoLibrary {
             assets[item.id].flatMap { image($0, size: 128) }
         }
         try await originals.verify(items, selected: selected, read: original)
+        try beforeSubmit()
         // Re-fetch keepers as well as deletion targets after the potentially long image checks.
         let fresh = try current(items)
         let targets = selected.compactMap { fresh[$0] }
         guard targets.count == selected.count, try limitedAccess() == limited else { throw Problem.changed }
         try Task.checkCancellation()
-        try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(targets as NSArray)
-        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(targets as NSArray)
+            }
+        } catch { throw Submission.uncertain }
     }
 }

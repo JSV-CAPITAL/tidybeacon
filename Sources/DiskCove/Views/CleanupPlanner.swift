@@ -27,13 +27,14 @@ struct PlannerPanel: View {
             }
             if let goal, goal > 0 {
                 HStack {
-                    Text("\(bytes(goal)) still needed · \(bytes(picked)) selected").fontWeight(.medium)
+                    Text("\(bytes(goal)) still needed").fontWeight(.medium)
                     Spacer()
-                    Text(picked >= goal ? "Estimate covers goal" : "\(bytes(goal - picked)) estimate gap")
-                        .foregroundStyle(Color.ocean)
+                    Text("\(bytes(picked)) selected for Trash · still occupies space")
                 }.monospacedDigit()
-                ProgressView(value: Double(min(picked, goal)), total: Double(goal))
-                    .accessibilityLabel("Estimated selection toward remaining goal")
+                if let saved = workspace.maintenance.cleanupGoal {
+                    ProgressView(value: Double(max(0, saved.amount - goal)), total: Double(saved.amount))
+                        .accessibilityLabel("Measured free-space progress")
+                }
                 Text("Unselected · \(bytes(available)) recommended · \(bytes(review.manual)) for manual review")
                 if !review.rebuildOptions.isEmpty {
                     rebuildOptions(gap: goal - picked - available)
@@ -44,13 +45,15 @@ struct PlannerPanel: View {
                          : "Even all Trash candidates fall \(bytes(review.shortfall)) short. Adjust Scan Options or check cloud downloads.")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                if picked < goal {
-                    HStack {
-                        Button("Check Cloud Downloads") { workspace.scanGoalDownloads() }.disabled(workspace.locked)
-                        Text("Scan metadata separately. Review local downloads while keeping cloud originals.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Check Cloud Downloads") { workspace.scanGoalDownloads() }.disabled(workspace.locked)
+                    if let estimate = workspace.maintenance.goalDownloads {
+                        Text("\(bytes(estimate.bytes)) eligible iCloud downloads at \(estimate.date.formatted()) · \(estimate.skipped) skipped. Recheck to review.")
+                    } else {
+                        Text("Local iCloud downloads unchecked. Review separately while keeping originals.")
+                            .foregroundStyle(.secondary)
                     }
-                }
+                }.fixedSize(horizontal: false, vertical: true)
                 receipts
             }
             HStack(spacing: 16) {
@@ -73,7 +76,7 @@ struct PlannerPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text(review.recommended > 0
-                 ? "After adding all recommended items, you’d still need \(bytes(gap))"
+                 ? "Recommended items leave a \(bytes(gap)) gap in the selection estimate"
                  : "Rebuildable folders to review for the remaining \(bytes(gap))")
                 .fontWeight(.semibold)
             ForEach(review.rebuildOptions) { option in
@@ -88,7 +91,7 @@ struct PlannerPanel: View {
                     }.foregroundStyle(.secondary)
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(item.bytes >= gap ? "Covers this gap" : "\(bytes(gap - item.bytes)) still needed")
+                        Text(item.bytes >= gap ? "Meets selection estimate" : "\(bytes(gap - item.bytes)) below estimate")
                         Button("Add \(bytes(item.bytes)) to Plan") {
                             workspace.maintenance.refreshGoal()
                             guard let goal, goal > review.selected + review.recommended,
@@ -112,10 +115,10 @@ struct PlannerPanel: View {
             HStack {
                 if receiptCheck > 0 || care.options.includeTrash {
                     Inspection(title: "Checking receipts…", load: { [inventory = workspace.trashInventory, ignored = workspace.ignored] in
-                        try inventory.verifiedBytes(since: saved.start.date, history: history, ignoring: ignored)
+                        try inventory.heldInTrash(since: saved.start.date, history: history, ignoring: ignored)
                     }) { result in
-                        Text(result.map { "\(bytes($0)) verified in Trash since goal start" } ?? "Trash estimate unavailable")
-                        if let held = result, held > 0 {
+                        ReceiptEstimate(held: result)
+                        if result?.hasReceipts == true {
                             Button("Review Receipts") {
                                 workspace.page = .activity
                                 workspace.showingRecovery = true
@@ -127,7 +130,9 @@ struct PlannerPanel: View {
                         .buttonStyle(.link).disabled(workspace.locked)
                 }
                 Spacer()
-                Text("Trash still occupies space.").foregroundStyle(.secondary)
+                if receiptCheck == 0 && !care.options.includeTrash {
+                    Text("Trash still occupies space.").foregroundStyle(.secondary)
+                }
             }.id(saved.start.date)
         }
     }
@@ -136,7 +141,7 @@ struct PlannerPanel: View {
         if goal == 0 { return "Free-space goal reached. Review any remaining selections before acting." }
         if workspace.maintenance.cleanupGoal != nil && goal == nil { return "Goal paused. Check the original volume before continuing." }
         if let goal, picked >= goal {
-            return "This is an estimate. Files in Trash still use space. Check the measured change in Activity."
+            return "Enough files selected for review. Only measured free space advances the goal. Check Trash receipts or review cloud downloads."
         }
         if available > 0 {
             return "Start with \(bytes(available)) of old caches and logs. Selecting adds whole files, largest first."

@@ -20,7 +20,7 @@ final class CleanupSessionTests: XCTestCase {
         return ActivityRecord(.trash, title: name, bytes: 8192, receipt: receipt, date: date)
     }
 
-    func testGoalsMeasureOnlyVerifiedReceiptsSinceStarting() async throws {
+    func testVerifiedReceiptsSeparateEarlierTrashAndNeverAdvanceGoal() async throws {
         let home = try fixture()
         let started = Date.now - 10
         let old = try move("old", home: home, date: started - 100)
@@ -31,11 +31,22 @@ final class CleanupSessionTests: XCTestCase {
         let receipt = try XCTUnwrap(recent.recovery)
         let inventory = TrashInventory(home: home, mounts: [])
         let bytes = try XCTUnwrap(FileItem.capture(receipt.trashed)).allocated
-        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history, ignoring: .init()), bytes)
-        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history,
-                                                  ignoring: .init(paths: [receipt.original.path])), 0)
+        let held = try XCTUnwrap(inventory.heldInTrash(since: started, history: history, ignoring: .init()))
+        XCTAssertEqual(held.sinceStart, bytes)
+        XCTAssertEqual(held.earlier, try XCTUnwrap(FileItem.capture(try XCTUnwrap(old.recovery).trashed)).allocated)
+        XCTAssertEqual(held.skipped, 0)
+        let ignored = try inventory.heldInTrash(since: started, history: history, ignoring: .init(paths: [receipt.original.path]))
+        XCTAssertEqual(ignored?.sinceStart, 0)
+        XCTAssertEqual(ignored?.skipped, 1)
+        let volume = UUID()
+        let point = StorageTrend.Point(available: 1_000_000, total: 90_000_000_000, date: started)
+        let goal = try XCTUnwrap(CleanupGoal(amount: bytes, start: point, volume: volume))
+        XCTAssertEqual(goal.remaining(at: point, volume: volume), bytes)
         try Data("replacement".utf8).write(to: receipt.trashed, options: .atomic)
-        XCTAssertEqual(try inventory.verifiedBytes(since: started, history: history, ignoring: .init()), 0)
+        let changed = try inventory.heldInTrash(since: started, history: history, ignoring: .init())
+        XCTAssertEqual(changed?.sinceStart, 0)
+        XCTAssertEqual(changed?.earlier, held.earlier)
+        XCTAssertEqual(changed?.skipped, 1)
     }
 
     func testReviewCoversOnlyRecordedSessionAndSuccessfulDeletionRetiresReceipt() async throws {

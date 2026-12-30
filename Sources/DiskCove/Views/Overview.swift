@@ -14,10 +14,10 @@ struct Overview: View {
                 VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                     banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
                     CareDraftBanner(workspace: workspace)
-                    if workspace.maintenance.resumeDeepScan && workspace.care?.options.isQuick != true {
+                    if workspace.stoppedPreviewCount == 0 && workspace.maintenance.resumeDeepScan && workspace.care?.options.isQuick != true {
                         DeepScanPrompt(workspace: workspace, resuming: true)
                     }
-                    CleanupGoalStatus(workspace: workspace)
+                    CleanupGoalStatus(workspace: workspace, reserve: metrics.health.reserve)
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Recommended next").font(.headline)

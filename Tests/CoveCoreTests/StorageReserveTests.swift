@@ -45,6 +45,25 @@ final class StorageReserveTests: XCTestCase {
         XCTAssertFalse(check(61 * gb, legacy))
     }
 
+    func testReservePlanTracksObservedGapWithConcurrentWritesAndExactBinaryBoundary() throws {
+        func reading(_ bytes: Int64) -> StorageTrend.Point? {
+            .init(available: bytes, total: 500 * gb, date: start + 70)
+        }
+        let live = try XCTUnwrap(pace([100, 99, 98, 97]).warning)
+        let now = start + 70
+        let first = try XCTUnwrap(reserve.recoveryGoal(at: reading(96 * gb), volume: volume, live: live, now: now))
+        XCTAssertEqual(first.targetFree, 100 * gb)
+        XCTAssertNil(reserve.recoveryGoal(at: reading(96 * gb), volume: UUID(), live: live, now: now))
+        XCTAssertNil(reserve.recoveryGoal(at: reading(96 * gb), volume: volume, live: live, now: now + 46))
+        XCTAssertNil(reserve.recoveryGoal(at: reading(101 * gb), volume: volume, live: live, now: now))
+        let below = try XCTUnwrap(reserve.recoveryGoal(at: reading(reserve.bytes - 1), volume: volume, live: live, now: now))
+        XCTAssertEqual(below.amount, 1)
+        XCTAssertEqual(below.remaining(at: reading(reserve.bytes - gb), volume: volume), gb)
+        XCTAssertEqual(below.remaining(at: reading(reserve.bytes), volume: volume), 0)
+        XCTAssertNil(below.remaining(at: reading(reserve.bytes), volume: UUID()))
+        XCTAssertNil(reserve.recoveryGoal(at: reading(reserve.bytes), volume: volume, now: now))
+    }
+
     func testSustainedLossOffersMeasuredAmountOnlyOnCurrentVolume() throws {
         var rapid = pace([100, 99, 98, 97])
         let warning = try XCTUnwrap(rapid.warning)

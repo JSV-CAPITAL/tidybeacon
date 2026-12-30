@@ -201,8 +201,6 @@ struct CareFileReview: View {
     @State private var confirmingSave = false
     @State private var previous: CareDraft?
     @State private var savedUntil: Date?
-    @Environment(\.dismiss) private var dismiss
-
     private var selection: Workspace.PreviewSelection { review.selection }
     private var ready: Bool {
         review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan
@@ -228,14 +226,14 @@ struct CareFileReview: View {
             }
             if review.date == nil {
                 HStack {
-                    Text(workspace.stoppingSmartScan ? "Stopping scan…" : workspace.recheckingPreview ? "Rechecking marked files…"
+                    Text(workspace.stoppingSmartScan ? "Stopping safely… Keeping your early marks in memory." : workspace.recheckingPreview ? "Rechecking marked files…"
                         : workspace.deepPaused ? "Scan paused. Resume after closing this review."
-                        : "Scanning · Results may change. All marks will be checked again.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        : "Scanning · Close keeps your marks and lets the scan continue.")
+                        .font(.callout).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)
                     Spacer()
-                    Button(workspace.stoppingSmartScan ? "Stopping…" : "Cancel Scan") { workspace.cancel() }
+                    Button(workspace.stoppingSmartScan ? "Stopping…" : "Stop Scan") { workspace.cancel() }
                         .disabled(workspace.stoppingSmartScan)
-                        .help("Stop the scan and discard early choices.")
+                        .help("Keep the latest early marks in memory until you quit. Resume runs fresh checks.")
                 }
             } else if let notice = review.notice ?? workspace.previewNotice {
                 Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -276,7 +274,9 @@ struct CareFileReview: View {
                 Spacer()
             }
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(workspace.stoppingSmartScan)
+                Button("Discard Changes") { workspace.closeCareFiles(review, discarding: true) }
+                    .disabled(workspace.stoppingSmartScan)
+                    .help("Close without keeping edits made here. A running scan continues.")
                 Button("Save Draft…") { save(confirm: false) }.disabled(!ready)
                 if saving { ProgressView().controlSize(.small) }
                 if let savedUntil {
@@ -284,13 +284,13 @@ struct CareFileReview: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Keep Selection") {
-                    if review.hiddenCount > 0 { confirmHidden = true } else { workspace.applyCareFiles(review) }
+                Button(review.date == nil ? "Close Review" : "Keep Selection") {
+                    if review.hiddenCount > 0 { confirmHidden = true } else { keepSelection() }
                 }.buttonStyle(.borderedProminent).disabled(!ready)
             }
         }
         .frame(width: 742, height: 498).padding(20)
-        .interactiveDismissDisabled(saving || workspace.stoppingSmartScan)
+        .interactiveDismissDisabled()
         .disabled(saving)
         .alert(previous == nil ? "Save this review for seven days?" : "Replace the saved Smart Care review?",
                isPresented: $confirmingSave) {
@@ -301,7 +301,7 @@ struct CareFileReview: View {
         }
         .alert("Keep marks outside this filter?", isPresented: $confirmHidden) {
             Button("Cancel", role: .cancel) {}
-            Button("Keep All Marks") { workspace.applyCareFiles(review) }
+            Button("Keep All Marks") { keepSelection() }
         } message: {
             Text("\(review.hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
         }
@@ -313,6 +313,11 @@ struct CareFileReview: View {
 
     private var request: Request {
         Request(filter: review.filter, date: review.date, paused: workspace.deepPaused)
+    }
+
+    private func keepSelection() {
+        if review.date == nil { workspace.closeCareFiles(review) }
+        else { workspace.applyCareFiles(review) }
     }
 
     private var protectionNotes: some View {
@@ -426,6 +431,38 @@ struct CareFileReview: View {
             } while true
         } catch is CancellationError {
         } catch { issue = error.localizedDescription }
+    }
+}
+
+struct StoppedCareReview: View {
+    let workspace: Workspace
+    @State private var resume = false
+    @State private var discard = false
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("Stopped scan · \(workspace.stoppedPreviewCount) early marks", systemImage: "stop.circle").font(.headline)
+                Text("Kept in memory until you quit or stop another scan with marks.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Discard…") { discard = true }
+            Button("Resume Review…") { resume = true }.buttonStyle(.borderedProminent)
+        }
+        .padding(12).panel(12).padding(.bottom, 10).disabled(workspace.locked)
+        .alert("Recheck early marks?", isPresented: $resume) {
+            Button("Cancel", role: .cancel) {}
+            Button("Scan Again & Review") { workspace.resumeStoppedPreview() }
+        } message: {
+            Text("A new local scan checks files, retained copies and current exclusions. On success it replaces your previous results and selections. Review marks before confirming cleanup. No online update checks will run.")
+        }
+        .alert("Discard early marks?", isPresented: $discard) {
+            Button("Cancel", role: .cancel) {}
+            Button("Discard Marks", role: .destructive) { workspace.forgetStoppedPreview() }
+        } message: {
+            Text("Your files, previous scan results and any draft saved on this Mac stay in place.")
+        }
     }
 }
 

@@ -36,6 +36,10 @@ public struct PhotoOriginals: Sendable {
     }
 
     public func number(_ id: String) -> Int? { byID[id] }
+    func reference(_ item: Item) throws -> PhotoDraft.Reference {
+        try PhotoDraft.Reference(item, digest: digests[item.id])
+    }
+
     public func checked(_ id: String) -> Bool { digests[id] != nil }
 
     public func description(for id: String) -> String {
@@ -107,7 +111,9 @@ public struct PhotoOriginals: Sendable {
             else { throw PhotoLibrary.Problem.changed }
             return data
         }
-        for item in reviewed where byID[item.id] == nil && checked(item.id) {
+        // A similar image can be kept as the sole representative of an unrelated exact set.
+        let touched = Set(selected.compactMap { byID[$0] })
+        for item in reviewed where checked(item.id) && byID[item.id].map(touched.contains) != true {
             _ = try await recheck(item)
         }
         for (number, ids) in sets where !selected.isDisjoint(with: ids) {
