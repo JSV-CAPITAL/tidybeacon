@@ -467,7 +467,7 @@ actor PhotoIndex {
 
     /// Rebuild the preview anchor and original sets from survivors before another batch.
     func continuing(id: UUID, removed: Set<String>, filter: PhotoFilter, number: Int, recheck: Recheck,
-                    preview: (Item) -> CGImage?) throws -> Result {
+                    preview: @Sendable (Item) -> CGImage?) throws -> Result {
         try activate(id)
         let targets = try selectedRows(removed)
         guard !removed.isEmpty, targets.count == removed.count else { throw PhotoLibrary.Problem.changed }
