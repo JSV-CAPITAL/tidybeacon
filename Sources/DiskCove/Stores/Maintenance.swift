@@ -108,6 +108,7 @@ final class Maintenance {
         (watchDownloads ? [.downloads] : []) + (watchApps ? [.applications] : []) + watchedFolders.map(Check.folder)
     }
     private var currentWatch: Check?
+    private(set) var handoffNotes = [ProtectionCoverage.Target: String]()
     private var lastWatch: [Check: Date] = [:]
     private var summariesByWatch: [Check: String] = [:]
     @ObservationIgnored private var watches: [Check: MalwareWatch] = [:]
@@ -801,6 +802,7 @@ final class Maintenance {
         batchEvents[action] = nil
         manualBatches[target] = nil
         // The helper also rechecks consent and the anchor on every run.
+        handoffNotes[target] = nil
         try? helper.discardCheckpoint(target)
     }
 
@@ -966,9 +968,21 @@ final class Maintenance {
                 let started = Date()
                 let through = MalwareWatch.currentID
                 let batch = changes[action] ?? .init()
-                let cursor = watchBatches[target]
+                handoffNotes[target] = nil
+                var shared: BackgroundProtection.Handoff?
+                do {
+                    if action != .quick && action != .applications {
+                        shared = try helper.handoff(for: scope, scanner: workspace.malware, ignoring: ignored, now: started)
+                    }
+                } catch { handoffNotes[target] = "Shared progress unavailable. Using local checks." }
+                let effective = shared?.scope ?? scope
+                let cursor = shared == nil ? watchBatches[target] : shared?.batch
+                if let shared {
+                    handoffNotes[target] = shared.restarts >= 2 ? "Repeated restarts. Check access or choose a smaller location."
+                        : shared.batch.map { "Continuing shared check · \($0.checked) checked · \($0.skipped) skipped" }
+                }
                 let job = Task.detached(priority: .utility) { [engine = workspace.malware] in
-                    try engine.scan(scope, ignoring: ignored, changes: batch, resuming: cursor, started: started)
+                    try engine.scan(effective, ignoring: ignored, changes: batch, resuming: cursor, started: started)
                 }
                 let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
                 guard !Task.isCancelled else { return }
@@ -983,6 +997,18 @@ final class Maintenance {
                     summariesByWatch[action] = ([report.summary] + reasons).joined(separator: "\n")
                     let resumed = cursor != nil && cursor?.started == report.scanStarted
                     let events = resumed ? batchEvents[action] : (changes: batch, through: through)
+                    if let shared {
+                        do {
+                            try helper.finish(shared, report: report, started: started)
+                            if let next = report.continuation {
+                                if shared.restarts < 2 {
+                                    handoffNotes[target] = "Shared progress · \(next.checked) checked · \(next.skipped) skipped · More batches pending"
+                                }
+                            } else if !report.needsRetry && !report.retriesUnfinished {
+                                handoffNotes[target] = nil
+                            }
+                        } catch { handoffNotes[target] = "Progress changed. The next check may repeat work." }
+                    }
                     if report.needsRetry {
                         watchBatches[target] = nil
                         batchEvents[action] = nil
@@ -991,11 +1017,12 @@ final class Maintenance {
                         watchBatches[target] = next
                         batchEvents[action] = events
                         retries[action] = nil
-                    } else if report.retriesUnfinished && retryingDownload.insert(action).inserted {
-                        // Allow a sidecar to disappear without permanently stalling this watch.
+                    } else if report.retriesUnfinished {
+                        // Back off without advancing past an unfinished download.
                         watchBatches[target] = nil
                         batchEvents[action] = nil
-                        retries[action] = (.now + 60, "Waiting for a download to finish.")
+                        let delay: TimeInterval = retryingDownload.insert(action).inserted ? 60 : 900
+                        retries[action] = (.now + delay, "Waiting for a download to finish.")
                     } else {
                         let watermark = report.scanStarted ?? started
                         retryingDownload.remove(action)

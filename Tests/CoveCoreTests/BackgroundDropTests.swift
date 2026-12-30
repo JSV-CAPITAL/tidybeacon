@@ -923,7 +923,7 @@ final class BackgroundDropTests: XCTestCase {
         try helper.prepareForApp()
         XCTAssertEqual(try helper.inbox(), box)
         let next = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(file.read().data)) as? [String: Any])
-        XCTAssertEqual(next["revision"] as? Int, 10)
+        XCTAssertEqual(next["revision"] as? Int, 11)
         box.keepDiskHistory = true
         try helper.saveInbox(box, replacing: helper.inbox())
         for step in 2...69 { try sample(home, step, step.isMultiple(of: 2) ? 90 : 80) }

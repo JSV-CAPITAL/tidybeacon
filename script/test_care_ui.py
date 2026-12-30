@@ -12,28 +12,12 @@ from release import harness, interrupted, preflight, require
 
 
 def prepare_baselines(run):
-    # Add the same debug-only clock hook as the current Workspace. Never edit a checkout.
-    for version, commit in (("56", "474c924155bd8165f6cc642342b3754aa67c87b9"),
-                            ("55", "0b66c0a885186ca03972344e5e9b8a9d229e7c8e")):
+    for version, commit in (("57", "a908a441c6eaa18bbb4d58ecaeb7b8f7a1b07f14"), ("56", "474c924155bd8165f6cc642342b3754aa67c87b9")):
         preflight()
         destination = run / ("src" + version)
         destination.mkdir()
         archive = subprocess.check_output(["git", "archive", "--format=tar", commit])
         subprocess.run(["/usr/bin/tar", "-xf", "-", "-C", destination], input=archive, check=True)
-        if version == "56":
-            continue  # Native worker probe since 0.56.
-        path = destination / "Sources/DiskCove/Stores/Workspace.swift"
-        require(path.resolve() == path and path.stat().st_nlink == 1, "Invalid fixture source")
-        code = path.read_text()
-        prop = "    private var scanTask: Task<Void, Never>?"
-        job = ("        let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) "
-               "{ [self, scanner, deepControl] in")
-        require(code.count(prop) == code.count(job) == 1, "Unexpected scan implementation")
-        code = code.replace(prop, "#if DEBUG\n    @ObservationIgnored var scanWorkerExited: (@Sendable () -> Void)?\n#endif\n" + prop)
-        code = code.replace(job, "#if DEBUG\n        let observer = scanWorkerExited\n#endif\n" + job +
-                            "\n#if DEBUG\n        defer { observer?() }\n#endif")
-        path.write_text(code)
-        print(f"Prepared {commit} with debug exit probe in {destination}", flush=True)
 
 
 def build(run, work, product):
@@ -48,11 +32,12 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
-                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build") else []),
-                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build") else []),
-                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build") else []),
-                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build") else []),
-                    *(["-D", "DETACHED_REVIEW"] if product == "build" else []),
+                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build57", "build") else []),
+                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build57", "build") else []),
+                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build57", "build") else []),
+                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build57", "build") else []),
+                    *(["-D", "DETACHED_REVIEW"] if product in ("build57", "build") else []),
+                    *(["-D", "FINAL_DRAFT"] if product == "build" else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
 
@@ -104,11 +89,11 @@ def measure(run, binary, load, large, trace=None, clicks=False, live=False, full
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.55 and v0.56 with a debug exit probe, then stop")
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.55 debug products in build55")
+    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.56 and v0.57 with a debug exit probe, then stop")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.56 debug products in build56")
     parser.add_argument("--clicks", action="store_true", help="Exercise the page and scan controls in v0.52 or newer")
     parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
-    parser.add_argument("--include-49", action="store_true", help="Also include build49 through build54 in comparisons")
+    parser.add_argument("--include-49", action="store_true", help="Also include build49 through build55 in comparisons")
     parser.add_argument("--full", action="store_true", help="Type, page, scroll and cancel in the full live sheet since v0.54")
     parser.add_argument("--live", action="store_true", help="Exercise live search, sort and revalidation in the current build")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
@@ -135,11 +120,11 @@ if __name__ == "__main__":
         if args.prepare_baselines:
             prepare_baselines(root)
             raise SystemExit(0)
-        products = ["build55" if args.baseline else "build"]
+        products = ["build56" if args.baseline else "build"]
         if args.compare:
-            products = ["build55", "build56", "build"]
+            products = ["build56", "build57", "build"]
             if args.include_49:
-                products = ["build49", "build50", "build51", "build52", "build53", "build54"] + products
+                products = ["build49", "build50", "build51", "build52", "build53", "build54", "build55"] + products
         binaries = {}
         for product in products:
             preflight()

@@ -5,6 +5,7 @@ import Foundation
 public struct BulkCleanup: Codable, Identifiable, Sendable {
     public static let batchLimit = 100
     public static let capacity = 4_096
+    public static let explorerCapacity = 8_192
     public let id: UUID
     public let date: Date
     public let planned: Int
@@ -24,7 +25,8 @@ public struct BulkCleanup: Codable, Identifiable, Sendable {
     }
 
     func valid(at now: Date) -> Bool {
-        guard (0..<604_800).contains(now.timeIntervalSince(date)), (2...Self.capacity).contains(planned),
+        guard (0..<604_800).contains(now.timeIntervalSince(date)), (2...Self.explorerCapacity).contains(planned),
+              planned <= Self.capacity || groups.allSatisfy(\.isExplorerQueue),
               (0...planned).contains(completed), (0...planned).contains(blocked), (0...planned).contains(uncertain),
               !groups.isEmpty, (0...planned).contains(dismissed),
               remaining + completed + blocked + uncertain + dismissed == planned,

@@ -34,7 +34,7 @@ struct ExplorerFolderSheet: View {
 }
 
 private struct FolderFiles: View {
-    private enum Operation: Equatable { case more, restart, save, add, checkDraft, bulk(ExplorerFolderReview.MarkAction) }
+    private enum Operation: Equatable { case more, restart, save, queue, add, checkDraft, bulk(ExplorerFolderReview.MarkAction) }
     private struct Filter: Equatable {
         let query: FileQuery
         let category: Downloads.Category
@@ -107,7 +107,7 @@ private struct FolderFiles: View {
                 Button("\(review.excludedCount) excluded · \(review.ignoredCount) ignored · \(review.skippedCount) skipped") {
                     coverage.toggle()
                 }.popover(isPresented: $coverage) { details }
-                Button("Save Draft…") { operation = .checkDraft }.disabled(result?.filter != filter)
+                Button("Save Draft…") { operation = .checkDraft }.disabled(result?.filter != filter || chosen.count > BulkCleanup.capacity)
             }.font(.callout).monospacedDigit()
             HStack {
                 Text("\(review.eligible.formatted()) eligible · \(bytes(review.totalBytes)) across scanned batches")
@@ -186,7 +186,7 @@ private struct FolderFiles: View {
             case .bulk(let action):
                 let snapshot = filter
                 let change = try await review.propose(action, query: query, category: category, order: order,
-                                                      chosen: chosen, prior: prior, capacity: workspace.remainingCapacity,
+                                                      chosen: chosen, prior: prior, capacity: workspace.explorerCapacity + prior.count,
                                                       using: scanner)
                 guard !Task.isCancelled, task == operation, snapshot == filter, workspace.rulesAreCurrent() else { return }
                 proposal = change
@@ -230,6 +230,14 @@ private struct FolderFiles: View {
                     page: result.page.number, anchor: top ?? result.page.rows.first?.id, replacing: existing)
                 saved()
                 notice = "Draft saved. Resume or forget it in Space Explorer."
+            case .queue:
+                let checked = try await chosen.recheck(using: scanner)
+                guard !Task.isCancelled, task == operation else { return }
+                if checked.issues.isEmpty {
+                    try await workspace.queueExplorer(checked.current)
+                    dismiss()
+                    workspace.page = .activity
+                } else { subset = checked }
             case .add:
                 let checked = try await chosen.recheck(using: scanner)
                 guard !Task.isCancelled, task == operation, !workspace.locked, workspace.rulesAreCurrent() else { return }
@@ -240,6 +248,10 @@ private struct FolderFiles: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
+            if task == .queue {
+                failure = "Couldn’t save this queue. Check for overlapping choices in Activity, changed files or insufficient space. Try fewer files. Nothing moved."
+                return
+            }
             canRestart = task == .more
             failure = task == .save || task == .checkDraft
                 ? "The draft changed or couldn’t be saved. Check access and the saved review in Explorer."
@@ -293,7 +305,8 @@ private struct FolderFiles: View {
         let rows = matches.rows
         let visible = Set(rows.compactMap { $0.file?.url }).filter { !prior.contains($0) }
         let hidden = chosen.urls.subtracting(visible).count
-        let overLimit = prior.count + chosen.count > max(1, workspace.remainingCapacity)
+        let queue = prior.count + chosen.count > max(1, workspace.remainingCapacity) && chosen.count > 1
+        let overLimit = queue ? chosen.count > workspace.explorerCapacity : prior.count + chosen.count > max(1, workspace.remainingCapacity)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(matches.count.formatted()) matches · \(bytes(matches.total))")
@@ -305,7 +318,7 @@ private struct FolderFiles: View {
                 }.fixedSize().disabled(matches.count == 0)
                 Button("Select Page") {
                     for file in rows where visible.contains(file.id) { file.mark(in: &chosen) }
-                }.disabled(visible.isSubset(of: chosen.urls) || chosen.urls.union(visible).count > BulkCleanup.capacity)
+                }.disabled(visible.isSubset(of: chosen.urls) || chosen.urls.union(visible).count > BulkCleanup.explorerCapacity)
                 Button("Previous") { navigate(matches.number - 1) }.disabled(matches.number == 0)
                 Text("\(matches.number + 1) of \(matches.last + 1)").monospacedDigit()
                 Button("Next") { navigate(matches.number + 1) }.disabled(matches.number == matches.last)
@@ -319,15 +332,15 @@ private struct FolderFiles: View {
                     }.scrollTargetLayout().padding(.horizontal, 12)
                 }.scrollPosition(id: $top, anchor: .top).panel().id(matches.number)
             }
-            Text(overLimit ? "Choose fewer files or finish a saved selection in Activity. Up to \(workspace.remainingCapacity) saved items available."
+            Text(overLimit ? "Choose fewer files or finish a saved selection in Activity. Up to \(workspace.explorerCapacity) queue slots available."
                  : "\(prior.count) already in Explorer · \(chosen.count) new (\(bytes(chosen.bytes))) · \(hidden) hidden or unavailable")
                 .font(.callout).foregroundStyle(overLimit ? Color.orange : Color.secondary)
             HStack {
-                Text("Review all selected paths in Explorer before moving files.").font(.callout)
+                Text(queue ? "Queue new marks only. Review each batch in Activity." : "Review all selected paths in Explorer before moving files.").font(.callout)
                 Spacer()
                 Button("Clear New") { chosen = ExplorerSelection() }.disabled(chosen.count == 0)
-                Button("Add \(chosen.count) to Selection") {
-                    if hidden > 0 { confirmHidden = true } else { operation = .add }
+                Button(queue ? "Queue \(chosen.count)…" : "Add \(chosen.count) to Selection") {
+                    if queue || hidden > 0 { confirmHidden = true } else { operation = .add }
                 }.disabled(chosen.count == 0 || overLimit).buttonStyle(.borderedProminent)
             }
         }
@@ -341,11 +354,11 @@ private struct FolderFiles: View {
             Text("\(coverage) · \(matches.count) matches. Add \(change.added), remove \(change.removed).\n\(change.selection.count) marks · \(bytes(change.selection.bytes)), including \(hiddenMarks) off this page and \(change.outsideFilter) outside this filter.\n\(review.excludedCount) excluded · \(review.ignoredCount) ignored · \(review.skippedCount) skipped · \(change.unavailable) unavailable. \(prior.count) prior Explorer marks stay unchanged.\(deferred)\nNothing moves. Review and confirm each batch of up to 100 separately.")
         }
         .alert("Recheck \(hidden) hidden or unavailable choices?", isPresented: $confirmHidden) {
-            Button("Add All \(chosen.count)") { operation = .add }
+            Button(queue ? "Save Queue" : "Add All \(chosen.count)") { operation = queue ? .queue : .add }
             Button("Keep Current Page Only") { for url in chosen.urls.subtracting(visible) { chosen.remove(url) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This adds files to your Explorer selection for review. Nothing moves yet.")
+            Text(queue ? "Save \(chosen.count) new paths and file identities locally for up to seven days, including \(hidden) hidden choices. Existing Explorer marks stay separate. In Activity → Review Remaining, recheck and confirm each group of up to 100. Nothing moves now." : "This adds files to your Explorer selection for review. Nothing moves yet.")
         }
     }
 

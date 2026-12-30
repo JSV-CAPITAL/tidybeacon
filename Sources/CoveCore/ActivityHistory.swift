@@ -161,6 +161,23 @@ public struct ActivityHistory: Sendable {
         return history
     }
 
+    /// Store review hints only. Each page goes through the ordinary untouched-item confirmation.
+    public func queuingExplorer(_ selection: ExplorerSelection, using scanner: Scanner) async throws -> Self {
+        guard readable, pending == nil, scanner.home == file.home, try journal.read().stamp == nil,
+              selection.count > 1, selection.count <= BulkCleanup.explorerCapacity - remaining.reduce(0, { $0 + $1.remaining }),
+              remaining.allSatisfy({ batch in batch.groups.allSatisfy { group in
+                  group.items.allSatisfy { !selection.contains($0.url) }
+              } }) else { throw SupportFile.Failure.stale }
+        let plan = try selection.plan(using: scanner)
+        let batch = try BulkCleanup(groups: CleanupRetry.trash(plan, results: nil), planned: selection.count)
+        var next = self
+        next.paused = [batch] + remaining
+        guard try JSONEncoder().encode(next.paused).count <= SupportFile.limit / 2 else { throw SupportFile.Failure.tooLarge }
+        try Task.checkCancellation()
+        guard next.save(requireRoom: true) else { throw SupportFile.Failure.storage }
+        return next
+    }
+
     public func startBatch(source: String, planned: Int, bulk: BulkCleanup? = nil,
                            resuming: CleanupRetry? = nil) throws -> CleanupJournal {
         guard readable, pending == nil else { throw SupportFile.Failure.storage }
@@ -320,7 +337,7 @@ public struct ActivityHistory: Sendable {
         }
     }
 
-    @discardableResult private mutating func save() -> Bool {
+    @discardableResult private mutating func save(requireRoom: Bool = false) -> Bool {
         do {
             if records.isEmpty && interrupted == nil && paused.isEmpty && trashInterruptions.isEmpty {
                 if let stamp { try file.forget(stamp) }
@@ -334,6 +351,7 @@ public struct ActivityHistory: Sendable {
                 }
                 let data = try encoded(retries.isEmpty ? nil : RetryQueue(retries))
                 if data.count > SupportFile.limit {
+                    if requireRoom { return false }
                     // Recovery receipts take priority over expiring review hints.
                     let reduced = try encoded(nil)
                     let keepPaused = reduced.count <= SupportFile.limit

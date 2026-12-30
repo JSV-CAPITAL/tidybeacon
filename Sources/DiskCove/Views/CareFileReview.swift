@@ -106,12 +106,51 @@ final class CareFileSession: Identifiable {
         if worker == next { worker = nil }
     }
 
+    var autosave = false
+    private(set) var snapshot: CareDraft?
+    @ObservationIgnored private var savedMarks = [URL: Int64]()
+    @ObservationIgnored private var savedPosition: CareDraft.Position?
+    @ObservationIgnored private var writing: Task<Void, Never>?
+
+    func save(using scanner: CoveCore.Scanner, replacing previous: CareDraft?, updating: Bool) async throws {
+        let position = currentPosition, marks = selection.picks
+        snapshot = try await scanner.saveCareDraft(sections: sections, picks: marks, options: options,
+                                                   position: position, replacing: previous)
+        savedMarks = marks
+        savedPosition = position
+        autosave = updating
+    }
+
+    // Serialize the last edit behind an in-flight periodic save, even if the sheet disappears.
+    @discardableResult
+    func flush(in workspace: Workspace) -> Task<Void, Never>? {
+        guard autosave, let initial = snapshot else { return writing }
+        let position = currentPosition, marks = selection.picks
+        let pending = writing
+        let task = Task { [self, sections] in
+            await pending?.value
+            guard autosave, savedPosition != position || savedMarks != marks else { return }
+            do {
+                guard workspace.rulesAreCurrent() else { throw CocoaError(.fileReadUnknown) }
+                snapshot = try await workspace.scanner.saveCareDraft(sections: sections, picks: marks, options: options,
+                                                                    position: position, replacing: snapshot ?? initial)
+                savedMarks = marks
+                savedPosition = position
+            } catch {
+                autosave = false
+                workspace.error = "Autosave stopped. The latest changes may be missing. Check the draft before resuming."
+            }
+        }
+        writing = task
+        return task
+    }
+
     func stop() {
         stopped = true
         worker?.cancel()
     }
 
-    func waitForWorker() async { await worker?.value }
+    func waitForWorker() async { await worker?.value; await writing?.value }
 
     var currentPosition: CareDraft.Position {
         .init(category: filter.category, search: filter.search, sort: filter.order.rawValue,
@@ -201,9 +240,6 @@ struct CareFileReview: View {
     @State private var confirmingSave = false
     @State private var previous: CareDraft?
     @State private var savedUntil: Date?
-    @State private var autosave = false
-    @State private var savedMarks = [URL: Int64]()
-    @State private var savedPosition: CareDraft.Position?
     private var selection: Workspace.PreviewSelection { review.selection }
     private var ready: Bool {
         review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan
@@ -254,7 +290,11 @@ struct CareFileReview: View {
                 Button("Reset") { review.filter = .init() }
             }.disabled(workspace.stoppingSmartScan)
             if let issue { Text(issue).foregroundStyle(.orange) }
-            if review.ready || !review.matches.isEmpty {
+            if workspace.stoppingSmartScan {
+                Spacer()
+                ProgressView("Waiting for active checks to finish…").frame(maxWidth: .infinity)
+                Spacer()
+            } else if review.ready || !review.matches.isEmpty {
                 pageControls.disabled(!ready)
                 if review.matches.isEmpty {
                     ContentUnavailableView("No matches", systemImage: "magnifyingglass",
@@ -280,8 +320,8 @@ struct CareFileReview: View {
                 Button("Discard Changes") { workspace.closeCareFiles(review, discarding: true) }
                     .disabled(workspace.stoppingSmartScan)
                     .help("Close without keeping edits made here. A running scan continues.")
-                if autosave {
-                    Button("Stop Autosave") { autosave = false }
+                if review.autosave {
+                    Button("Stop Autosave") { review.autosave = false }
                         .help("Keep the last snapshot. Forget it separately in Smart Care.")
                 } else {
                     Button("Save Draft…") { save(confirm: false) }.disabled(!ready)
@@ -308,7 +348,7 @@ struct CareFileReview: View {
                 save(confirm: true, updating: true)
             }
         } message: {
-            Text("This Mac will store your search, filters, page, first visible path and up to 4,096 marked paths with identity and keeper details, including hidden marks. No contents, permissions or approvals are saved. Resume requires a fresh local scan. Updating checks for changes every two seconds while this review is open. Closing or discarding leaves the last saved snapshot.")
+            Text("This Mac will store your search, filters, page, first visible path and up to 4,096 marked paths with identity and keeper details, including hidden marks. No contents, permissions or approvals are saved. Resume requires a fresh local scan. Updating checks for changes every two seconds while this review is open. Closing or stopping saves pending edits. Discard keeps the last snapshot.")
         }
         .alert("Keep marks outside this filter?", isPresented: $confirmHidden) {
             Button("Cancel", role: .cancel) {}
@@ -316,20 +356,12 @@ struct CareFileReview: View {
         } message: {
             Text("\(review.hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
         }
-        .task(id: autosave) {
-            guard autosave else { return }
-            do {
-                while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(2))
-                    guard ready, !saving, workspace.careFiles === review else { continue }
-                    guard savedPosition != review.currentPosition || savedMarks != selection.picks else { continue }
-                    guard workspace.rulesAreCurrent(), let previous else { throw CocoaError(.fileReadUnknown) }
-                    try await checkpoint(using: workspace.scanner, replacing: previous)
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                autosave = false
-                issue = "Autosave stopped. Check the saved draft before resuming."
+        .task(id: review.autosave) {
+            while review.autosave && !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard ready, workspace.careFiles === review else { continue }
+                await review.flush(in: workspace)?.value
+                savedUntil = review.snapshot?.expires
             }
         }
         .task(id: request) { [request] in await review.run { await update(request) } }
@@ -424,17 +456,6 @@ struct CareFileReview: View {
         }.padding(.vertical, 7)
     }
 
-    private func checkpoint(using scanner: CoveCore.Scanner, replacing draft: CareDraft?) async throws {
-        let position = review.currentPosition
-        let marks = selection.picks
-        let saved = try await scanner.saveCareDraft(sections: review.sections, picks: marks, options: review.options,
-                                                    position: position, replacing: draft)
-        previous = saved
-        savedMarks = marks
-        savedPosition = position
-        savedUntil = saved.expires
-    }
-
     private func save(confirm: Bool, updating: Bool = false) {
         guard ready, !saving, workspace.careFiles?.id == review.id, workspace.rulesAreCurrent() else { return }
         saving = true
@@ -448,8 +469,8 @@ struct CareFileReview: View {
                     confirmingSave = true
                     return
                 }
-                try await checkpoint(using: scanner, replacing: previous)
-                autosave = updating
+                try await review.save(using: scanner, replacing: previous, updating: updating)
+                savedUntil = review.snapshot?.expires
             } catch { issue = "Couldn’t save the draft. " + error.localizedDescription }
         }
     }

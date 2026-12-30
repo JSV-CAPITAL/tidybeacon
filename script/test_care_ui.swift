@@ -607,6 +607,9 @@ import os
         try await wait("restart logs") { early.ready && early.matches.count >= 2 && reviewList(secondHost) != nil }
         let retained = early.matches[0].item
         let changed = early.matches[1].item
+        #if FINAL_DRAFT
+        try await early.save(using: w.scanner, replacing: nil, updating: true)
+        #endif
         early.selection.set([retained, changed], selected: true)
         guard let bounds = reviewList(secondHost)?.contentView else { throw Failure.missingScroll }
         let region = secondHost.convert(bounds.bounds, from: bounds)
@@ -623,6 +626,11 @@ import os
               newKeeper.url.pathComponents.starts(with: home.appending(path: "Downloads").pathComponents),
               changed.url.pathComponents.starts(with: home.appending(path: "Library/Logs").pathComponents)
         else { throw Failure.incorrectResult }
+        #if FINAL_DRAFT
+        guard let saved = try await w.scanner.careDraft(), saved.count == 2 else { throw Failure.incorrectResult }
+        try await reopened.save(using: w.scanner, replacing: saved, updating: true)
+        reopened.flush(in: w)
+        #endif
         reopened.selection.set([duplicate], selected: true)
         #endif
         #if DETACHED_REVIEW
@@ -644,21 +652,36 @@ import os
         #if STOP_REVIEW
         guard w.stoppedPreviewCount == 3 else { throw Failure.incorrectResult }
         #if DETACHED_REVIEW
+        #if !FINAL_DRAFT
         try await w.saveStoppedPreview(replacing: nil)
+        #endif
         let persisted = try await w.scanner.careDraft()
         guard let persisted, persisted.count == 3 else { throw Failure.incorrectResult }
+        #if !FINAL_DRAFT
         try await w.scanner.forgetCareDraft(persisted)
+        #endif
         print("Stopped marks checkpointed without approval")
         #endif
         try Data("replaced after stop".utf8).write(to: changed.url, options: .atomic)
         try Data("keeper replaced after stop".utf8).write(to: newKeeper.url, options: .atomic)
+        #if FINAL_DRAFT
+        w.forgetStoppedPreview()
+        guard w.stoppedPreviewCount == 0, let disk = try await CoveCore.Scanner(home: home).careDraft(),
+              disk.id == persisted.id else { throw Failure.incorrectResult }
+        w.resumeCareDraft(disk)
+        #else
         w.resumeStoppedPreview()
+        #endif
         guard w.scanning, w.toolRequest == nil else { throw Failure.incorrectResult }
         gate.signal()
         try await wait("resume stopped marks") { !w.scanning }
         guard let resumed = w.careFiles, resumed.date != nil, resumed.date == w.care?.date, resumed.date != prior,
               resumed.selection.picks == [retained.url: retained.bytes], w.stoppedPreviewCount == 0,
               w.toolRequest == nil, !w.moving, w.selectedTaskCount == 0 else { throw Failure.incorrectResult }
+        #if FINAL_DRAFT
+        try await w.scanner.forgetCareDraft(disk)
+        print("Reopened from disk without in-memory stopped marks")
+        #endif
         print("Close Review kept scan and marks. Stop retained 3 marks. Fresh resume kept 1 and cleared changed file and keeper. No approval.")
         #endif
     }

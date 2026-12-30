@@ -3,11 +3,11 @@ import Darwin
 import Foundation
 
 /// One scheduled pass while the main app is closed. Only the app changes consent.
-/// The helper has its own checkpoints. It never consumes events or advances the app's history.
+/// The helper shares bounded watch progress. Only the foreground app acknowledges its own events.
 public struct BackgroundProtection: Sendable {
     public enum Mode: String, Codable, Sendable { case off, enabled, paused }
     public enum ProtocolError: Error { case incompatible }
-    private static let revision = 10
+    private static let revision = 11
 
     /// Compare two helper checks, never extrapolate the app's short live trend across sleep.
     public struct DiskComparison: Codable, Sendable {
@@ -184,6 +184,64 @@ public struct BackgroundProtection: Sendable {
     private struct Watch: Codable {
         var through: Date?
         var batch: WatchBatch?
+        var fingerprint: Data?
+        var restarts: Int?
+
+        func advanced(_ report: MalwareReport, started: Date, fingerprint: Data) -> Watch {
+            let retry = report.needsRetry || (report.retriesUnfinished && report.continuation == nil)
+            let next = retry ? nil : report.continuation
+            let restarted = retry || (batch != nil && next != nil && batch?.started != next?.started)
+            let count = restarted ? min(98, max(0, restarts ?? 0)) + 1 : 0
+            return Watch(through: retry || next != nil ? through : report.scanStarted ?? started,
+                         batch: next, fingerprint: fingerprint, restarts: count)
+        }
+    }
+
+    public struct Handoff: Sendable {
+        public let scope: MalwareScope
+        public let batch: WatchBatch?
+        public let restarts: Int
+        fileprivate let fingerprint: Data
+        fileprivate let stamp: Stamp
+    }
+
+    /// Only active, opted-in folder watches can exchange progress. Never import event acknowledgements.
+    public func handoff(for scope: MalwareScope, scanner: MalwareScanner, ignoring rules: IgnoreList,
+                        now: Date = .now) throws -> Handoff? {
+        guard scanner.home == home, let target = ProtectionCoverage.Target(scope) else { return nil }
+        let saved = try read()
+        guard saved.record.mode == .enabled, let stamp = saved.stamp else { return nil }
+        let key = Alert.fingerprint(target, scanner: scanner, rules: rules)
+        let prior = saved.record.watches?[target]
+        let watch = prior?.fingerprint == key ? prior : nil
+        func lowerBound(_ anchor: Date) -> Date {
+            guard let date = watch?.through, date <= now else { return anchor }
+            return max(date, anchor)
+        }
+        let effective: MalwareScope
+        switch scope {
+        case .downloads(let since, let recursive):
+            guard since <= now, !rules.contains(home.appending(path: "Downloads")) else { return nil }
+            effective = .downloads(since: lowerBound(since), recursive: recursive)
+        case .watched(let folder, let since):
+            guard since <= now, folder.valid(home: home, ignoring: rules) else { return nil }
+            effective = .watched(folder, since: lowerBound(since))
+        default: return nil
+        }
+        return Handoff(scope: effective, batch: watch?.batch, restarts: watch?.restarts ?? 0,
+                       fingerprint: key, stamp: stamp)
+    }
+
+    public func finish(_ handoff: Handoff, report: MalwareReport, started: Date) throws {
+        guard let target = ProtectionCoverage.Target(handoff.scope), ProtectionCoverage.Target(report.scope) == target
+        else { throw SupportFile.Failure.stale }
+        try update { record, stamp in
+            guard stamp == handoff.stamp, record.mode == .enabled else { throw SupportFile.Failure.stale }
+            if record.watches == nil { record.watches = [:] }
+            let prior = record.watches?[target]
+            let watch = prior?.fingerprint == handoff.fingerprint ? prior : nil
+            record.watches?[target] = (watch ?? Watch()).advanced(report, started: started, fingerprint: handoff.fingerprint)
+        }
     }
 
     private struct Record: Codable {
@@ -880,6 +938,9 @@ public struct BackgroundProtection: Sendable {
         }
 
         try mayContinue()
+        record.watches = record.watches?.filter { target, watch in
+            watch.fingerprint == nil || watch.fingerprint == Alert.fingerprint(target, scanner: scanner, rules: rules)
+        }
         let watches = scopes(preferences: preferences, rules: rules, now: now, progress: record.watches ?? [:])
         let active = Set(watches.scopes.compactMap { ProtectionCoverage.Target($0) })
         record.watches = (record.watches ?? [:]).filter { active.contains($0.key) }
@@ -947,7 +1008,7 @@ public struct BackgroundProtection: Sendable {
             guard let target = ProtectionCoverage.Target(scope) else { continue }
             if coveredDownloads, target == .downloads {
                 result.coverage?.record(target, .viaQuick, at: now)
-                record.watches?[target] = Watch(through: now)
+                record.watches?[target] = Watch(through: now, fingerprint: Alert.fingerprint(target, scanner: scanner, rules: rules))
                 continue
             }
             try mayContinue()
@@ -976,14 +1037,8 @@ public struct BackgroundProtection: Sendable {
                 if case .quick = scope {
                     coveredDownloads = !report.partial
                     if !report.needsRetry { result.lastQuickScan = now }
-                } else if !report.needsRetry, let batch = report.continuation {
-                    record.watches?[target] = Watch(through: previous?.through, batch: batch)
-                } else if !report.needsRetry && !report.retriesUnfinished {
-                    // Writes during the sweep must still be eligible next time.
-                    record.watches?[target] = Watch(through: report.scanStarted ?? now)
                 } else {
-                    // A late access failure can concern any earlier batch.
-                    record.watches?[target] = Watch(through: previous?.through)
+                    record.watches?[target] = (previous ?? Watch()).advanced(report, started: now, fingerprint: fingerprint)
                 }
             } catch is CancellationError { throw CancellationError() }
             catch {

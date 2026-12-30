@@ -509,6 +509,7 @@ final class Workspace {
         if !discarding {
             guard review.ready, rulesAreCurrent(), review.date == nil, busy == .overview,
                   !deepChecks.isEmpty, !recheckingPreview else { return }
+            review.flush(in: self)
             previewSelection = review.selection
             previewPosition = review.currentPosition
         }
@@ -522,6 +523,7 @@ final class Workspace {
     func applyCareFiles(_ review: CareFileSession) {
         guard careFiles === review, review.ready, rulesAreCurrent(), let date = review.date,
               !scanning, care?.date == date else { return }
+        review.flush(in: self)
         picks[.overview] = review.selection.picks
         careFiles = nil
     }
@@ -1205,11 +1207,12 @@ final class Workspace {
         if busy == .overview {
             stoppingSmartScan = true
             stoppingReview = careFiles
+            stoppingReview?.flush(in: self)
             stoppingReview?.stop()
             if let review = stoppingReview {
                 Task {
                     // Give the acknowledgement a frame, then leave the dashboard locked until all joins finish.
-                    try? await Task.sleep(for: .milliseconds(100))
+                    try? await Task.sleep(for: .milliseconds(50))
                     if stoppingSmartScan, careFiles === review { dismissReview() }
                 }
             }
@@ -1336,6 +1339,19 @@ final class Workspace {
             moving = false
             startedAt = nil
         }
+    }
+
+    var explorerCapacity: Int {
+        max(0, BulkCleanup.explorerCapacity - (history?.remaining.reduce(0) { $0 + $1.remaining } ?? 0))
+    }
+
+    func queueExplorer(_ marks: ExplorerSelection) async throws {
+        guard !locked, rulesAreCurrent() else { throw CocoaError(.fileReadUnknown) }
+        beginOperation("Saving Explorer review")
+        defer { moving = false; startedAt = nil }
+        await loadHistory()
+        guard let history else { throw CocoaError(.fileReadUnknown) }
+        self.history = try await history.queuingExplorer(marks, using: scanner)
     }
 
     func dismissRemaining(_ id: UUID) {

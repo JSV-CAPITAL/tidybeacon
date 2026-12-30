@@ -71,6 +71,9 @@ struct ProtectionCoverageView: View {
                 if let issue = timing.issue {
                     Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+                if let note = maintenance.handoffNotes[target] {
+                    Text(note).foregroundStyle(.secondary)
+                }
                 if timing.active {
                     Label("Checking…", systemImage: "clock")
                 } else if let local {

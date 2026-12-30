@@ -29,6 +29,42 @@ final class ExplorerReviewIndexTests: XCTestCase {
         return query
     }
 
+    func testLargeQueueReopensInBoundedUnapprovedPages() async throws {
+        let (scanner, root) = try setup()
+        for i in 0..<4101 { try write(root, "item\(i).txt") }
+        let folder = try scanner.explore(root).reviewFolder(root)
+        let picked = try await folder.propose(.select, query: all, category: .all, order: .path,
+            chosen: .init(), prior: .init(), capacity: BulkCleanup.explorerCapacity, using: scanner)
+        XCTAssertEqual(picked.selection.count, 4101)
+        let initial = await ActivityHistory.load(home: scanner.home)
+        _ = try await initial.queuingExplorer(picked.selection, using: scanner)
+        let reopened = await ActivityHistory.load(home: scanner.home)
+        let batch = try XCTUnwrap(reopened.remaining.first)
+        XCTAssertEqual(batch.remaining, 4101)
+        let first = try await folder.page(query: all, category: .all, order: .path, number: 0, using: scanner)
+        var overlap = ExplorerSelection()
+        for row in first.rows.prefix(2) { XCTAssertTrue(row.mark(in: &overlap)) }
+        do {
+            _ = try await reopened.queuingExplorer(overlap, using: scanner)
+            XCTFail("Already queued paths must not be re-enqueued")
+        } catch SupportFile.Failure.stale {}
+        XCTAssertEqual(batch.completed + batch.uncertain, 0)
+        let group = try XCTUnwrap(batch.groups.first)
+        XCTAssertFalse(reopened.containsRemaining(group))
+        XCTAssertEqual(group.pages.map(\.count), Array(repeating: 100, count: 41) + [1])
+        XCTAssertTrue(group.pages.allSatisfy(reopened.containsRemaining))
+        XCTAssertTrue(reopened.records.isEmpty)
+        let item = try XCTUnwrap(group.items.first)
+        try Data([1]).write(to: item.url, options: .atomic)
+        let checked = try await picked.selection.recheck(using: scanner)
+        XCTAssertEqual(checked.current.count, 4100)
+        XCTAssertFalse(checked.current.contains(item.url))
+        _ = await reopened.dismissingRemaining(item.id)
+        let after = await ActivityHistory.load(home: scanner.home)
+        XCTAssertEqual(after.remaining.first?.remaining, 4100)
+        XCTAssertFalse(after.containsRemaining(group.pages[0]))
+    }
+
     func testCrossPageProposalKeepsHiddenMarksRespectsCapacityAndSkipsReplacements() async throws {
         let (scanner, root) = try setup()
         let files = try (0..<205).map { try write(root, String(format: "match%03d.txt", $0)) }

@@ -28,7 +28,7 @@ extension ExplorerFolderReview {
 
             @discardableResult
             public func mark(in marks: inout ExplorerSelection) -> Bool {
-                guard let file, marks.count < BulkCleanup.capacity else { return false }
+                guard let file, marks.count < BulkCleanup.explorerCapacity else { return false }
                 return marks.insert(file, check: reference)
             }
 
@@ -61,7 +61,7 @@ extension ExplorerFolderReview {
     public func propose(_ action: MarkAction, query: FileQuery, category: Downloads.Category, order: Order,
                         chosen: ExplorerSelection, prior: ExplorerSelection, capacity: Int,
                         using scanner: Scanner) async throws -> Proposal {
-        let limit = max(0, min(capacity, BulkCleanup.capacity) - prior.count)
+        let limit = max(0, min(capacity, BulkCleanup.explorerCapacity) - prior.count)
         var kept = chosen
         var additions = [Page.Row]()
         var outside = chosen.urls

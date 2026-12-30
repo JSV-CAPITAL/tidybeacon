@@ -101,6 +101,11 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         return nil
     }
 
+    var isExplorerQueue: Bool {
+        if case .trash(.explorer, false) = source { return true }
+        return false
+    }
+
     var isUnattempted: Bool {
         guard !items.isEmpty, items.allSatisfy({ $0.reason == nil }) else { return false }
         switch source {
