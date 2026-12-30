@@ -396,6 +396,7 @@ final class CareScanTests: XCTestCase {
 
     func testStoppedReviewRechecksMarksAndKeepersWithCurrentExclusions() async throws {
         let home = try prepare()
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
         let logs = ["kept", "changed", "ignored"].map { home.appending(path: "Library/Logs/\($0).log") }
         func writeOld(_ file: URL) throws {
             try Data(repeating: 9, count: 4096).write(to: file, options: .atomic)
