@@ -46,6 +46,55 @@ extension ExplorerFolderReview {
         public var last: Int { max(0, count - 1) / BulkCleanup.batchLimit }
     }
 
+    public enum MarkAction: String, CaseIterable, Sendable {
+        case select = "Select All Matching"
+        case deselect = "Deselect All Matching"
+        case invert = "Invert Matching"
+    }
+
+    public struct Proposal: Sendable {
+        public let selection: ExplorerSelection
+        public let added, removed, outsideFilter, unavailable, deferred: Int
+    }
+
+    /// Stream the frozen index in sort order. Keep earlier Explorer picks immutable.
+    public func propose(_ action: MarkAction, query: FileQuery, category: Downloads.Category, order: Order,
+                        chosen: ExplorerSelection, prior: ExplorerSelection, capacity: Int,
+                        using scanner: Scanner) async throws -> Proposal {
+        let limit = max(0, min(capacity, BulkCleanup.capacity) - prior.count)
+        var kept = chosen
+        var additions = [Page.Row]()
+        var outside = chosen.urls
+        var unavailable = 0, deferred = 0, number = 0
+        repeat {
+            let matches = try await page(query: query, category: category, order: order, number: number, using: scanner)
+            guard matches.number == number else { throw SpaceInventory.Failure.changed }
+            for row in matches.rows where !prior.contains(row.id) {
+                if outside.remove(row.id) != nil {
+                    if action != .select { kept.remove(row.id) }
+                    if row.file == nil { unavailable += 1 }
+                } else if action != .deselect {
+                    if row.file == nil { unavailable += 1 }
+                    else if additions.count >= limit { deferred += 1 }
+                    else { additions.append(row) }
+                }
+            }
+            if number == matches.last { break }
+            number += 1
+        } while true
+        // Inversion can free slots late in the scan. Count those before applying the cap.
+        var result = kept
+        for row in additions {
+            try Task.checkCancellation()
+            if result.count >= limit { deferred += 1; continue }
+            guard row.mark(in: &result) else {
+                throw SpaceInventory.Failure.selection
+            }
+        }
+        return Proposal(selection: result, added: result.count - kept.count, removed: chosen.count - kept.count,
+                        outsideFilter: outside.count, unavailable: unavailable, deferred: deferred)
+    }
+
     public func page(query: FileQuery, category: Downloads.Category, order: Order, number: Int,
                      anchor: URL? = nil, using scanner: Scanner) async throws -> Page {
         guard scanner.home == report.home, scanner.ignored == ignored,

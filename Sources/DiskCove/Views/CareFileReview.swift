@@ -201,6 +201,9 @@ struct CareFileReview: View {
     @State private var confirmingSave = false
     @State private var previous: CareDraft?
     @State private var savedUntil: Date?
+    @State private var autosave = false
+    @State private var savedMarks = [URL: Int64]()
+    @State private var savedPosition: CareDraft.Position?
     private var selection: Workspace.PreviewSelection { review.selection }
     private var ready: Bool {
         review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan
@@ -277,7 +280,12 @@ struct CareFileReview: View {
                 Button("Discard Changes") { workspace.closeCareFiles(review, discarding: true) }
                     .disabled(workspace.stoppingSmartScan)
                     .help("Close without keeping edits made here. A running scan continues.")
-                Button("Save Draft…") { save(confirm: false) }.disabled(!ready)
+                if autosave {
+                    Button("Stop Autosave") { autosave = false }
+                        .help("Keep the last snapshot. Forget it separately in Smart Care.")
+                } else {
+                    Button("Save Draft…") { save(confirm: false) }.disabled(!ready)
+                }
                 if saving { ProgressView().controlSize(.small) }
                 if let savedUntil {
                     Text("Snapshot saved until \(savedUntil.formatted(date: .abbreviated, time: .shortened))")
@@ -295,15 +303,34 @@ struct CareFileReview: View {
         .alert(previous == nil ? "Save this review for seven days?" : "Replace the saved Smart Care review?",
                isPresented: $confirmingSave) {
             Button("Cancel", role: .cancel) {}
-            Button(previous == nil ? "Save Draft" : "Replace Draft") { save(confirm: true) }
+            Button(previous == nil ? "Save Once" : "Replace Once") { save(confirm: true) }
+            Button(previous == nil ? "Save & Update While Open" : "Replace & Update While Open") {
+                save(confirm: true, updating: true)
+            }
         } message: {
-            Text("This Mac will store your search, filters, page, first visible path and up to 4,096 marked paths with identity and keeper details, including hidden marks. No contents, permissions or approvals are saved. Resume requires a fresh local scan.")
+            Text("This Mac will store your search, filters, page, first visible path and up to 4,096 marked paths with identity and keeper details, including hidden marks. No contents, permissions or approvals are saved. Resume requires a fresh local scan. Updating checks for changes every two seconds while this review is open. Closing or discarding leaves the last saved snapshot.")
         }
         .alert("Keep marks outside this filter?", isPresented: $confirmHidden) {
             Button("Cancel", role: .cancel) {}
             Button("Keep All Marks") { keepSelection() }
         } message: {
             Text("\(review.hiddenCount) marked items are outside the results. Reset filters to inspect them. Keeping marks moves nothing.")
+        }
+        .task(id: autosave) {
+            guard autosave else { return }
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(2))
+                    guard ready, !saving, workspace.careFiles === review else { continue }
+                    guard savedPosition != review.currentPosition || savedMarks != selection.picks else { continue }
+                    guard workspace.rulesAreCurrent(), let previous else { throw CocoaError(.fileReadUnknown) }
+                    try await checkpoint(using: workspace.scanner, replacing: previous)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                autosave = false
+                issue = "Autosave stopped. Check the saved draft before resuming."
+            }
         }
         .task(id: request) { [request] in await review.run { await update(request) } }
         .task(id: Window(request: request, page: review.page, count: review.matches.count, ready: ready)) {
@@ -397,7 +424,18 @@ struct CareFileReview: View {
         }.padding(.vertical, 7)
     }
 
-    private func save(confirm: Bool) {
+    private func checkpoint(using scanner: CoveCore.Scanner, replacing draft: CareDraft?) async throws {
+        let position = review.currentPosition
+        let marks = selection.picks
+        let saved = try await scanner.saveCareDraft(sections: review.sections, picks: marks, options: review.options,
+                                                    position: position, replacing: draft)
+        previous = saved
+        savedMarks = marks
+        savedPosition = position
+        savedUntil = saved.expires
+    }
+
+    private func save(confirm: Bool, updating: Bool = false) {
         guard ready, !saving, workspace.careFiles?.id == review.id, workspace.rulesAreCurrent() else { return }
         saving = true
         issue = nil
@@ -410,10 +448,8 @@ struct CareFileReview: View {
                     confirmingSave = true
                     return
                 }
-                let position = review.currentPosition
-                let saved = try await scanner.saveCareDraft(sections: review.sections, picks: selection.picks,
-                                                            options: review.options, position: position, replacing: previous)
-                savedUntil = saved.expires
+                try await checkpoint(using: scanner, replacing: previous)
+                autosave = updating
             } catch { issue = "Couldn’t save the draft. " + error.localizedDescription }
         }
     }
@@ -438,19 +474,50 @@ struct StoppedCareReview: View {
     let workspace: Workspace
     @State private var resume = false
     @State private var discard = false
+    @State private var saving = false
+    @State private var save = false
+    @State private var previous: CareDraft?
+    @State private var status: String?
+
 
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Label("Stopped scan · \(workspace.stoppedPreviewCount) early marks", systemImage: "stop.circle").font(.headline)
-                Text("Kept in memory until you quit or stop another scan with marks.")
+                Text(status ?? "Keep in memory or save for seven days on this Mac.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Save Draft…") {
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        previous = try await workspace.scanner.careDraft()
+                        save = true
+                    } catch { status = "Couldn’t read the saved draft." }
+                }
+            }
             Button("Discard…") { discard = true }
             Button("Resume Review…") { resume = true }.buttonStyle(.borderedProminent)
         }
         .padding(12).panel(12).padding(.bottom, 10).disabled(workspace.locked)
+        .disabled(saving)
+        .alert(previous == nil ? "Save interrupted review?" : "Replace the saved Smart Care draft?", isPresented: $save) {
+            Button("Cancel", role: .cancel) {}
+            Button(previous == nil ? "Save Draft" : "Replace Draft") {
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        try await workspace.saveStoppedPreview(replacing: previous)
+                        status = "Saved. Resume Draft in Smart Care after reopening."
+                    } catch { status = "Draft not saved. Check access and recheck your marks." }
+                }
+            }
+        } message: {
+            Text("Save filters, position and up to 4,096 marked paths including hidden marks and keeper identities locally for seven days. No approval is saved. Resume requires a new scan.")
+        }
         .alert("Recheck early marks?", isPresented: $resume) {
             Button("Cancel", role: .cancel) {}
             Button("Scan Again & Review") { workspace.resumeStoppedPreview() }

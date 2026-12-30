@@ -29,6 +29,37 @@ final class ExplorerReviewIndexTests: XCTestCase {
         return query
     }
 
+    func testCrossPageProposalKeepsHiddenMarksRespectsCapacityAndSkipsReplacements() async throws {
+        let (scanner, root) = try setup()
+        let files = try (0..<205).map { try write(root, String(format: "match%03d.txt", $0)) }
+        let other = try write(root, "outside.txt")
+        var review = try scanner.explore(root).reviewFolder(root, limit: 71)
+        while review.limited { review = try await review.continuing(using: scanner) }
+        let page = try await review.page(query: all, category: .all, order: .path, number: 2, using: scanner)
+        var chosen = ExplorerSelection()
+        XCTAssertTrue(try XCTUnwrap(page.rows.first { $0.id == other }).mark(in: &chosen))
+        var prior = ExplorerSelection()
+        XCTAssertTrue(try XCTUnwrap(page.rows.first).mark(in: &prior))
+        try Data([0]).write(to: files[1], options: .atomic)
+        var query = all
+        query.search = "match0"
+        let partial = try await review.propose(.select, query: query, category: .all, order: .name,
+                                               chosen: chosen, prior: prior, capacity: 5, using: scanner)
+        XCTAssertEqual(partial.selection.urls, [other, files[0], files[2], files[3]])
+        XCTAssertEqual(partial.deferred, 96)
+        XCTAssertEqual(partial.unavailable, 1)
+        query.search = "match"
+        let inverse = try await review.propose(.invert, query: query, category: .all, order: .name,
+                                               chosen: partial.selection, prior: prior, capacity: 4096, using: scanner)
+        XCTAssertEqual(inverse.outsideFilter, 1)
+        XCTAssertEqual(inverse.added, 200)
+        XCTAssertEqual(inverse.removed, 3)
+        XCTAssertTrue(inverse.selection.urls.isDisjoint(with: prior.urls))
+        let clear = try await review.propose(.deselect, query: query, category: .all, order: .path,
+                                             chosen: inverse.selection, prior: prior, capacity: 4096, using: scanner)
+        XCTAssertEqual(clear.selection.urls, [other])
+    }
+
     func testLateLargestAndNavigationAcrossEveryScannedBatch() async throws {
         let (scanner, root) = try setup()
         let files = try (0..<212).map { try write(root, String(format: "Note %03d.txt", $0)) }

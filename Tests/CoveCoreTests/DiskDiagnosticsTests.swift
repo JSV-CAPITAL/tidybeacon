@@ -44,6 +44,8 @@ final class DiskDiagnosticsTests: XCTestCase {
 
     func testContainerCapacityUsesSharingAndKeepsAvailabilitySeparate() throws {
         let disk = try Fixture().read()
+        XCTAssertEqual(DiskDiagnostics.Allocation(disk, identity: UUID())?.dataSnapshotCount, 0)
+        XCTAssertNil(try DiskDiagnostics.Allocation(Fixture().read(allocationOnly: true), identity: UUID())?.dataSnapshotCount)
         XCTAssertEqual(disk.capacity, 1000)
         XCTAssertEqual(disk.free, 300)
         XCTAssertEqual(disk.allocated, 700)

@@ -483,7 +483,7 @@ import os
         #endif
     }
 
-    static func liveReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore) async throws {
+    static func liveReview(_ w: Workspace, home: URL, window: NSWindow, gate: DispatchSemaphore, entered: DispatchSemaphore) async throws {
         @MainActor func wait(_ step: String, until done: () -> Bool) async throws {
             let start = ContinuousClock.now
             while !done() {
@@ -579,6 +579,9 @@ import os
         try Data("new keeper".utf8).write(to: keeper.url, options: .atomic)
         expected[logs[0]] = nil
         review.filter = .init()
+        #if DETACHED_REVIEW
+        try await wait("first held scan") { entered.wait(timeout: .now()) == .success }
+        #endif
         gate.signal()
         try await wait("final checks") { !w.scanning && review.date != nil && review.ready }
         try checkPairs(w.care?.smart.duplicates, in: home)
@@ -622,8 +625,16 @@ import os
         else { throw Failure.incorrectResult }
         reopened.selection.set([duplicate], selected: true)
         #endif
+        #if DETACHED_REVIEW
+        try await wait("second held scan") { entered.wait(timeout: .now()) == .success }
+        #endif
         let cancel = ContinuousClock.now
         w.cancel()
+        #if DETACHED_REVIEW
+        try await wait("independent dismissal") { w.careFiles == nil }
+        guard w.locked, w.stoppingSmartScan else { throw Failure.incorrectResult }
+        print("Dismissed while worker held, still locked", ContinuousClock.now - cancel)
+        #endif
         gate.signal()
         try await wait("cancel") { !w.scanning }
         guard w.careFiles == nil, !w.locked, w.scanNotice?.cancelled == true, w.care?.date == prior,
@@ -632,6 +643,13 @@ import os
               "confirmed=false cancel=\(ContinuousClock.now-cancel) elapsedWithGate=\(ContinuousClock.now-start)")
         #if STOP_REVIEW
         guard w.stoppedPreviewCount == 3 else { throw Failure.incorrectResult }
+        #if DETACHED_REVIEW
+        try await w.saveStoppedPreview(replacing: nil)
+        let persisted = try await w.scanner.careDraft()
+        guard let persisted, persisted.count == 3 else { throw Failure.incorrectResult }
+        try await w.scanner.forgetCareDraft(persisted)
+        print("Stopped marks checkpointed without approval")
+        #endif
         try Data("replaced after stop".utf8).write(to: changed.url, options: .atomic)
         try Data("keeper replaced after stop".utf8).write(to: newKeeper.url, options: .atomic)
         w.resumeStoppedPreview()
@@ -675,7 +693,7 @@ import os
         let full = CommandLine.arguments.contains("--full")
         let gate = (full || CommandLine.arguments.contains("--live")) ? DispatchSemaphore(value: 0) : nil
         defer { gate?.signal() }
-        let entered = full ? DispatchSemaphore(value: 0) : nil
+        let entered = DispatchSemaphore(value: 0)
         let w = try fixture(home, gate: gate, entered: entered)
         w.showingGuide = false
         guard !w.maintenance.updates, !w.maintenance.malware, !w.maintenance.trash else { throw Failure.invalidFixture }
@@ -703,10 +721,10 @@ import os
         defer { worker?.cancel() }
         #if LIVE_REVIEW
         if let gate {
-            if let entered {
+            if full {
                 try await fullReview(w, home: home, window: window, gate: gate, entered: entered)
             } else {
-                try await liveReview(w, home: home, window: window, gate: gate)
+                try await liveReview(w, home: home, window: window, gate: gate, entered: entered)
             }
             worker?.cancel()
             let reads = try await worker?.value ?? 0

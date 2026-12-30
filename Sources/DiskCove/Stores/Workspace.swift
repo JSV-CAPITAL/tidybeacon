@@ -322,6 +322,7 @@ final class Workspace {
     private(set) var previewSelection = PreviewSelection()
     var previewPicks: [URL: Int64] { previewSelection.picks }
     private var previewPosition = CareDraft.Position()
+    @ObservationIgnored private var stoppingReview: CareFileSession?
     private var stoppedPreview: CareDraft.Stopped?
     var stoppedPreviewCount: Int { stoppedPreview?.count ?? 0 }
     @ObservationIgnored private var preparingPreview: Task<CareDraft.Stopped, Never>?
@@ -497,6 +498,12 @@ final class Workspace {
         }
     }
 
+    private func dismissReview() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { careFiles = nil }
+    }
+
     func closeCareFiles(_ review: CareFileSession, discarding: Bool = false) {
         guard careFiles === review, !stoppingSmartScan else { return }
         if !discarding {
@@ -508,7 +515,7 @@ final class Workspace {
         review.stop()
         Task {
             await review.waitForWorker()
-            if careFiles === review { careFiles = nil }
+            if careFiles === review { dismissReview() }
         }
     }
 
@@ -667,6 +674,11 @@ final class Workspace {
         resumeCareReview(quick: draft.isQuick, position: draft.position, savedID: draft.id) { scanner, result, browsers in
             try draft.resume(using: scanner, report: result, browsers: browsers, isRunning: appIsRunning)
         }
+    }
+
+    func saveStoppedPreview(replacing previous: CareDraft?) async throws {
+        guard !locked, rulesAreCurrent(), let stoppedPreview else { throw CocoaError(.fileReadUnknown) }
+        _ = try await stoppedPreview.save(using: scanner, options: scanOptions(background: false), replacing: previous)
     }
 
     func forgetStoppedPreview() {
@@ -1101,7 +1113,8 @@ final class Workspace {
             guard token == id else { return }
             if stoppingSmartScan {
                 if let resuming { _ = await resuming.result }
-                await careFiles?.waitForWorker()
+                await stoppingReview?.waitForWorker()
+                stoppingReview = nil
                 if let preparingPreview { stoppedPreview = await preparingPreview.value }
                 guard token == id else { return }
                 retrying = nil
@@ -1154,7 +1167,7 @@ final class Workspace {
     }
 
     private func finishScan() {
-        if careFiles?.date == nil { careFiles = nil }
+        if let review = careFiles, review.date == nil { dismissReview() }
         fileChecks = nil
         manualScanID = nil
         continuingDeepScan = false
@@ -1191,7 +1204,15 @@ final class Workspace {
         guard let busy = self.busy, !stoppingSmartScan else { return }
         if busy == .overview {
             stoppingSmartScan = true
-            careFiles?.stop()
+            stoppingReview = careFiles
+            stoppingReview?.stop()
+            if let review = stoppingReview {
+                Task {
+                    // Give the acknowledgement a frame, then leave the dashboard locked until all joins finish.
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if stoppingSmartScan, careFiles === review { dismissReview() }
+                }
+            }
         }
         scanTask?.cancel()
         deepControl?.setPaused(false)

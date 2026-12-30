@@ -71,6 +71,7 @@ public struct DiskDiagnostics: Sendable {
 
         public let date: Date
         public let allocated: Int64
+        public let dataSnapshotCount: Int?
         private let identity: UUID
         private let capacity: Int64
         private var groups: [Group: Int64] = [:]
@@ -80,6 +81,7 @@ public struct DiskDiagnostics: Sendable {
             self.identity = identity
             date = disk.date
             capacity = disk.capacity
+            dataSnapshotCount = disk.dataSnapshots?.count
             allocated = disk.allocated
             groups[.overhead] = rest
             for volume in disk.volumes {
@@ -102,18 +104,18 @@ public struct DiskDiagnostics: Sendable {
         }
     }
 
-    public static func allocation(home: URL) throws -> Allocation? {
+    public static func allocation(home: URL, countSnapshots: Bool = false) throws -> Allocation? {
         func identity(_ url: URL) -> UUID? {
             guard let value = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
             return UUID(uuidString: value)
         }
         guard let id = identity(URL(filePath: dataPath)), identity(home) == id else { return nil }
         let deadline = ContinuousClock.now + .seconds(8)
-        let disk = try read(available: nil, allocationOnly: true) { try diskutil($0, deadline: deadline) }
+        let disk = try read(available: nil, allocationOnly: true, countSnapshots: countSnapshots) { try diskutil($0, deadline: deadline) }
         return Allocation(disk, identity: id)
     }
 
-    static func read(available: Int64?, allocationOnly: Bool = false, query: ([String]) throws -> Data?) throws -> Self {
+    static func read(available: Int64?, allocationOnly: Bool = false, countSnapshots: Bool = false, query: ([String]) throws -> Data?) throws -> Self {
         typealias Record = [String: Any]
         func plist(_ args: [String]) throws -> Record? {
             try Task.checkCancellation()
@@ -167,7 +169,7 @@ public struct DiskDiagnostics: Sendable {
         }
         if allocationOnly {
             return Self(container: container, capacity: capacity, free: free, available: nil, volumes: volumes,
-                        stores: [], dataSnapshots: nil, systemSnapshots: nil)
+                        stores: [], dataSnapshots: countSnapshots ? try snapshots(dataID) : nil, systemSnapshots: nil)
         }
         let data = try snapshots(dataID)
         let system = try snapshots("/")

@@ -309,6 +309,31 @@ private struct StorageEventCard: View {
 
     @ViewBuilder private var context: some View {
         Text("Possible contributors · activity only, excluded from estimates").fontWeight(.semibold)
+        if let delta = event.swapChange(metrics.samples.map { ($0.date, $0.swapUsed) }) {
+            LabeledContent("Swap change during loss", value: signed(delta))
+            if delta > 0 {
+                Text("Review memory use in Running Apps. Swap can overlap virtual memory allocation. Never add these amounts together.")
+            }
+        } else {
+            Text("No continuous swap readings spanning this loss.").foregroundStyle(.secondary)
+        }
+        let incidents = metrics.health.timeline.episodes.filter {
+            $0.signal == .pressure && $0.onset.date <= event.low.date && $0.last.date >= event.start.date
+        }
+        if let episode = incidents.first {
+            Text("Memory pressure overlapped this drop · \(episode.onset.date.formatted()) – \(episode.last.date.formatted()).")
+        } else {
+            Text("No overlapping pressure episode recorded. Missing history cannot rule out pressure.").foregroundStyle(.secondary)
+        }
+        if let processes = metrics.health.processes {
+            let writers = processes.recentWriters(since: max(event.start.date, event.low.date - 600), until: event.low.date)
+            if !writers.isEmpty {
+                Text("Top writers still running · sampled writes, not retained bytes").fontWeight(.medium)
+                ForEach(writers.prefix(4), id: \.load.id) { writer in
+                    LabeledContent(writer.load.name, value: bytes(writer.bytes))
+                }
+            }
+        }
         if let writes = event.observedWrites {
             Text("\(bytes(writes)) of observed writes in up to 10 minutes before the low point. Partial readings can include overwrites and other disks.")
         } else {
@@ -317,6 +342,11 @@ private struct StorageEventCard: View {
         let readings = trends.allocations.filter { $0.date >= event.start.date && $0.date <= event.low.date }
         if let first = readings.first, let last = readings.last, let changes = last.changes(from: first) {
             Text("APFS allocation \(signed(last.allocated - first.allocated)) · \(first.date.formatted()) → \(last.date.formatted())")
+            if let a = first.dataSnapshotCount, let b = last.dataSnapshotCount {
+                LabeledContent("Data snapshots · count only", value: "\(a) → \(b)")
+            } else {
+                Text("Snapshot counts unavailable for one or both readings.").foregroundStyle(.secondary)
+            }
             ForEach(DiskDiagnostics.Allocation.Group.allCases, id: \.self) { group in
                 if let amount = changes[group], amount != 0 {
                     LabeledContent(group.rawValue, value: signed(amount))

@@ -27,6 +27,11 @@ final class StorageTimelineTests: XCTestCase {
         sample(&timeline, 50, 280)
         let event = try XCTUnwrap(timeline.events.first)
         XCTAssertEqual(event.status, .active)
+        let swap: [(Date, Int64?)] = [(start + 10, 50), (start + 20, 110), (start + 30, 100), (start + 40, 180)]
+        XCTAssertEqual(event.swapChange(swap), 130)
+        XCTAssertNil(event.swapChange([swap[0], swap[3]]))
+        XCTAssertNil(event.swapChange(Array(swap.dropFirst())))
+        XCTAssertNil(event.swapChange([swap[0], (start + 20, nil), swap[2], swap[3]]))
         XCTAssertEqual(event.loss, 100)
         XCTAssertEqual(event.restored, 80)
         let resumed = StorageTimeline(saved: try timeline.encoded(), now: start + 51)

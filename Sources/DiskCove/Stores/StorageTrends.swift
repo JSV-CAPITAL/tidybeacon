@@ -157,7 +157,8 @@ final class StorageTrends {
         }
         if !watching.isEmpty { checkExclusions(IgnoreList(defaults: defaults)) }
         refreshGrowth()
-        let interval: TimeInterval = (growth?.drop ?? 0) > 0 ? 900 : 3600
+        let activeLoss = timeline.enabled && timeline.events.first?.status == .active
+        let interval: TimeInterval = activeLoss && adaptive ? 60 : (growth?.drop ?? 0) > 0 ? 900 : 3600
         if Date().timeIntervalSince(allocationAttempt ?? .distantPast) >= interval { sampleVolumes() }
         update()
         let elapsed = Date().timeIntervalSince(lastAttempt ?? .distantPast)
@@ -226,7 +227,10 @@ final class StorageTrends {
     func sampleVolumes() {
         guard comparingVolumes, recording, sampling == nil, !clearing else { return }
         allocationAttempt = .now
-        let job = Task.detached(priority: .utility) { [home] in try DiskDiagnostics.allocation(home: home) }
+        let counts = adaptive && timeline.enabled
+        let job = Task.detached(priority: .utility) { [home] in
+            try DiskDiagnostics.allocation(home: home, countSnapshots: counts)
+        }
         sampling = Task {
             let next = await withTaskCancellationHandler { try? await job.value } onCancel: { job.cancel() }
             guard !Task.isCancelled else { return }

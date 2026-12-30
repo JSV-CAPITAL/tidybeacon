@@ -25,7 +25,7 @@ public struct CareDraft: Identifiable, Sendable {
         public let notice: String
     }
 
-    /// Session-only. Keep just the marked entries and their keeper evidence, never a cleanup plan.
+    /// In memory until explicitly saved. Keep just the marked entries and their keeper evidence, never a cleanup plan.
     public struct Stopped: Sendable {
         public let position: Position
         private let picks: [URL: Int64]
@@ -41,6 +41,12 @@ public struct CareDraft: Identifiable, Sendable {
                 return .init(id: section.id, items: items, bytes: items.reduce(0) { $0 + $1.bytes },
                              home: section.home, copyRoots: section.copyRoots)
             }
+        }
+
+        public func save(using scanner: Scanner, options: CareOptions, replacing draft: CareDraft?) async throws -> CareDraft {
+            guard !options.isQuick, !picks.isEmpty else { throw CareRetryError.settingsChanged }
+            return try await scanner.saveCareDraft(sections: sections, picks: picks, options: options,
+                                                   position: position, replacing: draft)
         }
 
         public func resume(using scanner: Scanner, report: CareReport, browsers: BrowserStorage,

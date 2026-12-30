@@ -420,6 +420,11 @@ final class CareScanTests: XCTestCase {
         var scanner = CoveCore.Scanner(home: home)
         let current = try await Self.scan(home, options: options)
         XCTAssertEqual(try stopped.resume(using: scanner, report: current, browsers: browsers) { _ in false }.picks, marks)
+        let checkpoint = try await stopped.save(using: scanner, options: options, replacing: nil)
+        let reopened = try await CoveCore.Scanner(home: home).careDraft()
+        XCTAssertEqual(reopened?.position, position)
+        XCTAssertEqual(reopened?.count, 4)
+        try await scanner.forgetCareDraft(checkpoint)
         // Same paths, contents and lengths, but replacement files must lose their marks.
         try writeOld(logs[1])
         try Data(repeating: 123, count: 4096).write(to: keeper.url, options: .atomic)

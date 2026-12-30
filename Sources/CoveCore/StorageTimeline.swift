@@ -18,6 +18,18 @@ public struct StorageTimeline: Sendable {
         public var loss: Int64 { start.free - low.free }
         public var restored: Int64 { last.free - low.free }
 
+        // Session samples are context only. Do not bridge sleep, missing samples or a partial interval.
+        public func swapChange(_ readings: [(Date, Int64?)]) -> Int64? {
+            let window = readings.filter { $0.0 >= start.date && $0.0 <= low.date }
+            let margin = min(5, low.date.timeIntervalSince(start.date) / 4)
+            guard window.count > 1, let first = window.first, let last = window.last,
+                  first.0.timeIntervalSince(start.date) <= margin, low.date.timeIntervalSince(last.0) <= margin,
+                  window.allSatisfy({ ($0.1 ?? -1) >= 0 }),
+                  zip(window, window.dropFirst()).allSatisfy({ a, b in b.0 > a.0 && b.0.timeIntervalSince(a.0) <= 10 }),
+                  let before = first.1, let after = last.1 else { return nil }
+            return after - before
+        }
+
         fileprivate var valid: Bool {
             start.date.timeIntervalSince1970 > 0 && start.date < low.date && low.date <= last.date &&
             [start, low, last].allSatisfy { $0.total == start.total && $0.free >= 0 && $0.free <= $0.total } &&

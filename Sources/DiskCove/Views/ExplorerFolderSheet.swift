@@ -34,7 +34,7 @@ struct ExplorerFolderSheet: View {
 }
 
 private struct FolderFiles: View {
-    private enum Operation { case more, restart, save, add, checkDraft }
+    private enum Operation: Equatable { case more, restart, save, add, checkDraft, bulk(ExplorerFolderReview.MarkAction) }
     private struct Filter: Equatable {
         let query: FileQuery
         let category: Downloads.Category
@@ -66,6 +66,8 @@ private struct FolderFiles: View {
     @State private var failure: String?
     @State private var confirmHidden = false
     @State private var coverage = false
+    @State private var proposal: ExplorerFolderReview.Proposal?
+    @State private var previewMarks = false
     private var prior: ExplorerSelection { workspace.explorerSelection }
 
     init(workspace: Workspace, start: (ExplorerFolderReview, ExplorerSelection.Review?, Bool),
@@ -181,6 +183,14 @@ private struct FolderFiles: View {
         let scanner = workspace.scanner
         do {
             switch task {
+            case .bulk(let action):
+                let snapshot = filter
+                let change = try await review.propose(action, query: query, category: category, order: order,
+                                                      chosen: chosen, prior: prior, capacity: workspace.remainingCapacity,
+                                                      using: scanner)
+                guard !Task.isCancelled, task == operation, snapshot == filter, workspace.rulesAreCurrent() else { return }
+                proposal = change
+                previewMarks = true
             case .more:
                 let next = try await review.continuing(using: scanner)
                 guard !Task.isCancelled, task == operation else { return }
@@ -288,6 +298,11 @@ private struct FolderFiles: View {
             HStack {
                 Text("\(matches.count.formatted()) matches · \(bytes(matches.total))")
                 Spacer()
+                Menu("Matching") {
+                    ForEach(ExplorerFolderReview.MarkAction.allCases, id: \.self) { action in
+                        Button(action.rawValue + "…") { operation = .bulk(action) }
+                    }
+                }.fixedSize().disabled(matches.count == 0)
                 Button("Select Page") {
                     for file in rows where visible.contains(file.id) { file.mark(in: &chosen) }
                 }.disabled(visible.isSubset(of: chosen.urls) || chosen.urls.union(visible).count > BulkCleanup.capacity)
@@ -315,6 +330,15 @@ private struct FolderFiles: View {
                     if hidden > 0 { confirmHidden = true } else { operation = .add }
                 }.disabled(chosen.count == 0 || overLimit).buttonStyle(.borderedProminent)
             }
+        }
+        .alert("Preview matching files", isPresented: $previewMarks, presenting: proposal) { change in
+            Button("Apply Marks") { chosen = change.selection }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            let hiddenMarks = change.selection.urls.subtracting(visible).count
+            let deferred = change.deferred > 0 ? "\n\(change.deferred) beyond capacity remain unmarked. Finish pending batches, then rescan and review the rest." : ""
+            let coverage = review.limited ? "Partial scan" : "Scanned results"
+            Text("\(coverage) · \(matches.count) matches. Add \(change.added), remove \(change.removed).\n\(change.selection.count) marks · \(bytes(change.selection.bytes)), including \(hiddenMarks) off this page and \(change.outsideFilter) outside this filter.\n\(review.excludedCount) excluded · \(review.ignoredCount) ignored · \(review.skippedCount) skipped · \(change.unavailable) unavailable. \(prior.count) prior Explorer marks stay unchanged.\(deferred)\nNothing moves. Review and confirm each batch of up to 100 separately.")
         }
         .alert("Recheck \(hidden) hidden or unavailable choices?", isPresented: $confirmHidden) {
             Button("Add All \(chosen.count)") { operation = .add }

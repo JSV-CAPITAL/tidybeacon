@@ -164,7 +164,7 @@ struct StorageTrendView: View {
                         .disabled(trends.sampling != nil || workspace.locked)
                 }
             }
-            Text("When enabled, TidyBeacon measures the startup disk hourly or every 15 minutes during a drop. It keeps up to 24 hours of totals in memory. Pausing, switching this off or quitting clears them.")
+            Text("When enabled, TidyBeacon measures the startup disk hourly or every 15 minutes during a drop. With adaptive tracking it can check every minute during a loss and include Data snapshot counts. Up to 48 totals stay in memory for 24 hours. Pausing, switching this off or quitting clears them.")
                 .font(.callout).foregroundStyle(.secondary)
             if trends.allocationUnavailable {
                 Text("Comparison requires a home folder on the startup Data volume and complete APFS readings.")
