@@ -257,7 +257,10 @@ import os
         while w.busy == .overview && !(w.phase == target && (1..<(projects * 100)).contains(w.count)) {
             try await Task.sleep(for: .milliseconds(2))
         }
-        guard w.busy == .overview else { throw Failure.scanBlocked }
+        guard w.busy == .overview else {
+            print("Missed cancellation target", target, "last phase", w.phase, "count", w.count, "error", w.error as Any)
+            throw Failure.scanBlocked
+        }
         let pause = clicks && paused ? try button("Pause Deep Scan", in: host) : nil
         let pauseStart = ContinuousClock.now
         if paused {
@@ -266,7 +269,10 @@ import os
             while w.busy == .overview && !w.deepWaiting && ContinuousClock.now - pauseStart < .seconds(10) {
                 try await Task.sleep(for: .milliseconds(2))
             }
-            guard w.deepWaiting else { throw Failure.scanBlocked }
+            guard w.deepWaiting else {
+                print("Pause did not settle", w.phase, "paused", w.deepPaused, "scanning", w.scanning, "error", w.error as Any)
+                throw Failure.scanBlocked
+            }
         }
         let pauseTime = ContinuousClock.now - pauseStart
         var cancel: NSRect?
