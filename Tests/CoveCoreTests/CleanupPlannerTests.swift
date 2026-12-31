@@ -20,6 +20,7 @@ final class CleanupPlannerTests: XCTestCase {
     func testAppBreakdownAndManualPlannerChoice() throws {
         let home = try fixture()
         for (index, name) in ["Slack", "Notion"].enumerated() {
+            try SignedCacheFixture.create(home, folder: name, id: name == "Slack" ? "com.tinyspeck.slackmacgap" : "notion.id", cache: false)
             let cache = home.appending(path: "Library/Application Support/\(name)/GPUCache")
             try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
             for file in ["index", "data_0"] {

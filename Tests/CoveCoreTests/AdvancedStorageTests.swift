@@ -88,9 +88,29 @@ final class AdvancedStorageTests: XCTestCase {
         XCTAssertTrue(try AdvancedStorage(home: home).scan(includeManaged: false).entries.isEmpty)
     }
 
+    func testRecheckPreservesOtherAppAndRejectsUnknownContents() throws {
+        let home = try fixture()
+        let store = storage(home)
+        for rule in CleanupRules.managerApps.prefix(2) {
+            try SignedCacheFixture.create(home, folder: rule.folder, id: rule.bundle)
+        }
+        let report = try store.scan(includeManaged: false) { $0 == "com.tinyspeck.slackmacgap" }
+        XCTAssertEqual(report.applications.map(\.id), ["Code"])
+        XCTAssertEqual(report.cacheIssues.first?.state, .running)
+        let fresh = try store.recheck("Slack", in: report, ignoring: .init()) { _ in false }
+        XCTAssertEqual(fresh.applications.count, 2)
+        XCTAssertTrue(fresh.applications.allSatisfy(\.verified))
+        try write(home, "Library/Application Support/Slack/GPUCache/session.sqlite")
+        let changed = try store.recheck("Slack", in: fresh, ignoring: .init()) { _ in false }
+        XCTAssertEqual(changed.applications.map(\.id), ["Code"])
+        XCTAssertEqual(changed.cacheIssues.first?.state, .protected)
+        XCTAssertThrowsError(try store.recheck("../Documents", in: fresh, ignoring: .init()) { _ in false })
+    }
+
     func testDesktopApplicationCacheGuardsRunStateAndLayout() throws {
         let home = try fixture()
         let store = storage(home)
+        try SignedCacheFixture.create(home, folder: "Slack", id: "com.tinyspeck.slackmacgap", cache: false)
         let gpu = "Library/Application Support/Slack/GPUCache/"
         let marker = try write(home, gpu + "index")
         XCTAssertTrue(try store.scan { _ in false }.entries.isEmpty)
@@ -117,6 +137,9 @@ final class AdvancedStorageTests: XCTestCase {
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         let apps = ["Slack", "Code", "discord", "obsidian"]
+        for rule in CleanupRules.desktopApps where apps.contains(rule.folder) {
+            try SignedCacheFixture.create(home, folder: rule.folder, id: rule.bundle, cache: false)
+        }
         for app in apps + ["Unknown"] {
             let folder = "Library/Application Support/\(app)/GPUCache/"
             try write(home, folder + "index")
@@ -131,6 +154,11 @@ final class AdvancedStorageTests: XCTestCase {
             return destination
         }
         XCTAssertTrue(results.compactMap(\.failure).isEmpty)
+        let outcome = try XCTUnwrap(CleanupOutcome(results.map(ActivityRecord.tool),
+            before: .init(available: 100, total: 1000), after: .init(available: 100, total: 1000)))
+        XCTAssertEqual(outcome.appCaches.count, 4)
+        XCTAssertTrue(outcome.appCaches.allSatisfy { $0.count == 1 && ($0.allocated ?? 0) > 0 })
+        XCTAssertEqual(outcome.freeSpaceChange, 0)
         let folders = results.compactMap(\.recovery)
         XCTAssertEqual(Set(folders.map { $0.original.deletingLastPathComponent().lastPathComponent }), Set(apps))
         for receipt in folders {

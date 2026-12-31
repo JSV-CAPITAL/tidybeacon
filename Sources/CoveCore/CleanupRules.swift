@@ -3,7 +3,7 @@ import Foundation
 
 /// Compiled with the app. A rule can narrow an existing validator, never authorize a move by itself.
 public enum CleanupRules {
-    public static let revision = 4
+    public static let revision = 5
 
     struct DesktopApp: Sendable {
         let folder: String

@@ -32,7 +32,7 @@ public struct DuplicateDraft: Codable, Sendable {
         for group in report.groups {
             let marked = group.files.filter { selected.contains($0.url) }
             if marked.isEmpty { continue }
-            guard group.copyProtection == nil, let keep = group.files.first(where: { !selected.contains($0.url) }),
+            guard !marked.contains(where: { report.imageConfidence[$0.url] == .possible }), group.copyProtection == nil, let keep = group.files.first(where: { !selected.contains($0.url) }),
                   group.splitKeeper == nil || group.splitKeeper == keep.url else { throw SpaceInventory.Failure.selection }
             for item in marked {
                 pairs.append(Pair(url: item.url, keeper: keep.url, stamp: item.stamp, retained: keep.stamp, bytes: item.allocated))

@@ -42,7 +42,7 @@ private struct RuleGuide: View {
                     Text("High confidence means a known cache layout or a specific package naming pattern. Moderate matches include unfinished downloads. Limited matches need investigation and stay protected.")
                     Text("Desktop app folders").font(.headline)
                     Text(CleanupRules.desktopFolders.joined(separator: ", ")).foregroundStyle(.secondary)
-                    Text("Signal, Element, Zulip and Insomnia also require a signed installation and recoverable Trash destination. Only their generated caches are checked.")
+                    Text("Also covered for caches only: Signal, Element, Zulip and Insomnia. Every app requires a unique signed installation and recoverable Trash destination.")
                     Text("Generated caches require a matching index, a closed app and 30 days of inactivity. Older preference files are checked locally for format errors and missing app registrations. No preference values are saved.")
                     Text("Confidence describes the rule match. Review the consequences with the lightbulb beside an item.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -51,16 +51,45 @@ private struct RuleGuide: View {
     }
 }
 
-private struct AdvancedReview: View {
+struct AdvancedReview: View {
     let workspace: Workspace
     let report: AdvancedStorage.Report
     let rescan: () -> Void
+    @State private var refreshed: AdvancedStorage.Report?
+    @State private var checking: String?
+    @State private var message: String?
     @State private var managed = false
+
+    private func recheck(_ app: String) -> some View {
+        Button(checking == app ? "Checking…" : "Recheck \(app)") {
+            guard checking == nil, !workspace.locked else { return }
+            checking = app
+            message = nil
+            let previous = refreshed ?? report
+            let ignored = workspace.ignored
+            let scanner = workspace.advanced
+            Task {
+                defer { checking = nil }
+                do {
+                    let result = try await Task.detached(priority: .utility) {
+                        try scanner.recheck(app, in: previous, ignoring: ignored, isRunning: appIsRunning)
+                    }.value
+                    guard ignored == workspace.ignored, !workspace.locked else { return }
+                    if let old = previous.applications.first(where: { $0.id == app }) { selection.subtract(old.urls) }
+                    refreshed = result
+                    let amount = result.applications.first { $0.id == app }?.bytes ?? 0
+                    message = "\(app) rechecked · \(bytes(amount)) eligible. Review refreshed items before marking."
+                    if amount > 0 { managed = false }
+                } catch { message = error.localizedDescription }
+            }
+        }.disabled(checking != nil || workspace.locked)
+    }
     @State private var selection = Set<URL>()
 
     var body: some View {
+        let report = refreshed ?? self.report
         let items = report.entries.compactMap(\.selection)
-        let protectedCount = report.entries.count - items.count
+        let protectedCount = report.entries.count - items.count + report.cacheIssues.count
         let selected = items.filter { selection.contains($0.url) }
         let groups = Dictionary(grouping: report.entries.filter { ($0.selection == nil) == managed }, by: \.kind)
         VStack(alignment: .leading, spacing: 14) {
@@ -85,13 +114,28 @@ private struct AdvancedReview: View {
                 Label("Simulator inventory unavailable. Check the selected Xcode installation.", systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if groups.isEmpty {
+            if let message { Text(message).font(.callout) }
+            if groups.isEmpty && (!managed || report.cacheIssues.isEmpty) {
                 ContentUnavailableView(managed ? "No managed data found" : "Nothing eligible for cleanup",
                     systemImage: managed ? "lock" : "checkmark.circle",
                     description: Text("Only recognized items in standard locations are included."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if managed {
+                            ForEach(report.cacheIssues) { issue in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text("\(issue.label) · \(issue.state.rawValue)").bold()
+                                        Text(issue.reason).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(issue.bytes.map { bytes($0) } ?? "Size unknown")
+                                    recheck(issue.app)
+                                }.padding(.vertical, 8)
+                                Divider()
+                            }
+                        }
                         ForEach(AdvancedStorage.Kind.allCases, id: \.self) { kind in
                             if let entries = groups[kind] {
                                 VStack(alignment: .leading, spacing: 5) {
@@ -112,12 +156,14 @@ private struct AdvancedReview: View {
                                             Text(app.id).bold()
                                             Text(bytes(app.bytes))
                                             Spacer()
+                                            recheck(app.id)
                                             Button(all ? "Unmark app" : "Mark app") {
                                                 if all { selection.subtract(app.urls) }
                                                 else { selection.formUnion(app.urls) }
                                             }.disabled(workspace.locked)
                                         }.padding(.top, 10)
-                                        Text(app.verified ? "Signed installation and cache layout verified" : "Recognized cache layout")
+                                        let held = report.cacheIssues.filter { $0.app == app.id }
+                                        Text("Signed installation and cache layout verified · \(app.entries.count) eligible · \(held.count) in Protected")
                                             .font(.caption).foregroundStyle(.secondary)
                                         Text("Graphics and code may rebuild at launch. Web content may download again.")
                                             .font(.callout)
@@ -151,6 +197,7 @@ private struct AdvancedReview: View {
                 }
             }
         }
+        .disabled(checking != nil)
         .onAppear { managed = items.isEmpty && protectedCount > 0 }
     }
 

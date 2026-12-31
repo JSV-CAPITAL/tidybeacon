@@ -75,6 +75,7 @@ public struct Report: Sendable {
     public var roots: [URL] { folders.map(\.url) }
     public internal(set) var groups: [Group] = []
     public internal(set) var copySelection: CopySelection = .oldest
+    public internal(set) var imageConfidence = [URL: SimilarImages.Confidence]()
     public internal(set) var photoDetails: [URL: PhotoQuality] = [:]
     public internal(set) var files: [FileItem] = []
     public var examined = 0

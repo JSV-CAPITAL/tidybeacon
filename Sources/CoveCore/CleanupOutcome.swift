@@ -7,6 +7,12 @@ public struct CleanupOutcome {
     public let failed: Int
     public let skipped: Int
     public let amount: Int64?
+    public struct CacheResult: Identifiable {
+        public let id: String
+        public let count: Int
+        public let allocated: Int64?
+    }
+    public let appCaches: [CacheResult]
     public let freeSpaceChange: Int64?
     public let freeBefore: Int64?
     public let freeAfter: Int64?
@@ -20,6 +26,13 @@ public struct CleanupOutcome {
         guard skipped <= Int.max - omitted else { return nil }
         self.skipped = skipped + omitted
         let sizes = records.lazy.filter { !$0.failed && $0.updateSkip == nil }.map(\.bytes)
+        let caches = records.filter {
+            $0.kind == .trash && !$0.failed && $0.recovery?.application != nil &&
+            $0.recovery?.isAppBundle == false && $0.recovery?.ticket.support != nil
+        }
+        appCaches = Dictionary(grouping: caches, by: { $0.recovery?.application?.path ?? "" })
+            .map { CacheResult(id: $0.key, count: $0.value.count, allocated: Self.total($0.value.map(\.bytes))) }
+            .sorted { $0.id < $1.id }
         self.kind = kind
         completed = sizes.count
         failed = records.count - completed - omitted

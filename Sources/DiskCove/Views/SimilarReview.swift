@@ -176,6 +176,9 @@ struct PhotoGallery: View {
                         } label: {
                             PhotoPreview(file: file, large: false)
                         }.buttonStyle(.plain).accessibilityLabel("Compare \(file.name)")
+                        if let confidence = file.confidence {
+                            Text(confidence.rawValue + " vs first").font(.caption).foregroundStyle(.secondary)
+                        }
                         if let asset = file.asset, let originals {
                             Text(originals.description(for: asset.id))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -250,6 +253,9 @@ private struct PhotoChoice: View {
 private struct PhotoComparison: View {
     let workspace: Workspace
     let group: [PhotoCandidate]
+    @State private var zoom = 1.0
+    @State private var offset = CGSize.zero
+    @GestureState private var drag = CGSize.zero
     @State var left: Int
     @State var right: Int
     @Environment(\.dismiss) private var dismiss
@@ -262,6 +268,11 @@ private struct PhotoComparison: View {
                 Text("\(selected.count) of \(group.count) selected")
                     .foregroundStyle(.secondary)
                 Spacer()
+                Text("Zoom both")
+                Slider(value: $zoom, in: 1...4, step: 0.25).frame(width: 130)
+                    .accessibilityLabel("Zoom both images")
+                    .onChange(of: zoom) { offset = .zero }
+                Button("Reset") { zoom = 1; offset = .zero }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack(alignment: .top, spacing: 16) {
@@ -271,6 +282,12 @@ private struct PhotoComparison: View {
             Text("Leave at least one image in the group. Choose Done to review your selections before moving anything.")
                 .foregroundStyle(.secondary).font(.callout)
         }.padding(20).frame(width: 860)
+    }
+
+    private func bounded(_ delta: CGSize) -> CGSize {
+        let limit = (zoom - 1) * 150
+        return CGSize(width: min(limit, max(-limit, offset.width + delta.width)),
+                      height: min(limit, max(-limit, offset.height + delta.height)))
     }
 
     private func pane(_ index: Binding<Int>, excluding other: Int, isLeft: Bool, selected: Int) -> some View {
@@ -295,7 +312,9 @@ private struct PhotoComparison: View {
                         .accessibilityLabel("Next image on the \(side)")
                 }
             }
-            PhotoPreview(file: file, large: true).id(file.id)
+            PhotoPreview(file: file, large: true, zoom: zoom, offset: bounded(drag)).id(file.id)
+                .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
+                    .onEnded { offset = bounded($0.translation) })
             if let asset = file.asset, let originals = workspace.libraryScan?.page.originals {
                 Text(originals.description(for: asset.id))
                     .font(.callout).foregroundStyle(.secondary)
@@ -324,6 +343,8 @@ private struct PhotoComparison: View {
 struct PhotoPreview: View {
     let file: PhotoCandidate
     let large: Bool
+    var zoom = 1.0
+    var offset = CGSize.zero
     @State private var picture: PhotoLoader.Preview?
     @State private var failed = false
 
@@ -332,7 +353,7 @@ struct PhotoPreview: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.045))
                 if let picture {
-                    Image(decorative: picture.image, scale: 1).resizable().scaledToFit()
+                    Image(decorative: picture.image, scale: 1).resizable().scaledToFit().scaleEffect(zoom).offset(offset)
                 } else if failed {
                     Label("Preview unavailable", systemImage: "photo")
                 } else {

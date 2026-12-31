@@ -5,11 +5,12 @@ import XCTest
 
 final class SimilarImagesTests: XCTestCase {
     private func image(_ dir: URL, _ name: String, width: Int = 320, inverted: Bool = false,
-                       red: Bool = false, flat: Bool = false, variant: Int = 0) throws -> FileItem {
+                       red: Bool = false, flat: Bool = false, variant: Int = 0, turn: Bool = false) throws -> FileItem {
         let url = dir.appending(path: name)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let canvas = try XCTUnwrap(CGContext(data: nil, width: width, height: width / 2, bitsPerComponent: 8,
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: turn ? width/2 : width, height: turn ? width : width/2, bitsPerComponent: 8,
             bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        if turn { canvas.translateBy(x: CGFloat(width/2), y: 0); canvas.rotate(by: .pi/2) }
         canvas.scaleBy(x: CGFloat(width) / 16, y: CGFloat(width) / 16)
         for y in 0..<4 {
             for x in 0..<8 {
@@ -23,6 +24,81 @@ final class SimilarImagesTests: XCTestCase {
         CGImageDestinationAddImage(output, try XCTUnwrap(canvas.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(output))
         return try XCTUnwrap(FileItem.capture(url))
+    }
+
+    func testCentralCropOnlyNominatesPossibleMatch() throws {
+        let dir = try fixture()
+        let original = try XCTUnwrap(SimilarImages.Fingerprint(image(dir, "first.png")))
+        var crop = Data()
+        for i in 0..<256 {
+            let x = 2 + (i%16 * 12 + 8)/16
+            let y = 2 + (i/16 * 12 + 8)/16
+            let start = 4 * (16*y + x)
+            crop.append(contentsOf: original.pixels[start..<(start+4)])
+        }
+        let smaller = try XCTUnwrap(SimilarImages.Fingerprint(pixels: crop, aspect: original.aspect, hash: original.hash))
+        XCTAssertTrue(SimilarImages.transformed(original, smaller))
+        XCTAssertTrue(SimilarImages.transformed(smaller, original))
+        XCTAssertFalse(original.close(to: smaller, radius: 2))
+    }
+
+    func testDeepCursorReachesMatchBeyondFirst512Anchors() throws {
+        let home = try fixture()
+        let candidate = try image(home, "target.png")
+        let other = try image(home, "other.png", red: true)
+        let target = try JSONEncoder().encode(XCTUnwrap(SimilarImages.Sample(candidate)))
+        let unrelated = try JSONEncoder().encode(XCTUnwrap(SimilarImages.Sample(other)))
+        let db = try ReviewDatabase(path: home.appending(path: "crowded.sqlite").path)
+        try db.run("""
+            CREATE TABLE entries(path TEXT PRIMARY KEY,seen INTEGER,failed INTEGER,digest BLOB);
+            CREATE TABLE visual(path TEXT PRIMARY KEY,sample BLOB,screen INTEGER);
+            CREATE TABLE deepanchors(path TEXT PRIMARY KEY,screen INTEGER);
+            INSERT INTO entries VALUES('z',1,0,NULL);
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<513)
+            INSERT INTO deepanchors SELECT printf('%04d',n),0 FROM ids;
+            """)
+        try db.rows("INSERT INTO visual SELECT path,?,0 FROM deepanchors", [.blob(unrelated)])
+        try db.rows("UPDATE visual SET sample=? WHERE path='0513'", [.blob(target)])
+        try db.rows("INSERT INTO visual VALUES('z',?,0)", [.blob(target)])
+        var cursor = SimilarImages.DeepCursor()
+        for number in 1...2 {
+            try SimilarImages.deepen(db, cursor: &cursor, budget: 256)
+            XCTAssertEqual(cursor.comparisons, number * 256)
+            cursor = try JSONDecoder().decode(SimilarImages.DeepCursor.self, from: JSONEncoder().encode(cursor))
+        }
+        try SimilarImages.deepen(db, cursor: &cursor, budget: 256)
+        XCTAssertEqual(cursor.comparisons, 513)
+        var group: Data?
+        try db.rows("SELECT digest FROM entries") { group = $0.data(0); return false }
+        XCTAssertEqual(group, Data("0513".utf8))
+    }
+
+    func testDeepResumeClassifiesRotationsAndRetainsReference() throws {
+        let home = try fixture(), root = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = try image(root, "a.png")
+        let copy = root.appending(path: "b.png")
+        try FileManager.default.copyItem(at: original.url, to: copy)
+        let rotated = try image(root, "c.png", turn: true)
+        _ = try image(root, "d.png", red: true)
+        let scanner = Scanner(home: home)
+        _ = try scanner.scanDuplicates(root, action: .resume, similar: true) { _,_ in }
+        let partial = try XCTUnwrap(scanner.duplicatePass(root, action: .deepen, similar: true, limit: 1))
+        XCTAssertFalse(try XCTUnwrap(partial.duplicateIndex).complete)
+        XCTAssertTrue(partial.groups.isEmpty)
+        let fresh = Scanner(home: home)
+        let result = try XCTUnwrap(fresh.scanDuplicates(root, action: .resume, similar: true, limit: 1) { _,_ in })
+        XCTAssertGreaterThan(result.duplicateIndex?.deepComparisons ?? 0, 1)
+        XCTAssertEqual(result.imageConfidence[copy], .exact)
+        XCTAssertEqual(result.imageConfidence[rotated.url], .possible)
+        XCTAssertEqual(result.groups.first?.splitKeeper, original.url)
+        XCTAssertNil(TrashPlan(report: result, selection: [rotated.url]))
+        XCTAssertThrowsError(try DuplicateDraft(report: result, selected: [rotated.url]))
+        let draft = try DuplicateDraft(report: result, selected: [copy])
+        XCTAssertEqual(try draft.review(result, scanner: fresh).keepers[copy]?.url, original.url)
+        try Data("changed".utf8).write(to: original.url)
+        XCTAssertThrowsError(try draft.review(result, scanner: fresh))
     }
 
     func testCrossPageImageDraftAndHiddenKeeperChecks() throws {

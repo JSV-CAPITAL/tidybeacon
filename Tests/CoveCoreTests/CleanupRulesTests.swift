@@ -22,6 +22,7 @@ final class CleanupRulesTests: XCTestCase {
     func testDesktopRulesRequireExactGeneratedLayoutAndBlockRunningRenderer() throws {
         let home = try fixture()
         let store = AdvancedStorage(home: home, now: { .now + 31 * 86_400 })
+        try SignedCacheFixture.create(home, folder: "Figma", id: "com.figma.Desktop", cache: false)
         let path = "Library/Application Support/Figma/Code Cache/js/"
         let marker = try write(home, path + "index")
         try write(home, path + "index-dir/the-real-index")
@@ -74,6 +75,7 @@ final class CleanupRulesTests: XCTestCase {
             XCTAssertEqual(related.filter { $0.0 == cache.url }.count, 1)
             XCTAssertFalse(apps.related(cache.bundle, includeNamed: false).contains { $0.0 == cache.url })
         }
+        try SignedCacheFixture.create(home, folder: "Code", id: "com.microsoft.VSCode", cache: false)
         let path = "Library/Application Support/Code/GPUCache/"
         try write(home, path + "index")
         let gpu = try write(home, path + "data_0").deletingLastPathComponent()
@@ -89,6 +91,7 @@ final class CleanupRulesTests: XCTestCase {
     func testDesktopCacheMoveAndRecoveryRequireSameSupportFolder() throws {
         let home = try fixture()
         let storage = AdvancedStorage(home: home, now: { .now + 31 * 86_400 })
+        try SignedCacheFixture.create(home, folder: "Figma", id: "com.figma.Desktop", cache: false)
         let path = "Library/Application Support/Figma/Code Cache/js/"
         try write(home, path + "index")
         try write(home, path + "index-dir/the-real-index")
@@ -107,7 +110,7 @@ final class CleanupRulesTests: XCTestCase {
                                       moveFile: reject, moveFolder: reject).first?.failure)
         let fresh = try XCTUnwrap(storage.scan { _ in false }.entries.first?.selection)
         let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
-        try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         let receipts = storage.clean([fresh], ignoring: .init(), isRunning: { _ in false }, moveFile: reject) { url in
             let to = bin.appending(path: "renamed", directoryHint: .isDirectory)
             try self.fm.moveItem(at: url, to: to)

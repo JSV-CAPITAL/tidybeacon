@@ -86,7 +86,8 @@ public struct PhotoCandidate: Identifiable, Sendable {
     public var date: Date? { file?.modified ?? asset?.created }
     private let measured: Int64?
     public var size: Int64? { file?.allocated ?? asset?.bytes ?? measured }
-    public var protection: String? { asset?.protection }
+    public internal(set) var confidence: SimilarImages.Confidence?
+    public var protection: String? { confidence == .possible ? "Inspect only" : asset?.protection }
 
     init(file: FileItem, quality: PhotoQuality) {
         id = .file(file.url)
@@ -114,7 +115,11 @@ extension Report {
         groups.compactMap { group in
             guard group.kind == .similar else { return nil }
             let items = group.files.compactMap { file in
-                photoDetails[file.url].map { PhotoCandidate(file: file, quality: $0) }
+                photoDetails[file.url].map {
+                    var photo = PhotoCandidate(file: file, quality: $0)
+                    photo.confidence = imageConfidence[file.url]
+                    return photo
+                }
             }
             return items.count == group.files.count ? items : nil
         }

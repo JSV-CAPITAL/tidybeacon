@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.64.0
+## What’s new in 0.65.0
 
-- **Smart Care** keeps scan controls separate from progress changes and checks acknowledgement during interruption tests.
-- **Advanced Cleanup** ranks app caches by size. Review each app separately or combine selected apps in one confirmation.
-- **Similar Images** can save a local index, resume comparisons and carry selections across pages.
+- **Smart Care** scales back preview delivery when input overlaps a slow UI period.
+- **Advanced Cleanup** checks the signed installation for every catalog app. Recheck one app after quitting it and review individual recoveries.
+- **Similar Images** adds resumable Deep Compare, match labels and linked zoom and pan.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.64.0
+## Getting around in 0.65.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -559,9 +559,11 @@ Accessory readings come from the macOS input-device registry for supported USB a
 
 ## Advanced Cleanup
 
+Check **Protected** for running apps, unavailable paths and caches that could not be verified. Unmeasured sizes stay unknown. **Recheck** refreshes only the named app and clears its marks. Other selections stay in place. Activity separates the allocation moved to Trash per app from measured volume change. Review a verified item individually in Recovery Center and confirm Put Back. Occupied destinations stay untouched.
+
 **Desktop app caches** groups eligible items by app and shows the space on disk. Mark individual caches or whole groups, then review your selection. Web content may download again and graphics or scripts may rebuild. A manual Smart Scan with Advanced Cleanup enabled can suggest a cache for a remaining storage goal. It still needs selection and confirmation.
 
-Signal, Element, Zulip and Insomnia require a unique signed installation, an exact generated cache layout and a recovery destination. TidyBeacon checks the installation again before moving the cache. Signature checks establish continuity with the reviewed installation, not publisher endorsement. Profiles, documents, databases and unknown layouts stay out of these rules.
+All 13 catalog apps, including Signal, Element, Zulip and Insomnia, require a unique signed installation, an exact generated cache layout and a recovery destination. TidyBeacon checks the installation again before moving the cache. Signature checks establish continuity with the reviewed installation, not publisher endorsement. Profiles, documents, databases and unknown layouts stay out of these rules.
 
 Start **Scan Advanced Storage** manually. TidyBeacon checks known user locations for Homebrew downloads, npm, Yarn, pnpm metadata, pip HTTP caches, Go build caches, Cargo crates, Gradle builds and temporary downloads, dated diagnostic reports and unfinished DMG, PKG and XIP downloads. It also checks dated npm debug logs, incomplete Homebrew and Rustup downloads and generated caches for Slack, Visual Studio Code, VS Code Insiders, Discord, Obsidian, Figma, Notion, Postman and GitHub Desktop while those apps are closed. Only recognized data unchanged for at least 30 days is offered. Files may need downloading again. Close package managers, stop builds and finish downloads first. TidyBeacon rechecks ownership, age, open files, the Ignore List and selected contents before moving anything to Trash. Restore hidden caches through Finder.
 
@@ -615,9 +617,13 @@ Choose **Last Used** to look up local Spotlight dates for this scan. TidyBeacon 
 
 ### Similar images and screenshots
 
+After a saved folder scan, **Deep Compare** rebuilds the groups and clears the draft after confirmation. It checks earlier group representatives of the same screenshot type beyond the fast search limit, including quarter turns and modest center crops. Work commits in batches of up to 256 comparisons or 32 images. Cancel and choose the same folder to resume. A large collection can require many comparisons. Refresh starts a fresh fast scan.
+
+Each match label refers to the first image. Identical requires a byte and metadata comparison. Strong visual matches can still have different content. Possible rotations and crops are inspection only. Deep groups lock the first image. Open two previews and zoom or drag either pane to examine corresponding details. Reset returns both views to fit.
+
 **Start or Resume Saved Scan** optionally stores paths, identities and small 16×16 color samples locally. Choose the same folder to resume. The index and any separately saved draft expire on access after seven days. **Forget** clears them sooner. Refresh reuses unchanged samples, rebuilds groups and clears the draft. The ordinary folder scan does not save an index.
 
-Discovery runs in passes of up to 2,000 entries and comparison in batches of up to 128. Search paths and filter across pages, including screenshots and groups containing a file of at least 1 MiB. Up to 512 marks can span pages. Oversized groups keep the same protected image across sections. A crowded search checks up to 512 anchors per fingerprint band and may miss matches. Review skipped files and the count of truncated searches. Similar images can contain different details. Compare visually before confirming Trash. Marked files and retained images are checked again before removal.
+Discovery runs in passes of up to 2,000 entries and comparison in batches of up to 128. Search paths and filter across pages, including screenshots and groups containing a file of at least 1 MiB. Up to 512 marks can span pages. Oversized groups keep the same protected image across sections. The fast search checks up to 512 anchors per fingerprint band and may miss matches. Review skipped files and the count of truncated searches. Similar images can contain different details. Compare visually before confirming Trash. Marked files and retained images are checked again before removal.
 
 **Similar Images** searches for close visual matches such as resized and recompressed images. Click a thumbnail to compare two versions side by side. In larger groups, use the arrow keys to change the right image or hold Option while pressing an arrow key to change the left image. Each side skips the other image. **Select for Trash** updates the gallery, and **Done** returns to it. TidyBeacon locks the last remaining image in each group and rechecks both files before a move. Color, brightness and aspect ratio can match across different photos, so review the images yourself.
 

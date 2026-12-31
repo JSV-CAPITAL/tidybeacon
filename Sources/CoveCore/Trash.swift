@@ -42,7 +42,7 @@ public struct TrashPlan: Identifiable, Sendable {
         for group in report.groups {
             let picked = group.files.filter { selection.contains($0.url) }
             if picked.isEmpty { continue }
-            guard group.copyProtection == nil, group.splitKeeper.map({ !selection.contains($0) }) ?? true else { return nil }
+            guard !picked.contains(where: { report.imageConfidence[$0.url] == .possible }), group.copyProtection == nil, group.splitKeeper.map({ !selection.contains($0) }) ?? true else { return nil }
             if group.kind == .copies || group.kind == .similar {
                 guard let keeper = group.files.first(where: { !selection.contains($0.url) }) else { return nil }
                 for item in picked { keepers[item.url] = keeper }

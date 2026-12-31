@@ -2,7 +2,7 @@ import Foundation
 
 /// A checkpoint can nominate candidates. Only freshly compared files enter the normal Trash review.
 public struct DuplicateIndex: Sendable {
-    public enum Action: Sendable { case resume, refresh, page(Int), forget, save(DuplicateDraft), restore, discard }
+    public enum Action: Sendable { case resume, refresh, deepen, page(Int), forget, save(DuplicateDraft), restore, discard }
     public struct Query: Codable, Equatable, Sendable {
         public enum Filter: String, CaseIterable, Codable, Sendable {
             case all = "All groups", large = "100 MB or larger", split = "Over 128 items", screenshots = "Screenshots", photos = "Other images", megabyte = "Contains image ≥ 1 MiB"
@@ -12,6 +12,7 @@ public struct DuplicateIndex: Sendable {
         public init() {}
     }
     public let similar: Bool
+    public let deepComparisons: Int?
     public let limited: Int
     public let query: Query
     public let hasDraft: Bool
@@ -29,6 +30,7 @@ public struct DuplicateIndex: Sendable {
         let rules: [String]
         let started: Date
         var draft: DuplicateDraft?
+        var deep: SimilarImages.DeepCursor?
         var cursor = ExplorerFolderReview.Checkpoint()
     }
 }
@@ -43,7 +45,9 @@ extension Scanner {
                 try duplicatePass(folder, action: next, query: query, similar: similar, limit: limit)
             }
             guard let index = report?.duplicateIndex else { return report }
-            if index.similar && index.inventoryDone {
+            if let count = index.deepComparisons {
+                progress("Deep review · \(count) comparisons · \(index.remaining) images pending", index.checked)
+            } else if index.similar && index.inventoryDone {
                 progress("Compared \(index.checked) images · \(index.remaining) pending · \(index.reused) reused", index.checked)
             } else if index.inventoryDone {
                 progress("Fingerprinted \(index.checked) · \(index.remaining) pending · \(index.reused) reused", index.indexed)
@@ -71,11 +75,12 @@ extension Scanner {
         defer { try? db.run("ROLLBACK") }
         if similar {
             try db.run("""
+                CREATE TABLE IF NOT EXISTS deepanchors(path TEXT PRIMARY KEY, screen INTEGER);
                 CREATE TABLE IF NOT EXISTS visual(path TEXT PRIMARY KEY,sample BLOB,screen INTEGER,limited INTEGER);
                 CREATE TABLE IF NOT EXISTS anchors(band INTEGER,path TEXT,id BLOB,PRIMARY KEY(band,path));
                 """)
         }
-        let clear = "DELETE FROM checkpoint; DELETE FROM entries;" + (similar ? "DELETE FROM visual; DELETE FROM anchors;" : "")
+        let clear = "DELETE FROM checkpoint; DELETE FROM entries;" + (similar ? "DELETE FROM visual; DELETE FROM anchors; DELETE FROM deepanchors;" : "")
         if case .forget = action { try db.run(clear + " COMMIT"); return nil }
         let decoder = JSONDecoder(), encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -106,7 +111,7 @@ extension Scanner {
             saved = nil
         }
         if restart {
-            if similar { try db.run("DELETE FROM anchors") }
+            if similar { try db.run("DELETE FROM anchors; DELETE FROM deepanchors") }
             try db.run("DELETE FROM entries WHERE seen=0; UPDATE entries SET seen=0,failed=0,reused=0")
             saved = nil
         }
@@ -181,7 +186,20 @@ extension Scanner {
             FROM entries WHERE seen=1 AND failed=0 AND digest IS NULL AND EXISTS
             (SELECT 1 FROM entries b WHERE b.seen=1 AND b.size=entries.size AND b.path!=entries.path)
             """
-        if done && !action.isPaging {
+        if case .deepen = action {
+            guard similar, done, saved != nil, session.deep == nil, try count("SELECT count(*) \(pending)") == 0 else {
+                throw SpaceInventory.Failure.changed
+            }
+            session.draft = nil
+            session.deep = .init()
+            try db.run("DELETE FROM deepanchors; UPDATE entries SET digest=NULL")
+        }
+        if done && !action.isPaging, var deep = session.deep {
+            guard similar else { throw ReviewDatabase.Problem.storage }
+            try SimilarImages.deepen(db, cursor: &deep, budget: budget)
+            session.deep = deep
+            try db.rows("UPDATE checkpoint SET value=?", [.blob(try encoder.encode(session))])
+        } else if done && !action.isPaging {
             var hashes = [(String,Data?)]()
             try db.rows("SELECT path,stamp,size,reused \(pending) ORDER BY path LIMIT \(min(128,budget))") { row in
                 try CarePacing.checkpoint()
@@ -267,10 +285,19 @@ extension Scanner {
                         report.skip("Group changed. Refresh the index.")
                         continue
                     }
+                    var uncertain = false
                     for file in files.dropFirst() {
                         try CarePacing.checkpoint()
                         if similar {
-                            if !SimilarImages.matches(first, file) { stale = true; break }
+                            if try Duplicates.identical(first, file) {
+                                report.imageConfidence[file.url] = .exact
+                            } else if SimilarImages.matches(first, file) {
+                                report.imageConfidence[file.url] = .strong
+                            } else if session.deep != nil, let a = SimilarImages.Fingerprint(first), let b = SimilarImages.Fingerprint(file),
+                                      SimilarImages.transformed(a,b), file.isCurrent(), first.isCurrent() {
+                                report.imageConfidence[file.url] = .possible
+                                uncertain = true
+                            } else { stale = true; break }
                         } else if (try? Duplicates.identical(first, file)) != true { stale = true; break }
                     }
                     if stale { report.skip("A comparison could not be verified. Refresh the index."); continue }
@@ -286,14 +313,14 @@ extension Scanner {
                     let protection = similar ? nil : try Duplicates.protection(in: files)
                     let suffix = parts > 1 ? " · section \(part+1) of \(parts)" : ""
                     var group = Group(kind: similar ? .similar : .copies, title: first.url.lastPathComponent + suffix, files: files, copyProtection: protection)
-                    if parts > 1 { group.splitKeeper = first.url }
+                    if parts > 1 || uncertain || (similar && session.deep != nil) { group.splitKeeper = first.url }
                     report.groups.append(group)
                 }
                 return left > 0
             }
         }
-        report.duplicateIndex = try DuplicateIndex(similar: similar,
-            limited: similar && done ? count("SELECT count(*) FROM visual WHERE limited=1") : 0, query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
+        report.duplicateIndex = try DuplicateIndex(similar: similar, deepComparisons: session.deep?.comparisons,
+            limited: similar && done && session.deep == nil ? count("SELECT count(*) FROM visual WHERE limited=1") : 0, query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
             sections: sections, checked: count("SELECT count(*) FROM entries WHERE seen=1 AND digest IS NOT NULL"),
             inventoryDone: done, remaining: remaining,
             reused: count("SELECT count(*) FROM entries WHERE seen=1 AND reused=1"), indexed: similar ? count("SELECT count(*) FROM entries WHERE seen=1") : cursor.eligible,

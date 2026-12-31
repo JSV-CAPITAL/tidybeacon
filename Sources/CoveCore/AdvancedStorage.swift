@@ -46,7 +46,17 @@ public struct AdvancedStorage: Sendable {
         public var verified: Bool { entries.allSatisfy { $0.selection?.cacheProof != nil } }
     }
 
+    public struct CacheIssue: Identifiable, Sendable {
+        public enum State: String, Sendable { case running = "Running", protected = "Protected", unavailable = "Unavailable" }
+        public let id: URL
+        public let app, label: String
+        public let state: State
+        public let reason: String
+        public let bytes: Int64?
+    }
+
     public struct Report: Sendable {
+        public internal(set) var cacheIssues = [CacheIssue]()
         public var applications: [AppGroup] {
             Dictionary(grouping: entries.filter { $0.kind == .app && $0.selection != nil },
                        by: { String($0.name.prefix { $0 != "·" }).trimmingCharacters(in: .whitespaces) })
@@ -92,12 +102,15 @@ public struct AdvancedStorage: Sendable {
     }
 
     private var signedCaches: [AIStorage.AssistantCache] {
-        CleanupRules.managerApps.dropFirst(CleanupRules.desktopApps.count).flatMap { $0.caches(in: home) }
+        CleanupRules.managerApps.flatMap { $0.caches(in: home) }
     }
 
     private func verifiedCache(_ cache: AIStorage.AssistantCache, ignoring ignored: IgnoreList,
                                isRunning: (String) -> Bool) throws -> (ToolItem, InstalledApp)? {
         guard var item = try desktopCache(cache, isRunning: isRunning) else { return nil }
+        let bin = home.appending(path: ".Trash", directoryHint: .isDirectory)
+        guard let trash = directoryInfo(bin), trash.st_uid == getuid(), trash.st_mode & 0o022 == 0,
+              trash.st_dev == item.rootStamp?.device, FileManager.default.isWritableFile(atPath: bin.path) else { return nil }
         let apps = AppRecovery.inventory(home)
         let matches = try apps.scan(in: Array(Set(apps.roots)), ignoring: ignored).apps.filter { $0.bundleID == cache.bundle }
         guard matches.count == 1, let installed = matches.first, !ignored.overlaps(installed.url) else { return nil }
@@ -111,6 +124,46 @@ public struct AdvancedStorage: Sendable {
         return (item, app)
     }
 
+    public func recheck(_ folder: String, in previous: Report, ignoring ignored: IgnoreList,
+                        isRunning: @Sendable (String) -> Bool) throws -> Report {
+        guard let rule = CleanupRules.managerApps.first(where: { $0.folder == folder }) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        var report = previous
+        let urls = Set(rule.caches(in: home).map(\.url))
+        report.entries.removeAll { $0.kind == .app && $0.url.map(urls.contains) == true }
+        report.cacheIssues.removeAll { $0.app == folder }
+        try inspect(rule, ignoring: ignored, isRunning: isRunning, report: &report)
+        return report
+    }
+
+    private func inspect(_ rule: CleanupRules.DesktopApp, ignoring ignored: IgnoreList,
+                         isRunning: (String) -> Bool, report: inout Report) throws {
+        for cache in rule.caches(in: home) where !ignored.overlaps(cache.url) {
+            try Task.checkCancellation()
+            let info = metadata(cache.url)
+            if info == nil && errno == ENOENT { continue }
+            func issue(_ state: CacheIssue.State, _ reason: String, _ bytes: Int64? = nil) {
+                report.cacheIssues.append(CacheIssue(id: cache.url, app: rule.folder, label: cache.label,
+                                                     state: state, reason: reason, bytes: bytes))
+            }
+            if info == nil {
+                issue(.unavailable, "Cannot read this location.")
+            } else if cache.running(isRunning) {
+                issue(.running, "Quit the app and its helpers, then recheck.")
+            } else if let (item, _) = try? verifiedCache(cache, ignoring: ignored, isRunning: isRunning) {
+                report.entries.append(Entry(kind: .app, name: item.label, url: item.url, bytes: item.bytes,
+                                            modified: item.modified, selection: item))
+            } else if let item = try? desktopCache(cache, isRunning: isRunning) {
+                issue(.protected, "Could not verify a unique signed owner and safe recovery destination.", item.bytes)
+            } else {
+                issue(.protected, "Recent or unrecognized contents, unsafe path or missing cache markers.")
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    // Preserve recognition of older receipts without allowing unsigned new moves.
     func desktopCache(at url: URL) -> AIStorage.AssistantCache? {
         desktopCaches.first { $0.url == url }
     }
@@ -224,8 +277,7 @@ public struct AdvancedStorage: Sendable {
         if let cache = signedCaches.first(where: { $0.url == url }) {
             return try verifiedCache(cache, ignoring: ignored, isRunning: isRunning)?.0
         }
-        guard let cache = desktopCache(at: url) else { return nil }
-        return try desktopCache(cache, isRunning: isRunning)
+        return nil
     }
 
     public func scan(ignoring ignored: IgnoreList = .init(), includeManaged: Bool = true, includeDownloads: Bool = true,
@@ -246,22 +298,8 @@ public struct AdvancedStorage: Sendable {
                                             modified: item.modified, selection: item))
             }
         }
-        for cache in signedCaches where !ignored.overlaps(cache.url) {
-            try Task.checkCancellation()
-            if metadata(cache.url) == nil && errno == ENOENT { continue }
-            guard let (item, _) = try? verifiedCache(cache, ignoring: ignored, isRunning: isRunning) else {
-                report.skipped += 1
-                continue
-            }
-            report.entries.append(Entry(kind: .app, name: item.label, url: item.url, bytes: item.bytes,
-                                        modified: item.modified, selection: item))
-        }
-        for cache in desktopCaches where !ignored.overlaps(cache.url) {
-            try Task.checkCancellation()
-            if metadata(cache.url) == nil && errno == ENOENT { continue }
-            guard let item = try desktopCache(cache, isRunning: isRunning) else { continue }
-            report.entries.append(Entry(kind: .app, name: item.label, url: item.url, bytes: item.bytes,
-                                        modified: item.modified, selection: item))
+        for rule in CleanupRules.managerApps {
+            try inspect(rule, ignoring: ignored, isRunning: isRunning, report: &report)
         }
         try Task.checkCancellation()
         if includeManaged {
@@ -390,27 +428,21 @@ public struct AdvancedStorage: Sendable {
                     let recovery = try TrashRecovery.recordAppItem(raw, app: app, home: home, validateApp: {
                         (try? owner.matches(app.url, home: home)) == true && !cache.running(isRunning)
                     }, move: { target in
+                        try FileUseChecks.requireIdle(target)
                         try FileUseChecks.checkCancellation()
+                        guard raw.isCurrent(), !cache.running(isRunning) else { throw CocoaError(.fileReadUnknown) }
                         return try moveFolder(target)
                     })
                     return ToolReceipt(item: item, failure: nil, recovery: recovery)
                 }
-                if let kind {
-                    try FileUseChecks.requireIdle(url, regularFile: file)
-                    guard safe(parent), (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
-                } else {
-                    guard !file, let cache = desktopCache(at: url),
-                          (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
-                    try FileUseChecks.requireIdle(url)
-                    guard (try? desktopCache(cache, isRunning: isRunning)) == item else { return failure }
-                }
+                guard let kind else { return failure }
+                try FileUseChecks.requireIdle(url, regularFile: file)
+                guard safe(parent), (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }
                 try FileUseChecks.checkCancellation()
                 let recovery: TrashRecovery?
                 if file {
                     // Hidden global caches such as ~/.yarn do not qualify for persistent Put Back.
                     recovery = try moveFile(url).flatMap { TrashRecovery.reopen($0.ticket, path: url.path, home: home) }
-                } else if kind == nil {
-                    recovery = try TrashRecovery.recordFolder(item, home: home, move: moveFolder)
                 } else {
                     try CleanupJournal.current?.prepareFolder(item)
                     _ = try moveFolder(url)

@@ -337,6 +337,7 @@ struct DuplicateIssues: View {
 }
 
 struct SavedDuplicates: View {
+    @State private var deepen = false
     let workspace: Workspace
     @State private var forget = false
     @State private var restart = false
@@ -357,6 +358,12 @@ struct SavedDuplicates: View {
                         Button("Next") { workspace.duplicatePass(root, .page(index.page + 1)) }.disabled(index.page+1 >= index.pages)
                     } else {
                         Button("Continue Scan") { workspace.duplicatePass(root, .resume) }
+                    }
+                    if visual && index.complete && index.deepComparisons == nil {
+                        Button("Deep Compare…") { deepen = true }.disabled(marked)
+                            .confirmationDialog("Rebuild visual groups and clear the saved marks? This may take time. Resume with the same folder.", isPresented: $deepen, titleVisibility: .visible) {
+                                Button("Compare rotations and crops") { workspace.duplicatePass(root, .deepen) }
+                            }
                     }
                     Button("Refresh Files") { workspace.duplicatePass(root, .refresh) }.disabled(marked)
                 } else {
@@ -397,6 +404,9 @@ struct SavedDuplicates: View {
                 if query != index.query { Text("Apply to update results.").foregroundStyle(.orange) }
                 Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
                 if visual {
+                    if let count = index.deepComparisons {
+                        Text("Deep review · \(count) comparisons · first image retained · uncertain pairs are inspection only")
+                    }
                     Text("\(index.checked) fingerprinted · \(index.candidates) groups · \(index.limited) crowded searches truncated · \(report.skipped) skipped. Visual matches can be different images. Review each before Trash.")
                 } else if index.complete {
                     Text("\(index.checked) hashed · \(index.candidates) matching groups · \(index.oversized) split with a fixed keeper · Smart Select marks this page")

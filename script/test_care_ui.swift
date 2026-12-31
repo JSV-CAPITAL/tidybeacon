@@ -576,6 +576,10 @@ import os
             print("Full page=\(page) feedback=\(rendered-start)")
             #if PAGE_TIMING
             guard let action = review.lastPageAction, action >= start, action <= rendered else { throw Failure.incorrectResult }
+            #if PHASE_GATE
+            guard let press = review.lastPagePress, press >= start, press <= action else { throw Failure.incorrectResult }
+            print("Page dispatch=\(press-start) stateChange=\(action-press) observedPaint=\(rendered-action)")
+            #endif
             print("Page action=\(action-start) renderAfterAction=\(rendered-action)")
             #endif
             guard review.visible.map(\.id) == Array(logs.dropFirst(page * review.size).prefix(review.size)),
@@ -756,6 +760,9 @@ import os
         #endif
         #if PHASE_GATE
         for i in 0..<8 {
+            let delay = Int.random(in: 0...12)
+            print("Autosave gap ms", delay)
+            try await Task.sleep(for: .milliseconds(delay))
             early.selection.set([retained], selected: i.isMultiple(of: 2))
             _ = early.flush(in: w)
         }
@@ -905,11 +912,17 @@ import os
 
     #if PHASE_GATE
     struct Panels: View {
+        var cleanup: AdvancedStorage.Report? = nil
         let workspace: Workspace
         var body: some View {
             VStack {
                 if workspace.locked { ProgressView() }
-                else if workspace.page == .cloud, let inventory = workspace.cloudInventory {
+                else if workspace.page == .advanced, let cleanup {
+                    AdvancedReview(workspace: workspace, report: cleanup, rescan: {})
+                } else if workspace.page == .similar, let report = workspace.reports[.similar] {
+                    SavedDuplicates(workspace: workspace)
+                    SimilarReview(workspace: workspace, report: report)
+                } else if workspace.page == .cloud, let inventory = workspace.cloudInventory {
                     InventoryPanel(workspace: workspace, report: inventory)
                 } else if let report = workspace.reports[.duplicates] {
                     SavedDuplicates(workspace: workspace)
@@ -968,7 +981,7 @@ import os
             }
             let target = try button(name, in: host, region: region)
             print("Panel click", name, target)
-            try click(host, in: target)
+            try click(host, in: target, queued: true)
         }
         try await settle("indexed") { w.reports[.duplicates]?.duplicateIndex?.pages == 2 }
         try press("Smart Select")
@@ -981,6 +994,46 @@ import os
         try await settle("fresh duplicate plan") { w.plan?.files.count == 9 && w.plan?.keepers.count == 9 }
         w.plan = nil
         w.picks[.duplicates] = [:]
+        let images = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        try fm.createDirectory(at: images, withIntermediateDirectories: true)
+        for n in [120, 240] {
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: n, pixelsHigh: n,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw Failure.invalidFixture }
+            guard let pixels = bitmap.bitmapData else { throw Failure.invalidFixture }
+            for y in 0..<n {
+                for x in 0..<n {
+                    let i = y * bitmap.bytesPerRow + 4 * x
+                    for c in 0..<3 { pixels[i+c] = x < n/2 ? 0 : 255 }
+                    pixels[i+3] = 255
+                }
+            }
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { throw Failure.invalidFixture }
+            try data.write(to: images.appending(path: "Image\(n).png"))
+        }
+        w.page = .similar
+        w.duplicatePass(images, .resume)
+        try await settle("visual matches") { w.reports[.similar]?.photoGroups.count == 1 }
+        try press("Select Extras")
+        try await settle("image marked") { w.picks[.similar]?.count == 1 }
+        try press("Review Selection")
+        try await settle("image keeper") { w.plan?.comparesImages == true && w.plan?.keepers.count == 1 }
+        w.plan = nil
+        w.picks[.similar] = [:]
+        try SignedCacheFixture.create(home, folder: "Slack", id: "com.tinyspeck.slackmacgap")
+        let report = try AdvancedStorage(home: home, now: { Date()+40*86400 }).scan(includeManaged: false) { _ in false }
+        guard report.applications.first?.verified == true else { throw Failure.invalidFixture }
+        w.page = .advanced
+        host.rootView = Panels(cleanup: report, workspace: w).environment(w).background(Color(nsColor: .windowBackgroundColor))
+        try await settle("verified app") { true }
+        try press("Mark app")
+        try await settle("app click") { true }
+        try press("Review Selection")
+        try await settle("app confirmation") { w.toolRequest != nil }
+        guard case .advanced(let items) = w.toolRequest?.action, items.count == 1,
+              items[0].url.lastPathComponent == "GPUCache", fm.fileExists(atPath: items[0].url.path)
+        else { throw Failure.incorrectResult }
+        w.toolRequest = nil
         w.indexCloud(.resume)
         try await settle("indexed cloud") { w.cloudInventory?.examined == 5 }
         try press("Folder Map")
@@ -1002,7 +1055,7 @@ import os
         let reads = try await worker?.value ?? 0
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         print("Panel worker reads", reads)
-        print("Both panels passed with no confirmation, moves or evictions")
+        print("Duplicate, image, cache and cloud panels passed without approval, moves or evictions")
     }
 
     static func queueReview(_ home: URL) async throws {

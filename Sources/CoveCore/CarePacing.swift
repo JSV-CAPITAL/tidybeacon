@@ -65,7 +65,10 @@ public final class CarePacing: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         // Longer waits stack up across hundreds of pages. Limit time per turn in the consumer.
-        if now < interactingUntil || now < slowUntil { return (8, 8) }
+        if now < slowUntil {
+            return now < interactingUntil ? (4, 12) : (8, 8)
+        }
+        if now < interactingUntil { return (8, 8) }
         return limited ? (12, 6) : (16, 4)
     }
 

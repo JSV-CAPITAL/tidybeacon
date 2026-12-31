@@ -239,6 +239,14 @@ struct Activity: View {
                     Button("Review Remaining Updates…") { workspace.page = .updates }
                         .help("Run a fresh check before selecting updates again.")
                 } else if outcome.kind != .upgrade {
+                    ForEach(outcome.appCaches) { cache in
+                        Text("\((cache.id as NSString).lastPathComponent) · \(cache.count) caches in Trash · \(cache.allocated.map { bytes($0) } ?? "size unknown")")
+                            .font(.callout).help(cache.id)
+                    }
+                    if !outcome.appCaches.isEmpty {
+                        Text("Trash still uses space. The measured change covers the whole volume. Review individual items in Recovery Center.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     space(before: outcome.freeBefore, after: outcome.freeAfter, change: outcome.freeSpaceChange)
                 }
             }.fixedSize(horizontal: false, vertical: true)

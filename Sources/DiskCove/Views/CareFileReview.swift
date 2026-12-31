@@ -43,6 +43,7 @@ final class CareFileSession: Identifiable {
     var page = 0
     var top: URL?
     #if DEBUG
+    @ObservationIgnored var lastPagePress: ContinuousClock.Instant?
     @ObservationIgnored private(set) var lastPageAction: ContinuousClock.Instant?
     #endif
     func turnPage(_ delta: Int) {
@@ -512,6 +513,9 @@ struct CareFileReview: View {
     }
 
     private func changePage(_ delta: Int) {
+        #if DEBUG
+        review.lastPagePress = .now
+        #endif
         guard ready else { return }
         workspace.interactingWithPreview()
         review.turnPage(delta)

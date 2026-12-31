@@ -125,6 +125,13 @@ private struct RecoveryRows: View {
                 } else {
                     Text("Earlier ungrouped items")
                 }
+                let apps = Dictionary(grouping: ready.compactMap { receipt in
+                    receipt.application.map { ($0, receipt) }
+                }, by: { $0.0 })
+                ForEach(apps.keys.sorted(by: { $0.path < $1.path }), id: \.self) { url in
+                    Text("\(url.lastPathComponent) · \(apps[url]?.count ?? 0) verified for review")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Text("\(ready.count.formatted()) eligible · \(unavailable.formatted()) unavailable")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }.font(.headline)
@@ -170,6 +177,10 @@ private struct RecoveryRows: View {
                     if let app = receipt.application {
                         Text(verbatim: app.lastPathComponent + (item.requiresBundle == nil ? "" : " · Include the app"))
                             .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if receipt.application != nil, !receipt.isAppBundle, item.ready != nil, item.requiresBundle == nil {
+                        Button("Review Put Back for This Item…") { review([receipt]) }
+                            .disabled(workspace.locked || !selected.isEmpty)
                     }
                     RecoveryPaths(receipt: receipt)
                 } else if let path = item.record.detail {

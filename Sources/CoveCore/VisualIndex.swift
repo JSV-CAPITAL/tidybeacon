@@ -64,3 +64,94 @@ extension SimilarImages {
         return id
     }
 }
+
+extension SimilarImages {
+    public enum Confidence: String, Sendable {
+        case exact = "Identical content and metadata"
+        case strong = "Strong visual match"
+        case possible = "Possible rotation or crop · inspect only"
+    }
+
+    // Compare quarter turns and modest centered crops. The low-resolution
+    // comparison can only nominate a pair for inspection.
+    static func transformed(_ a: Fingerprint, _ b: Fingerprint) -> Bool {
+        for turn in 0..<4 {
+            guard abs(a.aspect - (turn.isMultiple(of: 2) ? b.aspect : -b.aspect)) < 0.06 else { continue }
+            for crop in [0, 1, -1, 2, -2] {
+                var error = 0
+                let limit = 16 * 16 * 3 * 19 * 19
+                let inset = abs(crop)
+                for i in 0..<256 {
+                    let x = i % 16, y = i / 16
+                    let u = inset + (x * (16 - inset * 2) + 8) / 16
+                    let v = inset + (y * (16 - inset * 2) + 8) / 16
+                    let left = crop < 0 ? v * 16 + u : i
+                    var (rx, ry) = crop > 0 ? (u,v) : (x,y)
+                    for _ in 0..<turn { (rx,ry) = (15-ry,rx) }
+                    for channel in 0..<3 {
+                        let delta = Int(a.pixels[4*left+channel]) - Int(b.pixels[4*(ry*16+rx)+channel])
+                        error += delta * delta
+                    }
+                    if error > limit { break }
+                }
+                if error <= limit { return true }
+            }
+        }
+        return false
+    }
+
+    struct DeepCursor: Codable {
+        var after = ""
+        var comparisons = 0
+    }
+
+    // A transaction advances at most 256 comparisons or 32 files. A failed
+    // transaction leaves the previous anchor cursor and decisions together.
+    static func deepen(_ db: ReviewDatabase, cursor: inout DeepCursor, budget: Int) throws {
+        var remaining = min(256, budget)
+        let decode = JSONDecoder()
+        func fingerprint(_ row: ReviewDatabase.Record) throws -> Fingerprint {
+            guard let data = row.data(1), let value = try decode.decode(Sample.self, from: data).fingerprint else {
+                throw ReviewDatabase.Problem.storage
+            }
+            return value
+        }
+        var batch = [(String, Fingerprint, Int)]()
+        try db.rows("""
+            SELECT entries.path,visual.sample,visual.screen FROM entries LEFT JOIN visual USING(path)
+            WHERE seen=1 AND failed=0 AND digest IS NULL ORDER BY entries.path LIMIT \(min(32,budget))
+            """) { file in
+            batch.append((file.text(0), try fingerprint(file), file.integer(2)))
+            return true
+        }
+        for (path, image, screen) in batch {
+            try CarePacing.checkpoint()
+            var group = path
+            var more = false
+            try db.rows("""
+                SELECT path,sample FROM deepanchors JOIN visual USING(path) WHERE path>? AND path<? AND deepanchors.screen=\(screen)
+                ORDER BY path LIMIT \(remaining+1)
+                """, [.text(cursor.after), .text(path)]) { row in
+                try CarePacing.checkpoint()
+                if remaining == 0 { more = true; return false }
+                remaining -= 1
+                guard cursor.comparisons < Int.max else { throw ReviewDatabase.Problem.storage }
+                cursor.comparisons += 1
+                cursor.after = row.text(0)
+                let candidate = try fingerprint(row)
+                if image.close(to: candidate, radius: 1) || transformed(image, candidate) {
+                    group = cursor.after
+                    return false
+                }
+                return true
+            }
+            if more { break }
+            cursor.after = ""
+            if group == path {
+                try db.rows("INSERT INTO deepanchors VALUES(?,\(screen))", [.text(path)])
+            }
+            try db.rows("UPDATE entries SET digest=? WHERE path=?", [.blob(Data(group.utf8)), .text(path)])
+            if remaining == 0 { break }
+        }
+    }
+}
