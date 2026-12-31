@@ -101,6 +101,9 @@ final class CareFileSession: Identifiable {
         let first = max(0, page - 1) * size
         let last = min(matches.count, (page + 3) * size)
         let start = date
+        // Leave the first frame after a page turn to the visible rows.
+        await Task.yield()
+        guard !Task.isCancelled, !stopped, current == page, start == date, ready, matches.count >= last else { return }
         let next = await CareLabels.prepare(matches[first..<last], using: labels)
         guard !Task.isCancelled, !stopped, current == page, start == date, ready else { return }
         labels = next

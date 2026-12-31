@@ -90,6 +90,7 @@ struct PlannerPanel: View {
                         Text(shortPath(item.url)).lineLimit(1).truncationMode(.middle).help(item.url.path)
                         Text(option.category == .browser
                              ? "Keep the browser closed. Sites may load more slowly next time."
+                             : option.category == .advanced ? "Quit the app first. It may rebuild caches or download content again."
                              : "Finish builds and quit Xcode. Your next build or indexing may take longer.")
                     }.foregroundStyle(.secondary)
                     Spacer()

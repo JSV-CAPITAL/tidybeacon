@@ -303,6 +303,13 @@ import os
                   !w.stoppingSmartScan, !w.recheckingPreview else { throw Failure.scanBlocked }
             pause = current
         }
+        #if PHASE_GATE
+        if gated {
+            let delay = Int.random(in: 0...75)
+            print("Held target jitter ms", delay)
+            try await Task.sleep(for: .milliseconds(delay))
+        }
+        #endif
         let pauseStart = ContinuousClock.now
         if paused {
             if let pause { try click(host, in: pause, queued: true) }
@@ -396,6 +403,17 @@ import os
         #if LIVE_REVIEW
         try probe.record(paused ? "paused" : "active", from: request, released: request, unlocked: stopped)
         #endif
+        #if PHASE_GATE
+        if clicks {
+            guard let pressed = w.stopPressed, pressed >= request,
+                  let accepted = w.controlEvents.last(where: { $0.0 == .stopping })?.1,
+                  accepted >= pressed, accepted <= stopped else {
+                print("Stop delivery failed", w.stopPressed as Any, w.controlEvents.suffix(4), request)
+                throw Failure.incorrectResult
+            }
+            print("Stop action", pressed-request, "accept", accepted-pressed, "to idle", stopped-accepted)
+        }
+        #endif
         if let cancel {
             // A fast worker can finish before a Stopping frame. Observe the
             // disappearance of the progress controls in that case.
@@ -433,7 +451,16 @@ import os
         guard w.busy == .overview, let page = w.previewSections.first else { throw Failure.scanBlocked }
         w.toggleDeepPause()
         while w.busy == .overview && !w.deepWaiting { try await Task.sleep(for: .milliseconds(2)) }
-        for entry in page.items { w.setPreview(entry, selected: true) }
+        var number = page.items.count
+        #if PHASE_GATE
+        if CommandLine.arguments.contains("--gated") {
+            number = Int.random(in: 1...max(1, number))
+            let delay = Int.random(in: 0...40)
+            print("Resume interruption marks", number, "delay ms", delay)
+            try await Task.sleep(for: .milliseconds(delay))
+        }
+        #endif
+        for entry in page.items.prefix(number) { w.setPreview(entry, selected: true) }
         guard !w.previewPicks.isEmpty else { throw Failure.incorrectResult }
         #if STOP_REVIEW
         let count = w.previewPicks.count

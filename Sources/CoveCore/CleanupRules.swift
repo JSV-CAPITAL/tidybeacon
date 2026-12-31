@@ -3,7 +3,7 @@ import Foundation
 
 /// Compiled with the app. A rule can narrow an existing validator, never authorize a move by itself.
 public enum CleanupRules {
-    public static let revision = 3
+    public static let revision = 4
 
     struct DesktopApp: Sendable {
         let folder: String
@@ -35,7 +35,7 @@ public enum CleanupRules {
     ]
 
     // These additional names require a signed installation and a recovery ticket.
-    // Keep them out of Advanced Cleanup and Smart Scan, which lack that evidence.
+    // Advanced Cleanup must bind these paths to the same owner before offering them.
     static let managerApps = desktopApps + [
         .init("Signal", "org.whispersystems.signal-desktop"),
         .init("Element", "im.riot.app"),

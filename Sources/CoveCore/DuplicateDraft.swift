@@ -8,6 +8,7 @@ public struct DuplicateDraft: Codable, Sendable {
         let stamp, retained: Stamp
         let bytes: Int64
     }
+    private let visual: Bool?
     let started: Date
     let query: DuplicateIndex.Query
     let page: Int
@@ -19,12 +20,13 @@ public struct DuplicateDraft: Codable, Sendable {
         guard let index = report.duplicateIndex, index.complete, selected.count <= Self.limit else {
             throw SpaceInventory.Failure.selection
         }
+        visual = index.similar
         started = index.started
         page = index.page
         query = index.query
         let shown = Set(report.groups.flatMap(\.files).map(\.url))
         pairs = []
-        if let prior, prior.started == index.started {
+        if let prior, prior.started == index.started, (prior.visual == true) == index.similar {
             pairs = prior.pairs.filter { selected.contains($0.url) && !shown.contains($0.url) }
         }
         for group in report.groups {
@@ -54,20 +56,22 @@ public struct DuplicateDraft: Codable, Sendable {
         return try pairs.compactMap { pair in
             try CarePacing.checkpoint()
             guard let file = item(pair.url, pair.stamp), file.allocated == pair.bytes,
-                  let keep = item(pair.keeper, pair.retained), try Duplicates.identical(file, keep)
+                  let keep = item(pair.keeper, pair.retained), visual == true ? SimilarImages.matches(file, keep) : try Duplicates.identical(file, keep)
             else { return nil }
-            return (pair, Group(kind: .copies, title: file.url.lastPathComponent, files: [keep,file]))
+            return (pair, Group(kind: visual == true ? .similar : .copies, title: file.url.lastPathComponent, files: [keep,file]))
         }
     }
 
-    func rechecked(_ root: URL, scanner: Scanner) throws -> Self {
+    func rechecked(_ root: URL, scanner: Scanner, similar: Bool = false) throws -> Self {
+        guard (visual == true) == similar else { throw SpaceInventory.Failure.selection }
         var draft = self
         draft.pairs = try validated(root, scanner: scanner).map { $0.0 }
         return draft
     }
 
     public func review(_ report: Report, scanner: Scanner) throws -> TrashPlan {
-        guard case .duplicates(let root) = report.scope, report.home == scanner.home,
+        guard let root = report.roots.first, report.scope == (visual == true ? .similar(root) : .duplicates(root)),
+              report.home == scanner.home,
               report.duplicateIndex?.started == started, let stamp = report.folders.first?.stamp,
               directoryInfo(root).map(Stamp.init) == stamp else { throw SpaceInventory.Failure.changed }
         var all = report

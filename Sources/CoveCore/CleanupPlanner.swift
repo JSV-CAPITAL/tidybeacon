@@ -75,10 +75,11 @@ public extension SmartCleanup {
             return min(a.bytes, b.bytes) >= gap ? a.bytes < b.bytes : a.bytes > b.bytes
         }
         return sections.compactMap { section -> RebuildOption? in
-            guard section.id == .browser || section.id == .xcode else { return nil }
+            guard section.id == .browser || section.id == .xcode || section.id == .advanced else { return nil }
             let items = section.items.lazy.filter { item in
                 guard picks[item.url] == nil, item.tool?.retryIdentity != nil else { return false }
                 if section.id == .browser { return BrowserStorage(home: section.home).browser(for: item.url) != nil }
+                if section.id == .advanced { return item.advancedKind == .app }
                 // Xcode logs can contain unique diagnostics.
                 return item.url.lastPathComponent != "Logs" && XcodeStorage(home: section.home).isOutputPath(item.url)
             }

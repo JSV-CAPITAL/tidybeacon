@@ -42,6 +42,7 @@ private struct RuleGuide: View {
                     Text("High confidence means a known cache layout or a specific package naming pattern. Moderate matches include unfinished downloads. Limited matches need investigation and stay protected.")
                     Text("Desktop app folders").font(.headline)
                     Text(CleanupRules.desktopFolders.joined(separator: ", ")).foregroundStyle(.secondary)
+                    Text("Signal, Element, Zulip and Insomnia also require a signed installation and recoverable Trash destination. Only their generated caches are checked.")
                     Text("Generated caches require a matching index, a closed app and 30 days of inactivity. Older preference files are checked locally for format errors and missing app registrations. No preference values are saved.")
                     Text("Confidence describes the rule match. Review the consequences with the lightbulb beside an item.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -104,9 +105,26 @@ private struct AdvancedReview: View {
                                     Text(kind.guidance).font(.callout).foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }.padding(.top, 16).padding(.bottom, 6)
-                                ForEach(entries) { entry in
-                                    row(entry)
-                                    Divider()
+                                if kind == .app {
+                                    ForEach(report.applications) { app in
+                                        let all = app.urls.isSubset(of: selection)
+                                        HStack {
+                                            Text(app.id).bold()
+                                            Text(bytes(app.bytes))
+                                            Spacer()
+                                            Button(all ? "Unmark app" : "Mark app") {
+                                                if all { selection.subtract(app.urls) }
+                                                else { selection.formUnion(app.urls) }
+                                            }.disabled(workspace.locked)
+                                        }.padding(.top, 10)
+                                        Text(app.verified ? "Signed installation and cache layout verified" : "Recognized cache layout")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text("Graphics and code may rebuild at launch. Web content may download again.")
+                                            .font(.callout)
+                                        ForEach(app.entries) { entry in row(entry); Divider() }
+                                    }
+                                } else {
+                                    ForEach(entries) { entry in row(entry); Divider() }
                                 }
                             }
                         }

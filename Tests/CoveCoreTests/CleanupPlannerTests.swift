@@ -17,6 +17,28 @@ final class CleanupPlannerTests: XCTestCase {
         return try SmartCleanup(smart: scan, browsers: [], mail: [])
     }
 
+    func testAppBreakdownAndManualPlannerChoice() throws {
+        let home = try fixture()
+        for (index, name) in ["Slack", "Notion"].enumerated() {
+            let cache = home.appending(path: "Library/Application Support/\(name)/GPUCache")
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            for file in ["index", "data_0"] {
+                try Data(repeating: 2, count: (index+1)*32768).write(to: cache.appending(path: file))
+            }
+        }
+        let store = AdvancedStorage(home: home, now: { Date() + 45 * 86400 })
+        let report = try store.scan(includeManaged: false) { _ in false }
+        XCTAssertEqual(report.applications.map(\.id), ["Notion", "Slack"])
+        let scan = try CoveCore.Scanner(home: home).smartScan()
+        let cleanup = try SmartCleanup(smart: scan, browsers: [], mail: [], advanced: report.entries)
+        let urls = Set(report.applications.flatMap(\.urls))
+        XCTAssertEqual(urls.count, 2)
+        XCTAssertTrue(urls.isDisjoint(with: cleanup.recommending(upTo: nil, keeping: [:]).keys))
+        let goal = cleanup.review(remaining: Int64.max, selecting: [:])
+        XCTAssertEqual(goal.rebuildOptions.first?.category, .advanced)
+        XCTAssertEqual(cleanup.plan(selecting: urls)?.bytes, report.applications.reduce(0) { $0 + $1.bytes })
+    }
+
     func testPlannerOrdersByRiskThenSizeAndStopsAtWholeFile() throws {
         let cleanup = try example()
         XCTAssertEqual(cleanup.ranked.map(\.id), [.caches, .logs, .installers])

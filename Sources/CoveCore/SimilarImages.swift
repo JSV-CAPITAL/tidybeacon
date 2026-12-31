@@ -129,6 +129,16 @@ public enum SimilarImages {
         }
     }
 
+    static func supports(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
+
+    static func isScreenshot(_ file: FileItem) -> Bool {
+        let name = file.url.deletingPathExtension().lastPathComponent.lowercased()
+        return name.hasPrefix("screenshot") || name.hasPrefix("screen shot ")
+            || MDItemCreateWithURL(nil, file.url as CFURL).flatMap {
+                MDItemCopyAttribute($0, "kMDItemIsScreenCapture" as CFString) as? Bool
+            } == true
+    }
+
     public static func find(
         in files: [FileItem], measured: (URL, PhotoQuality) -> Void = { _, _ in },
         progress: @Sendable (Int) -> Void = { _ in }
@@ -148,11 +158,7 @@ public enum SimilarImages {
                   let image = Fingerprint(preview.image, width: preview.width, height: preview.height)
             else { skipped += 1; continue }
 
-            let name = file.url.deletingPathExtension().lastPathComponent.lowercased()
-            let screenshot = name.hasPrefix("screenshot") || name.hasPrefix("screen shot ")
-                || MDItemCreateWithURL(nil, file.url as CFURL).flatMap {
-                    MDItemCopyAttribute($0, "kMDItemIsScreenCapture" as CFString) as? Bool
-                } == true
+            let screenshot = isScreenshot(file)
             let detail = PhotoQuality(preview.image, width: preview.width, height: preview.height, screenshot: screenshot)
             index.insert((file, detail), image: image, screenshot: screenshot)
         }

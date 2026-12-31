@@ -342,7 +342,7 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                       item.url.pathComponents.starts(with: home.pathComponents) else { continue }
                 let candidate: ToolItem?
                 switch tool {
-                case .advanced: candidate = try advanced.retryCandidate(item.url, isRunning: isRunning)
+                case .advanced: candidate = try advanced.retryCandidate(item.url, ignoring: ignored, isRunning: isRunning)
                 case .ai: candidate = try models.retryCandidate(item.url, isRunning: isRunning)
                 case .mail: candidate = try mail.retryCandidate(item.url, ignoring: ignored, isRunning: isRunning)
                 case .leftovers: candidate = leftovers.first(where: item.matches)

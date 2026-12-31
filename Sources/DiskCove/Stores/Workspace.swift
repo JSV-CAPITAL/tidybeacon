@@ -345,6 +345,7 @@ final class Workspace {
     }
     #if DEBUG
     @ObservationIgnored var closePressed: ContinuousClock.Instant?
+    @ObservationIgnored var stopPressed: ContinuousClock.Instant?
     @ObservationIgnored var pausePressed: ContinuousClock.Instant?
     @ObservationIgnored private(set) var controlEvents = [(ScanControl, ContinuousClock.Instant)]()
     #endif
@@ -462,11 +463,11 @@ final class Workspace {
         maintenance.invalidate()
         showingSummary = false
         cloudReport = nil
-        if reports[.duplicates]?.duplicateIndex != nil {
-            reports[.duplicates] = nil
-            picks[.duplicates] = nil
-            duplicateMarks = nil
-            duplicateNotice = nil
+        for target in [Page.duplicates, .similar] where reports[target]?.duplicateIndex != nil {
+            reports[target] = nil
+            picks[target] = nil
+            duplicateMarks[target] = nil
+            duplicateNotice[target] = nil
         }
         if remove {
             reports.removeAll()
@@ -505,57 +506,60 @@ final class Workspace {
         return false
     }
 
-    private var duplicateMarks: DuplicateDraft?
-    var duplicateNotice: String?
+    private var duplicateMarks = [Page: DuplicateDraft]()
+    var duplicateNotice = [Page: String]()
 
     func indexedSelection(_ report: Report) -> DuplicateDraft? {
+        let target = report.scope.page
         do {
-            return try DuplicateDraft(report: report, selected: Set(picks[.duplicates, default: [:]].keys), prior: duplicateMarks)
+            return try DuplicateDraft(report: report, selected: Set(picks[target, default: [:]].keys), prior: duplicateMarks[target])
         } catch {
-            self.error = "Review up to \(DuplicateDraft.limit) copies at once. Clear changed selections and keep one original."
+            self.error = "Review up to \(DuplicateDraft.limit) files at once. Clear changed selections and keep one original."
             return nil
         }
     }
 
     func reviewIndexed(_ report: Report) {
+        let target = report.scope.page
         guard !locked, rulesAreCurrent(), let draft = indexedSelection(report) else { return }
-        runScan(.duplicates) { scanner, _ in
+        runScan(target) { scanner, _ in
             try draft.review(report, scanner: scanner)
         } receive: { plan in
-            guard self.rulesAreCurrent(), self.page == .duplicates, self.reports[.duplicates]?.date == report.date,
-                  self.picks[.duplicates] == draft.picks else { return }
+            guard self.rulesAreCurrent(), self.page == target, self.reports[target]?.date == report.date,
+                  self.picks[target] == draft.picks else { return }
             self.plan = plan
         }
     }
 
     func duplicatePass(_ folder: URL?, _ action: DuplicateIndex.Action, query: DuplicateIndex.Query? = nil) {
         guard !locked, rulesAreCurrent() else { return }
-        let old = reports[.duplicates]
+        let target: Page = page == .similar ? .similar : .duplicates
+        let old = reports[target]
         var marks: DuplicateDraft?
         switch action {
         case .page, .save, .discard:
             guard let old, let draft = indexedSelection(old) else { return }
             marks = draft
         default:
-            guard picks[.duplicates, default: [:]].isEmpty else {
-                error = "Review or clear selected duplicates first."
+            guard picks[target, default: [:]].isEmpty else {
+                error = "Review or clear selected files first."
                 return
             }
         }
         let filters = query ?? (marks == nil ? nil : old?.duplicateIndex?.query) ?? .init()
-        runScan(.duplicates) { scanner, progress in
-            try scanner.scanDuplicates(folder, action: action, query: filters, progress: progress)
+        runScan(target) { scanner, progress in
+            try scanner.scanDuplicates(folder, action: action, query: filters, similar: target == .similar, progress: progress)
         } receive: { report in
             guard self.rulesAreCurrent() else { return }
-            self.duplicateNotice = nil
+            self.duplicateNotice[target] = nil
             let index = report?.duplicateIndex
-            self.duplicateMarks = index?.restored ?? (marks?.picks.isEmpty == false && old?.duplicateIndex?.started == index?.started ? marks : nil)
-            self.reports[.duplicates] = report
-            self.picks[.duplicates] = self.duplicateMarks?.picks ?? [:]
+            self.duplicateMarks[target] = index?.restored ?? (marks?.picks.isEmpty == false && old?.duplicateIndex?.started == index?.started ? marks : nil)
+            self.reports[target] = report
+            self.picks[target] = self.duplicateMarks[target]?.picks ?? [:]
             if let restored = index?.restored {
-                self.duplicateNotice = "Restored \(restored.count) marks. Dropped \((index?.savedCount ?? 0)-restored.count) after fresh checks."
+                self.duplicateNotice[target] = "Restored \(restored.count) marks. Dropped \((index?.savedCount ?? 0)-restored.count) after fresh checks."
             }
-            if case .save = action, report != nil { self.duplicateNotice = "Saved on this Mac until the index expires." }
+            if case .save = action, report != nil { self.duplicateNotice[target] = "Saved on this Mac until the index expires." }
             if report == nil && folder != nil { self.error = "The saved scan expired or exclusions changed. Start a new scan." }
         }
     }
@@ -577,6 +581,7 @@ final class Workspace {
             page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
         if checkpoint != nil {
             panel.message = "Choose the same local folder to resume. Saves paths, file identities and fingerprints on this Mac for seven days. Marks are saved only on request. Approvals are never saved."
+            if page == .similar { panel.message = (panel.message ?? "") + " Includes small 16×16 color samples of your images." }
         }
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if event != nil {
@@ -592,7 +597,9 @@ final class Workspace {
             case .duplicates:
                 if let checkpoint { duplicatePass(folder, checkpoint) }
                 else { start(.duplicates(folder)) }
-            case .similar: start(.similar(folder))
+            case .similar:
+                if let checkpoint { duplicatePass(folder, checkpoint) }
+                else { start(.similar(folder)) }
             case .files: start(.files(folder), captures: captures || reviewingCaptures)
             case .cloud: scanCloud(folder)
             default: explore(folder, investigating: event)
@@ -614,7 +621,7 @@ final class Workspace {
     }
 
     func rescan(_ report: Report) {
-        if report.duplicateIndex != nil, case .duplicates(let folder) = report.scope {
+        if report.duplicateIndex != nil, let folder = report.roots.first, page == report.scope.page {
             duplicatePass(folder, .refresh)
             return
         }
@@ -627,10 +634,11 @@ final class Workspace {
     }
 
     func start(_ scope: Scope, captures: Bool = false) {
-        if scope.page == .duplicates {
-            guard picks[.duplicates, default: [:]].isEmpty else { error = "Review or clear duplicate marks first."; return }
-            duplicateMarks = nil
-            duplicateNotice = nil
+        if scope.page == .duplicates || scope.page == .similar {
+            let target = scope.page
+            guard picks[target, default: [:]].isEmpty else { error = "Review or clear marks first."; return }
+            duplicateMarks[target] = nil
+            duplicateNotice[target] = nil
         }
         runScan(scope.page) { scanner, progress in
             try scanner.scan(scope, progress: progress)
@@ -1427,7 +1435,7 @@ final class Workspace {
 
     func cancel() {
         guard let busy = self.busy, !stoppingSmartScan else { return }
-        if busy == .cloud || busy == .duplicates { stoppingSmartScan = true }
+        if busy == .cloud || busy == .duplicates || busy == .similar { stoppingSmartScan = true }
         if busy == .overview {
             stoppingSmartScan = true
             noteControl()
@@ -1467,7 +1475,7 @@ final class Workspace {
             self.retrying = nil
         }
         // A cancelled file comparison may still be unwinding. Keep review actions locked until it ends.
-        if busy == .overview || busy == .cloud || busy == .duplicates { return }
+        if busy == .overview || busy == .cloud || busy == .duplicates || busy == .similar { return }
         finishScan()
         scanNotice = ScanNotice(page: busy, cancelled: true)
     }

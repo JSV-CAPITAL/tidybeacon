@@ -9,7 +9,10 @@ struct SimilarReview: View {
         VStack(alignment: .leading, spacing: 14) {
             ReportLine(report: report)
             if report.groups.isEmpty {
-                ContentUnavailableView("No similar images found", systemImage: "photo.on.rectangle",
+                if report.duplicateIndex != nil, workspace.picks[.similar]?.isEmpty == false {
+                    ReviewFooter(workspace: workspace, report: report, detail: "All marked images are outside this page.")
+                }
+                ContentUnavailableView(report.duplicateIndex == nil ? "No similar images found" : "No groups match this review", systemImage: "photo.on.rectangle",
                     description: Text(report.skipped == 0 ? "Try a different folder of photos." : "Open scan details to check skipped files."))
             } else {
                 PhotoGallery(workspace: workspace, groups: report.photoGroups, library: false)
@@ -30,7 +33,12 @@ extension Workspace {
     fileprivate func select(_ photo: PhotoCandidate, _ on: Bool) {
         guard photo.protection == nil else { return }
         switch photo.id {
-        case .file(let url): picks[.similar, default: [:]][url] = on ? photo.size : nil
+        case .file(let url):
+            if on, let report = reports[.similar], report.duplicateIndex != nil {
+                guard (picks[.similar]?.count ?? 0) < DuplicateDraft.limit,
+                      !report.groups.contains(where: { $0.splitKeeper == url }) else { return }
+            }
+            picks[.similar, default: [:]][url] = on ? photo.size : nil
         case .asset(let id):
             if on {
                 guard let page = libraryScan?.page, libraryPicks.count < PhotoPage.selectionLimit,
@@ -97,13 +105,19 @@ struct PhotoGallery: View {
     }
 
     private func eligible(_ suggestions: [PhotoCandidate]) -> [PhotoCandidate] {
-        guard library else { return suggestions }
+        guard library else {
+            let locked = Set(workspace.reports[.similar]?.groups.compactMap(\.splitKeeper) ?? [])
+            return suggestions.filter { if case .file(let url) = $0.id { return !locked.contains(url) }; return false }
+        }
         guard let page = workspace.libraryScan?.page else { return [] }
         return page.originals.safeExtras(suggestions.filter { $0.asset.map { page.matches.contains($0.id) } == true })
     }
 
     private func exceedsLimit(_ extras: [PhotoCandidate]) -> Bool {
-        library && extras.count + workspace.libraryPicks.count > PhotoPage.selectionLimit
+        if !library && workspace.reports[.similar]?.duplicateIndex != nil {
+            return extras.count + (workspace.picks[.similar]?.count ?? 0) > DuplicateDraft.limit
+        }
+        return library && extras.count + workspace.libraryPicks.count > PhotoPage.selectionLimit
     }
 
     private var guidance: String {
@@ -213,9 +227,13 @@ private struct PhotoChoice: View {
             Label("Unchecked", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary).help(file.name)
         } else {
             let atLimit = file.asset != nil && !workspace.picked(file) && workspace.libraryPicks.count >= PhotoPage.selectionLimit
+            let fixed = file.asset == nil && workspace.reports[.similar]?.groups.contains { group in
+                if case .file(let url) = file.id { return group.splitKeeper == url }
+                return false
+            } == true
             let exactKeeper = file.asset.map {
                 workspace.libraryScan?.page.originals.mustKeep($0.id, selected: workspace.libraryPicks) == true
-            } ?? false
+            } ?? fixed
             Toggle(label, isOn: Binding(
                 get: { workspace.picked(file) }, set: { workspace.select(file, $0) }
             ))

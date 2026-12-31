@@ -44,7 +44,13 @@ public struct ToolItem: Identifiable, Hashable, Sendable {
     public let label: String
     public let modified: Date
     private let signature: SHA256.Digest?
-    var retryIdentity: Data? { signature.map { Data($0) } }
+    var cacheProof: Data?
+    var retryIdentity: Data? {
+        signature.map { digest in
+            guard let cacheProof else { return Data(digest) }
+            return Data(SHA256.hash(data: Data(digest) + cacheProof))
+        }
+    }
     private(set) var recoveryTree: Data?
     private(set) var rootStamp: Stamp?
 

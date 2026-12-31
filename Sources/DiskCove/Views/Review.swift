@@ -344,8 +344,10 @@ struct SavedDuplicates: View {
     @State private var saving = false
 
     var body: some View {
-        let report = workspace.reports[.duplicates]
-        let marked = workspace.picks[.duplicates]?.isEmpty == false
+        let target = workspace.page
+        let visual = target == .similar
+        let report = workspace.reports[target]
+        let marked = workspace.picks[target]?.isEmpty == false
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 if let index = report?.duplicateIndex, let root = report?.roots.first {
@@ -358,13 +360,13 @@ struct SavedDuplicates: View {
                     }
                     Button("Refresh Files") { workspace.duplicatePass(root, .refresh) }.disabled(marked)
                 } else {
-                    Button("Start or Resume Saved Scan…") { workspace.chooseFolder(.duplicates, checkpoint: .resume) }
+                    Button("Start or Resume Saved Scan…") { workspace.chooseFolder(target, checkpoint: .resume) }
                 }
                 Spacer()
                 Button("Replace Scan…") { restart = true }
                     .disabled(marked)
                     .confirmationDialog("Replace the saved scan after choosing a folder?", isPresented: $restart) {
-                        Button("Choose Folder…") { workspace.chooseFolder(.duplicates, checkpoint: .refresh) }
+                        Button("Choose Folder…") { workspace.chooseFolder(target, checkpoint: .refresh) }
                     }
                 Button("Forget…") { forget = true }
                     .disabled(marked)
@@ -377,7 +379,7 @@ struct SavedDuplicates: View {
                     TextField("Search all indexed paths", text: $query.text).textFieldStyle(.roundedBorder)
                         .onSubmit { workspace.duplicatePass(root, .page(0), query: query) }
                     Picker("Filter", selection: $query.filter) {
-                        ForEach(DuplicateIndex.Query.Filter.allCases, id: \.self) { Text($0.rawValue) }
+                        ForEach(DuplicateIndex.Query.Filter.allCases.filter { visual || ($0 != .photos && $0 != .screenshots && $0 != .megabyte) }, id: \.self) { Text($0.rawValue) }
                     }.labelsHidden()
                     Button("Apply") { workspace.duplicatePass(root, .page(0), query: query) }
                     Button("Save Draft…") { saving = true }
@@ -391,10 +393,12 @@ struct SavedDuplicates: View {
                         Button("Clear Draft") { workspace.duplicatePass(root, .discard) }
                     }
                 }.onAppear { query = index.query }.disabled(workspace.locked)
-                if let note = workspace.duplicateNotice { Text(note) }
+                if let note = workspace.duplicateNotice[target] { Text(note) }
                 if query != index.query { Text("Apply to update results.").foregroundStyle(.orange) }
                 Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
-                if index.complete {
+                if visual {
+                    Text("\(index.checked) fingerprinted · \(index.candidates) groups · \(index.limited) crowded searches truncated · \(report.skipped) skipped. Visual matches can be different images. Review each before Trash.")
+                } else if index.complete {
                     Text("\(index.checked) hashed · \(index.candidates) matching groups · \(index.oversized) split with a fixed keeper · Smart Select marks this page")
                 } else if index.inventoryDone {
                     Text("Up to 128 files per pass · about \((index.remaining+127)/128) more passes to hash")
@@ -402,7 +406,7 @@ struct SavedDuplicates: View {
                     Text("Up to 2,000 entries per pass. Total unknown until discovery finishes.")
                 }
             } else {
-                Text("Optional seven-day local index for documents, media and archives. Choose the same folder to resume.")
+                Text(visual ? "Optional seven-day local index with paths and 16×16 color samples. Visual similarity does not establish identical contents." : "Optional seven-day local index for documents, media and archives. Choose the same folder to resume.")
             }
         }.font(.callout).padding(.vertical, 6)
     }

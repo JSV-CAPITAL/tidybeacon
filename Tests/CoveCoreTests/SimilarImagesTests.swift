@@ -5,7 +5,7 @@ import XCTest
 
 final class SimilarImagesTests: XCTestCase {
     private func image(_ dir: URL, _ name: String, width: Int = 320, inverted: Bool = false,
-                       red: Bool = false, flat: Bool = false) throws -> FileItem {
+                       red: Bool = false, flat: Bool = false, variant: Int = 0) throws -> FileItem {
         let url = dir.appending(path: name)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let canvas = try XCTUnwrap(CGContext(data: nil, width: width, height: width / 2, bitsPerComponent: 8,
@@ -14,7 +14,7 @@ final class SimilarImagesTests: XCTestCase {
         for y in 0..<4 {
             for x in 0..<8 {
                 let value: CGFloat = flat || ((x + y).isMultiple(of: 2) != inverted) ? 0.85 : 0.15
-                canvas.setFillColor(red: value, green: red ? 0 : value, blue: red ? 0 : value, alpha: 1)
+                canvas.setFillColor(red: variant == 0 ? value : CGFloat(variant) / 10, green: red ? 0 : value, blue: red ? 0 : value, alpha: 1)
                 canvas.fill(CGRect(x: x * 2, y: y * 2, width: 2, height: 2))
             }
         }
@@ -23,6 +23,71 @@ final class SimilarImagesTests: XCTestCase {
         CGImageDestinationAddImage(output, try XCTUnwrap(canvas.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(output))
         return try XCTUnwrap(FileItem.capture(url))
+    }
+
+    func testCrossPageImageDraftAndHiddenKeeperChecks() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for n in 0..<9 {
+            for suffix in ["a", "b"] {
+                _ = try image(root, "\(n)-\(suffix).png", variant: n)
+            }
+        }
+        let scanner = Scanner(home: home)
+        let first = try XCTUnwrap(scanner.scanDuplicates(root, action: .resume, similar: true, limit: 3) { _,_ in })
+        XCTAssertEqual(first.duplicateIndex?.pages, 2)
+        let marks = Set(first.groups.compactMap { $0.files.last?.url })
+        let prior = try DuplicateDraft(report: first, selected: marks)
+        let next = try XCTUnwrap(scanner.duplicatePass(root, action: .page(1), similar: true))
+        let selected = marks.union(next.groups.compactMap { $0.files.last?.url })
+        let draft = try DuplicateDraft(report: next, selected: selected, prior: prior)
+        XCTAssertEqual(try draft.review(next, scanner: scanner).files.count, 9)
+        let keeper = try XCTUnwrap(first.groups.first?.files.first)
+        try Data("changed".utf8).write(to: keeper.url)
+        XCTAssertThrowsError(try draft.review(next, scanner: scanner))
+    }
+
+    func testSavedVisualScanRestoresFilteredMarksAndRechecksKeeper() throws {
+        let home = try fixture()
+        let root = home.appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let first = try image(root, "a.png")
+        let jpeg = try image(root, "b.jpg", width: 160)
+        _ = try image(root, "Screenshot-a.png")
+        _ = try image(root, "Screenshot-b.png")
+        _ = try image(root, "flat.png", flat: true)
+        let scanner = Scanner(home: home)
+        func scan(_ action: DuplicateIndex.Action, _ query: DuplicateIndex.Query = .init()) throws -> Report {
+            try XCTUnwrap(scanner.scanDuplicates(root, action: action, query: query, similar: true, limit: 1) { _,_ in })
+        }
+        let partial = try scanner.duplicatePass(root, action: .resume, similar: true, limit: 1)
+        XCTAssertEqual(partial?.duplicateIndex?.complete, false)
+        let all = try scan(.resume)
+        XCTAssertEqual(all.photoGroups.count, 2)
+        XCTAssertEqual(all.duplicateIndex?.checked, 4)
+        XCTAssertGreaterThanOrEqual(all.skipped, 1)
+        var query = DuplicateIndex.Query()
+        query.text = "b.jpg"
+        query.filter = .photos
+        let page = try scan(.page(0), query)
+        XCTAssertEqual(page.groups.count, 1)
+        let draft = try DuplicateDraft(report: page, selected: [jpeg.url])
+        _ = try scan(.save(draft), query)
+        let reopened = try scan(.restore)
+        XCTAssertEqual(reopened.duplicateIndex?.restored?.count, 1)
+        XCTAssertTrue(try draft.review(reopened, scanner: scanner).comparesImages)
+        query.text = ""
+        query.filter = .screenshots
+        XCTAssertEqual(try scan(.page(0), query).groups.count, 1)
+        try Data("changed".utf8).write(to: first.url)
+        XCTAssertThrowsError(try draft.review(reopened, scanner: scanner))
+        let refreshed = try scan(.refresh)
+        XCTAssertEqual(refreshed.duplicateIndex?.reused, 3)
+        XCTAssertFalse(try XCTUnwrap(refreshed.duplicateIndex).hasDraft)
+        XCTAssertNil(try scanner.duplicatePass(root, action: .resume, similar: true, now: Date().addingTimeInterval(604801)))
     }
 
     func testGroupsResizedRecompressedImagesAndExcludesFlatInvertedAndRecoloredImages() throws {

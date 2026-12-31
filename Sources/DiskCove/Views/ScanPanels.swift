@@ -518,7 +518,7 @@ struct ProgressPanel: View {
             } else {
                 ScanCount(workspace: workspace)
             }
-            if let activeStep, workspace.deepChecks.isEmpty {
+            if workspace.deepChecks.isEmpty, let activeStep {
                 HStack(spacing: 16) {
                     ForEach(CareCategory.allCases) { step in
                         Label(step.rawValue, systemImage: step.symbol)
@@ -557,6 +557,7 @@ struct ProgressPanel: View {
             } else {
                 Text(scanGuidance)
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .lineLimit(2, reservesSpace: true)
                 if workspace.manualScanID != nil {
                     if let saved = workspace.maintenance.protection.checkpoint {
                         Text("Last saved batch · \(saved.checked.formatted()) checked · \(saved.alerts) flagged · \(saved.skipped.formatted()) skipped")
@@ -565,26 +566,39 @@ struct ProgressPanel: View {
                     Text("Pause keeps completed batches. Resume repeats the unfinished batch.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                HStack {
-                    if workspace.cloudPausable {
-                        Button(workspace.deepWaiting ? "Resume" : workspace.deepPaused ? "Pausing…" : "Pause") {
-                            workspace.toggleCloudPause()
-                        }.disabled(workspace.deepPaused && !workspace.deepWaiting)
-                    }
-                    if !workspace.deepChecks.isEmpty {
-                        ScanPauseButton(workspace: workspace)
-                    }
-                    if workspace.continuingDeepScan {
-                        Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
-                            .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
-                    }
-                    Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan
-                           ? "Stopping…" : workspace.busy == .overview ? "Stop Scan" : "Cancel Scan") { workspace.cancel() }
-                        .keyboardShortcut(.cancelAction)
-                }.controlSize(.large).disabled(workspace.stoppingSmartScan)
+                ScanActions(workspace: workspace)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ScanActions: View {
+    let workspace: Workspace
+    var body: some View {
+        HStack {
+            if workspace.cloudPausable {
+                Button(workspace.deepWaiting ? "Resume" : workspace.deepPaused ? "Pausing…" : "Pause") {
+                    workspace.toggleCloudPause()
+                }.disabled(workspace.deepPaused && !workspace.deepWaiting)
+            }
+            if !workspace.deepChecks.isEmpty {
+                ScanPauseButton(workspace: workspace)
+            }
+            if workspace.continuingDeepScan {
+                Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
+                    .help("Stop Deep Scan and return to your Quick Scan selections. Continue later with a fresh scan.")
+            }
+            Button(workspace.manualScanID != nil ? "Pause Scan" : workspace.stoppingSmartScan
+                   ? "Stopping…" : workspace.busy == .overview ? "Stop Scan" : "Cancel Scan") {
+                #if DEBUG
+                workspace.stopPressed = .now
+                #endif
+                workspace.cancel()
+            }
+                .frame(minWidth: 110)
+                .keyboardShortcut(.cancelAction)
+        }.controlSize(.large).disabled(workspace.stoppingSmartScan)
     }
 }
 

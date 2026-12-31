@@ -5,12 +5,14 @@ public struct DuplicateIndex: Sendable {
     public enum Action: Sendable { case resume, refresh, page(Int), forget, save(DuplicateDraft), restore, discard }
     public struct Query: Codable, Equatable, Sendable {
         public enum Filter: String, CaseIterable, Codable, Sendable {
-            case all = "All groups", large = "100 MB or larger", split = "Over 128 copies"
+            case all = "All groups", large = "100 MB or larger", split = "Over 128 items", screenshots = "Screenshots", photos = "Other images", megabyte = "Contains image ≥ 1 MiB"
         }
         public var text = ""
         public var filter = Filter.all
         public init() {}
     }
+    public let similar: Bool
+    public let limited: Int
     public let query: Query
     public let hasDraft: Bool
     public let savedCount: Int
@@ -33,15 +35,17 @@ public struct DuplicateIndex: Sendable {
 
 extension Scanner {
     public func scanDuplicates(_ folder: URL?, action: DuplicateIndex.Action, query: DuplicateIndex.Query = .init(),
-                               limit: Int = 2000, progress: @Sendable (String,Int) -> Void) throws -> Report? {
+                               similar: Bool = false, limit: Int = 2000, progress: @Sendable (String,Int) -> Void) throws -> Report? {
         var next = action
         while true {
             try Task.checkCancellation()
             let report = try autoreleasepool {
-                try duplicatePass(folder, action: next, query: query, limit: limit)
+                try duplicatePass(folder, action: next, query: query, similar: similar, limit: limit)
             }
             guard let index = report?.duplicateIndex else { return report }
-            if index.inventoryDone {
+            if index.similar && index.inventoryDone {
+                progress("Compared \(index.checked) images · \(index.remaining) pending · \(index.reused) reused", index.checked)
+            } else if index.inventoryDone {
                 progress("Fingerprinted \(index.checked) · \(index.remaining) pending · \(index.reused) reused", index.indexed)
             } else {
                 progress("Discovering files · \(index.indexed) eligible", report?.examined ?? 0)
@@ -51,9 +55,9 @@ extension Scanner {
         }
     }
 
-    public func duplicatePass(_ root: URL?, action: DuplicateIndex.Action, query input: DuplicateIndex.Query = .init(), limit: Int = 2000, now: Date = .now,
+    public func duplicatePass(_ root: URL?, action: DuplicateIndex.Action, query input: DuplicateIndex.Query = .init(), similar: Bool = false, limit: Int = 2000, now: Date = .now,
                               progress: @Sendable (String, Int) -> Void = { _,_ in }) throws -> Report? {
-        let db = try SupportFile(home: home, filename: "Duplicates.sqlite").reviewDatabase()
+        let db = try SupportFile(home: home, filename: similar ? "SimilarImages.sqlite" : "Duplicates.sqlite").reviewDatabase()
         try db.run("""
             PRAGMA max_page_count=131072;
             PRAGMA secure_delete=ON;
@@ -65,7 +69,13 @@ extension Scanner {
             BEGIN IMMEDIATE;
             """)
         defer { try? db.run("ROLLBACK") }
-        let clear = "DELETE FROM checkpoint; DELETE FROM entries;"
+        if similar {
+            try db.run("""
+                CREATE TABLE IF NOT EXISTS visual(path TEXT PRIMARY KEY,sample BLOB,screen INTEGER,limited INTEGER);
+                CREATE TABLE IF NOT EXISTS anchors(band INTEGER,path TEXT,id BLOB,PRIMARY KEY(band,path));
+                """)
+        }
+        let clear = "DELETE FROM checkpoint; DELETE FROM entries;" + (similar ? "DELETE FROM visual; DELETE FROM anchors;" : "")
         if case .forget = action { try db.run(clear + " COMMIT"); return nil }
         let decoder = JSONDecoder(), encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -96,6 +106,7 @@ extension Scanner {
             saved = nil
         }
         if restart {
+            if similar { try db.run("DELETE FROM anchors") }
             try db.run("DELETE FROM entries WHERE seen=0; UPDATE entries SET seen=0,failed=0,reused=0")
             saved = nil
         }
@@ -116,7 +127,7 @@ extension Scanner {
             case .discard: session.draft = nil
             case .restore:
                 guard let draft = session.draft, draft.started == session.started else { throw SpaceInventory.Failure.selection }
-                restored = try draft.rechecked(root, scanner: self)
+                restored = try draft.rechecked(root, scanner: self, similar: similar)
                 query = draft.query
                 requested = draft.page
             default: break
@@ -132,7 +143,7 @@ extension Scanner {
                 progress("Indexing local files", session.cursor.examined)
                 let (cursor, batch, _, _) = try ExplorerFolderReview.discover(root, scanner: self, limit: budget,
                                                                              start: session.cursor, duplicates: true)
-                for file in batch.files {
+                for file in batch.files where !similar || SimilarImages.supports(file.url) {
                     try CarePacing.checkpoint()
                     try db.rows("""
                         INSERT INTO entries VALUES(?,?,\(file.size),\(file.allocated),NULL,1,0,0)
@@ -143,6 +154,9 @@ extension Scanner {
                 }
                 session.cursor = cursor
                 if cursor.positions.isEmpty { try db.run("DELETE FROM entries WHERE seen=0") }
+                if similar && cursor.positions.isEmpty {
+                    try db.run("DELETE FROM visual WHERE path NOT IN (SELECT path FROM entries WHERE reused=1); UPDATE entries SET digest=NULL")
+                }
                 try db.run("DELETE FROM checkpoint")
                 try db.rows("INSERT INTO checkpoint VALUES(?)", [.blob(try encoder.encode(session))])
             }
@@ -159,21 +173,26 @@ extension Scanner {
             guard url.pathComponents.starts(with: root.pathComponents), !url.pathComponents.contains(".."),
                   !url.path.contains("\0"), permitsExplorerFolder(url.deletingLastPathComponent()), let file = FileItem.capture(url), file.size == row.integer(2),
                   file.stamp == (try decoder.decode(Stamp.self, from: row.data(1) ?? Data())),
-                  permitsExplorer(file), permitsMove(from: url.deletingLastPathComponent(), scope: .duplicates(root))
+                  permitsExplorer(file), permitsMove(from: url.deletingLastPathComponent(), scope: similar ? .similar(root) : .duplicates(root))
             else { return nil }
             return file
         }
-        let pending = """
+        let pending = similar ? "FROM entries WHERE seen=1 AND failed=0 AND digest IS NULL" : """
             FROM entries WHERE seen=1 AND failed=0 AND digest IS NULL AND EXISTS
             (SELECT 1 FROM entries b WHERE b.seen=1 AND b.size=entries.size AND b.path!=entries.path)
             """
         if done && !action.isPaging {
             var hashes = [(String,Data?)]()
-            try db.rows("SELECT path,stamp,size \(pending) LIMIT \(min(128,budget))") { row in
+            try db.rows("SELECT path,stamp,size,reused \(pending) ORDER BY path LIMIT \(min(128,budget))") { row in
                 try CarePacing.checkpoint()
                 progress("Fingerprinting local candidates", hashes.count)
                 let file = try current(row)
-                hashes.append((row.text(0), file.flatMap { try? Duplicates.fingerprint($0) }))
+                if similar {
+                    let id = try file.flatMap { try SimilarImages.index($0, db: db, reuse: row.integer(3) == 1) }
+                    hashes.append((row.text(0), id))
+                } else {
+                    hashes.append((row.text(0), file.flatMap { try? Duplicates.fingerprint($0) }))
+                }
                 try Task.checkCancellation()
                 return true
             }
@@ -181,11 +200,11 @@ extension Scanner {
                 if let digest {
                     try db.rows("UPDATE entries SET digest=? WHERE path=?", [.blob(digest),.text(path)])
                 } else {
-                    try db.rows("UPDATE entries SET failed=1 WHERE path=?", [.text(path)])
+                    try db.rows("UPDATE entries SET failed=1,reused=0 WHERE path=?", [.text(path)])
                 }
             }
         }
-        var report = Report(scope: .duplicates(root), home: home)
+        var report = Report(scope: similar ? .similar(root) : .duplicates(root), home: home)
         report.folders = [(root, session.directory)]
         report.examined = cursor.examined
         report.ignored = cursor.ignored
@@ -203,6 +222,10 @@ extension Scanner {
         }
         switch query.filter {
         case .all: break
+        case .screenshots, .photos:
+            guard similar else { throw SpaceInventory.Failure.selection }
+            having += " AND min((SELECT screen FROM visual WHERE visual.path=entries.path))=\(query.filter == .screenshots ? 1 : 0)"
+        case .megabyte: having += " AND max(size)>=1048576"
         case .split: having += " AND count(*)>128"
         case .large: having += " AND min(size)>=100000000"
         }
@@ -246,22 +269,34 @@ extension Scanner {
                     }
                     for file in files.dropFirst() {
                         try CarePacing.checkpoint()
-                        if (try? Duplicates.identical(first, file)) != true { stale = true; break }
+                        if similar {
+                            if !SimilarImages.matches(first, file) { stale = true; break }
+                        } else if (try? Duplicates.identical(first, file)) != true { stale = true; break }
                     }
                     if stale { report.skip("A comparison could not be verified. Refresh the index."); continue }
-                    let protection = try Duplicates.protection(in: files)
+                    if similar {
+                        for file in files {
+                            try CarePacing.checkpoint()
+                            guard let preview = SimilarImages.preview(file, maxPixelSize: 128) else { stale = true; break }
+                            report.photoDetails[file.url] = PhotoQuality(preview.image, width: preview.width, height: preview.height,
+                                                                       screenshot: SimilarImages.isScreenshot(file))
+                        }
+                        if stale { report.skip("Image changed. Refresh the index."); continue }
+                    }
+                    let protection = similar ? nil : try Duplicates.protection(in: files)
                     let suffix = parts > 1 ? " · section \(part+1) of \(parts)" : ""
-                    var group = Group(kind: .copies, title: first.url.lastPathComponent + suffix, files: files, copyProtection: protection)
+                    var group = Group(kind: similar ? .similar : .copies, title: first.url.lastPathComponent + suffix, files: files, copyProtection: protection)
                     if parts > 1 { group.splitKeeper = first.url }
                     report.groups.append(group)
                 }
                 return left > 0
             }
         }
-        report.duplicateIndex = try DuplicateIndex(query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
+        report.duplicateIndex = try DuplicateIndex(similar: similar,
+            limited: similar && done ? count("SELECT count(*) FROM visual WHERE limited=1") : 0, query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
             sections: sections, checked: count("SELECT count(*) FROM entries WHERE seen=1 AND digest IS NOT NULL"),
             inventoryDone: done, remaining: remaining,
-            reused: count("SELECT count(*) FROM entries WHERE seen=1 AND reused=1"), indexed: cursor.eligible,
+            reused: count("SELECT count(*) FROM entries WHERE seen=1 AND reused=1"), indexed: similar ? count("SELECT count(*) FROM entries WHERE seen=1") : cursor.eligible,
             candidates: groups, oversized: oversized, page: page, pages: pages, started: session.started)
         try Task.checkCancellation()
         guard directoryInfo(root).map(Stamp.init) == session.directory else { throw SpaceInventory.Failure.changed }

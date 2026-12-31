@@ -12,7 +12,7 @@ from release import harness, interrupted, preflight, require
 
 
 def prepare_baselines(run):
-    for version, commit in (("61", "d01eb07f3b2f03fbbf5c76bcab09412814dfa723"), ("62", "b82d1de79bafa24abb3eeec52b28f2fa1fc0face")):
+    for version, commit in (("62", "b82d1de79bafa24abb3eeec52b28f2fa1fc0face"), ("63", "22f848d567ec9a4661f6a0f6fbb8ea6705b84120")):
         preflight()
         destination = run / ("src" + version)
         destination.mkdir()
@@ -32,13 +32,13 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
-                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build57", "build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "DETACHED_REVIEW"] if product in ("build57", "build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "FINAL_DRAFT"] if product in ("build58", "build59", "build60", "build61", "build62", "build") else []),
-                    *(["-D", "PAGE_TIMING"] if product in ("build61", "build62", "build") else []),
+                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build57", "build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build57", "build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "DETACHED_REVIEW"] if product in ("build57", "build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "FINAL_DRAFT"] if product in ("build58", "build59", "build60", "build61", "build62", "build63", "build") else []),
+                    *(["-D", "PAGE_TIMING"] if product in ("build61", "build62", "build63", "build") else []),
                     *(["-D", "PHASE_GATE"] if product == "build" else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
@@ -104,8 +104,8 @@ def measure(run, binary, load, large, trace=None, clicks=False, live=False, full
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.61 and v0.62 with a debug exit probe, then stop")
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.61 debug products in build61")
+    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.62 and v0.63 with a debug exit probe, then stop")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.62 debug products in build62")
     parser.add_argument("--clicks", action="store_true", help="Exercise the page and scan controls in v0.52 or newer")
     parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
     parser.add_argument("--include-49", action="store_true", help="Also include build49 through build60 in comparisons")
@@ -150,9 +150,9 @@ if __name__ == "__main__":
         if args.prepare_baselines:
             prepare_baselines(root)
             raise SystemExit(0)
-        products = ["build61" if args.baseline else "build"]
+        products = ["build62" if args.baseline else "build"]
         if args.compare:
-            products = ["build61", "build62", "build"]
+            products = ["build62", "build63", "build"]
             if args.include_49:
                 products = ["build49", "build50", "build51", "build52", "build53", "build54", "build55", "build56", "build57", "build58", "build59", "build60"] + products
         binaries = {}

@@ -38,7 +38,21 @@ public struct AdvancedStorage: Sendable {
         public let selection: ToolItem?
     }
 
+    public struct AppGroup: Identifiable, Sendable {
+        public let id: String
+        public let entries: [Entry]
+        public var bytes: Int64 { entries.reduce(0) { $0 + ($1.bytes ?? 0) } }
+        public var urls: Set<URL> { Set(entries.compactMap { $0.selection?.url }) }
+        public var verified: Bool { entries.allSatisfy { $0.selection?.cacheProof != nil } }
+    }
+
     public struct Report: Sendable {
+        public var applications: [AppGroup] {
+            Dictionary(grouping: entries.filter { $0.kind == .app && $0.selection != nil },
+                       by: { String($0.name.prefix { $0 != "·" }).trimmingCharacters(in: .whitespaces) })
+                .map { AppGroup(id: $0.key, entries: $0.value) }
+                .sorted { $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes }
+        }
         public internal(set) var entries = [Entry]()
         public internal(set) var skipped = 0
         public internal(set) var simulatorUnavailable = false
@@ -75,6 +89,26 @@ public struct AdvancedStorage: Sendable {
     // Reuse the assistant cache validator for the same generated Electron layouts.
     var desktopCaches: [AIStorage.AssistantCache] {
         CleanupRules.desktopApps.flatMap { $0.caches(in: home) }
+    }
+
+    private var signedCaches: [AIStorage.AssistantCache] {
+        CleanupRules.managerApps.dropFirst(CleanupRules.desktopApps.count).flatMap { $0.caches(in: home) }
+    }
+
+    private func verifiedCache(_ cache: AIStorage.AssistantCache, ignoring ignored: IgnoreList,
+                               isRunning: (String) -> Bool) throws -> (ToolItem, InstalledApp)? {
+        guard var item = try desktopCache(cache, isRunning: isRunning) else { return nil }
+        let apps = AppRecovery.inventory(home)
+        let matches = try apps.scan(in: Array(Set(apps.roots)), ignoring: ignored).apps.filter { $0.bundleID == cache.bundle }
+        guard matches.count == 1, let installed = matches.first, !ignored.overlaps(installed.url) else { return nil }
+        let app = try apps.prepare(installed, ignoring: ignored)
+        guard app.blocked == nil, !app.sharedData, let owner = app.recoveryOwner,
+              app.recoveryPaths.contains(item.url), let parents = app.cacheParents[item.url],
+              !cache.running(isRunning), item.isCurrent() else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        item.cacheProof = try encoder.encode(owner) + encoder.encode(parents.support) + encoder.encode(parents.parent)
+        return (item, app)
     }
 
     func desktopCache(at url: URL) -> AIStorage.AssistantCache? {
@@ -182,10 +216,13 @@ public struct AdvancedStorage: Sendable {
         return item
     }
 
-    func retryCandidate(_ url: URL, isRunning: (String) -> Bool) throws -> ToolItem? {
+    func retryCandidate(_ url: URL, ignoring ignored: IgnoreList = .init(), isRunning: (String) -> Bool) throws -> ToolItem? {
         guard safe(url.deletingLastPathComponent()), let info = metadata(url) else { return nil }
         if let kind = classify(url) {
             return try candidate(url, kind: kind, info: info, cutoff: now().addingTimeInterval(-30 * 86_400))
+        }
+        if let cache = signedCaches.first(where: { $0.url == url }) {
+            return try verifiedCache(cache, ignoring: ignored, isRunning: isRunning)?.0
         }
         guard let cache = desktopCache(at: url) else { return nil }
         return try desktopCache(cache, isRunning: isRunning)
@@ -208,6 +245,16 @@ public struct AdvancedStorage: Sendable {
                 report.entries.append(Entry(kind: kind, name: item.label, url: url, bytes: item.bytes,
                                             modified: item.modified, selection: item))
             }
+        }
+        for cache in signedCaches where !ignored.overlaps(cache.url) {
+            try Task.checkCancellation()
+            if metadata(cache.url) == nil && errno == ENOENT { continue }
+            guard let (item, _) = try? verifiedCache(cache, ignoring: ignored, isRunning: isRunning) else {
+                report.skipped += 1
+                continue
+            }
+            report.entries.append(Entry(kind: .app, name: item.label, url: item.url, bytes: item.bytes,
+                                        modified: item.modified, selection: item))
         }
         for cache in desktopCaches where !ignored.overlaps(cache.url) {
             try Task.checkCancellation()
@@ -332,6 +379,22 @@ public struct AdvancedStorage: Sendable {
             let file = info.st_mode & S_IFMT == S_IFREG
             let kind = classify(url)
             do {
+                if let cache = signedCaches.first(where: { $0.url == url }) {
+                    guard !file, item.cacheProof != nil,
+                          try verifiedCache(cache, ignoring: ignored, isRunning: isRunning)?.0 == item else { return failure }
+                    try FileUseChecks.requireIdle(url)
+                    guard let (fresh, app) = try verifiedCache(cache, ignoring: ignored, isRunning: isRunning),
+                          fresh == item, let owner = app.recoveryOwner else { return failure }
+                    var raw = item
+                    raw.cacheProof = nil
+                    let recovery = try TrashRecovery.recordAppItem(raw, app: app, home: home, validateApp: {
+                        (try? owner.matches(app.url, home: home)) == true && !cache.running(isRunning)
+                    }, move: { target in
+                        try FileUseChecks.checkCancellation()
+                        return try moveFolder(target)
+                    })
+                    return ToolReceipt(item: item, failure: nil, recovery: recovery)
+                }
                 if let kind {
                     try FileUseChecks.requireIdle(url, regularFile: file)
                     guard safe(parent), (try? candidate(url, kind: kind, info: info, cutoff: cutoff)) == item else { return failure }

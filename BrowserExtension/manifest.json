@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TidyBeacon Privacy",
-  "version": "0.63.0",
+  "version": "0.64.0",
   "description": "Review browsing data and optionally pause, resume or close reviewed duplicate tabs in this profile.",
   "minimum_chrome_version": "96",
   "permissions": ["browsingData"],

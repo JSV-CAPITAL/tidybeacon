@@ -104,6 +104,33 @@ final class AppRecoveryTests: XCTestCase {
         return cache
     }
 
+    func testSignedAdvancedCacheBindsOwnerAndRestoresOnlyGeneratedContent() throws {
+        let s = try sample(id: "com.insomnia.app")
+        let root = s.apps.supportFolder("Insomnia")
+        let cache = try graphicsCache(root)
+        let document = root.appending(path: "session.sqlite")
+        try Data("keep".utf8).write(to: document)
+        let store = AdvancedStorage(home: s.home, now: { Date().addingTimeInterval(40 * 86400) })
+        func scan() throws -> [AdvancedStorage.AppGroup] {
+            try store.scan(includeManaged: false) { _ in false }.applications
+        }
+        let group = try XCTUnwrap(scan().first)
+        XCTAssertTrue(group.verified)
+        XCTAssertEqual(group.urls, [cache])
+        let item = try XCTUnwrap(group.entries.first?.selection)
+        XCTAssertTrue(try store.scan(includeManaged: false) { _ in true }.applications.isEmpty)
+        let receipt = store.clean([item], ignoring: .init(), isRunning: { _ in false },
+                                  moveFile: { _ in XCTFail(); return nil }, moveFolder: s.move)
+        XCTAssertNil(receipt.first?.failure)
+        try XCTUnwrap(receipt.first?.recovery).checkAndRestore(move: true, isRunning: { _ in false })
+        XCTAssertEqual(try Data(contentsOf: document), Data("keep".utf8))
+        let current = try XCTUnwrap(scan().first?.entries.first?.selection)
+        try Data("changed".utf8).write(to: s.review.url.appending(path: "Contents/Info.plist"))
+        XCTAssertTrue(try scan().isEmpty)
+        XCTAssertNotNil(store.clean([current], ignoring: .init(), isRunning: { _ in false },
+            moveFile: { _ in XCTFail(); return nil }, moveFolder: { _ in XCTFail(); return nil }).first?.failure)
+    }
+
     func testManagerOnlyNamesRequireRecoveryAndStayOutOfOtherTools() throws {
         let cases = [("Signal", "org.whispersystems.signal-desktop"), ("Element", "im.riot.app"),
                      ("Zulip", "org.zulip.zulip-electron"), ("Insomnia", "com.insomnia.app")]
