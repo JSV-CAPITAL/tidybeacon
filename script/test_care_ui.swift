@@ -699,8 +699,26 @@ import os
         let region = secondHost.convert(bounds.bounds, from: bounds)
         let footer = NSRect(x: region.minX, y: secondHost.isFlipped ? region.maxY : region.minY - 90,
                             width: region.width, height: 90)
-        try click(secondHost, in: button("Close Review", in: secondHost, region: footer))
-        try await wait("close without stopping") { w.careFiles == nil }
+        // A new hosting view can paint its footer before it finishes laying out the list.
+        // Check target stability across a display turn. Never retry a missed click.
+        let initialClose = try button("Close Review", in: secondHost, region: footer)
+        try await Task.sleep(for: .milliseconds(32))
+        let close = try button("Close Review", in: secondHost, region: footer)
+        print("Close target", initialClose, close, "ready", early.ready, "hidden", early.hiddenCount)
+        guard close.contains(NSPoint(x: initialClose.midX, y: initialClose.midY)),
+              early.ready, early.hiddenCount == 0, w.careFiles === early, w.scanning, !w.recheckingPreview
+        else { throw Failure.scanBlocked }
+        let closeStart = ContinuousClock.now
+        try click(secondHost, in: close)
+        do {
+            try await wait("close without stopping") { w.careFiles == nil }
+        } catch {
+            print("Close timeout ready", early.ready, "same review", w.careFiles === early,
+                  "stopping", w.stoppingSmartScan, "rechecking", w.recheckingPreview,
+                  "hidden", early.hiddenCount, "key window", window.isKeyWindow)
+            throw error
+        }
+        print("Close click to dismissal", ContinuousClock.now - closeStart)
         guard w.scanning, !w.stoppingSmartScan, w.previewPicks == early.selection.picks else { throw Failure.incorrectResult }
         try await wait("second duplicates") { w.previewSections.contains { $0.id == .copies } }
         w.openCareFiles(early: true)
