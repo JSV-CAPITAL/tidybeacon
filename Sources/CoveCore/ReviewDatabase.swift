@@ -12,7 +12,10 @@ final class ReviewDatabase {
 
     init(path: String = "") throws {
         var pointer: OpaquePointer?
-        guard sqlite3_open_v2(path, &pointer, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK, let pointer else {
+        // SQLite opens the unnamed Photos file lazily when its cache spills to disk.
+        let result = path.isEmpty ? sqlite3_open("", &pointer)
+            : sqlite3_open_v2(path, &pointer, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil)
+        guard result == SQLITE_OK, let pointer else {
             sqlite3_close(pointer)
             throw Problem.storage
         }
