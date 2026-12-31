@@ -285,7 +285,19 @@ import os
             throw Failure.scanBlocked
         }
         print("Observed cancellation target", target, w.count, ContinuousClock.now - phaseStart)
-        let pause = clicks && paused ? try button("Pause Deep Scan", in: host) : nil
+        var pause: NSRect?
+        if clicks && paused {
+            // The panel is reused immediately after Stop. Confirm the rendered
+            // target across an event-loop turn before sending the only click.
+            let first = try button("Pause Deep Scan", in: host)
+            try await Task.sleep(for: .milliseconds(16))
+            let current = try button("Pause Deep Scan", in: host)
+            print("Pause target", first, current, "phase", w.phase, w.count)
+            guard current.contains(NSPoint(x: first.midX, y: first.midY)), w.busy == .overview,
+                  w.phase == target, (1..<(projects * 100)).contains(w.count), !w.deepPaused,
+                  !w.stoppingSmartScan, !w.recheckingPreview else { throw Failure.scanBlocked }
+            pause = current
+        }
         let pauseStart = ContinuousClock.now
         if paused {
             if let pause { try click(host, in: pause) }
@@ -293,6 +305,14 @@ import os
             #if PHASE_GATE
             if gated { release.signal() }
             #endif
+            while w.busy == .overview && !w.deepPaused && ContinuousClock.now - pauseStart < .seconds(2) {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard w.deepPaused else {
+                print("Pause not acknowledged", w.phase, w.count, w.scanning, ContinuousClock.now - pauseStart)
+                throw Failure.scanBlocked
+            }
+            print("Pause acknowledged", ContinuousClock.now - pauseStart)
             while w.busy == .overview && !w.deepWaiting && ContinuousClock.now - pauseStart < .seconds(10) {
                 try await Task.sleep(for: .milliseconds(2))
             }
