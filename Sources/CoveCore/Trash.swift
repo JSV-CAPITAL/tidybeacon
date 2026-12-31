@@ -12,6 +12,7 @@ public struct TrashPlan: Identifiable, Sendable {
     let scope: Scope
     let folders: [(url: URL, stamp: Stamp)]
     let scanner: Scanner
+    private var indexedCopies = false
     var retryChecks = [URL: TrashRetry.Reference]()
     public let files: [FileItem]
     public let keepers: [URL: FileItem]
@@ -49,6 +50,7 @@ public struct TrashPlan: Identifiable, Sendable {
             files += picked
         }
         guard files.count == selection.count else { return nil }
+        indexedCopies = report.duplicateIndex != nil
         scope = report.scope
         folders = report.folders
         scanner = Scanner(home: report.home)
@@ -89,6 +91,7 @@ public struct TrashPlan: Identifiable, Sendable {
 
     private func permits(_ file: FileItem, comparing: Bool) -> Bool {
         let parent = file.url.deletingLastPathComponent()
+        if indexedCopies && !scanner.permitsExplorer(file) { return false }
         if let check = retryChecks[file.url], !check.matchesFolders() { return false }
         if case .space = scope {
             return retryChecks[file.url]?.stamp == file.stamp && scanner.permitsExplorer(file)

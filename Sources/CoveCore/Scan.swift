@@ -76,6 +76,7 @@ public struct Report: Sendable {
     public internal(set) var photoDetails: [URL: PhotoQuality] = [:]
     public internal(set) var files: [FileItem] = []
     public var examined = 0
+    public internal(set) var duplicateIndex: DuplicateIndex?
     public internal(set) var duplicateCoverage: DuplicateCoverage?
     public internal(set) var targetedRescan = false
     public internal(set) var ignored = 0

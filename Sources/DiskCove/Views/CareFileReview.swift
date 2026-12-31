@@ -16,7 +16,7 @@ private struct CareLabels: Sendable {
         keeper = row.item.keeper.map { shortPath($0.url) }
     }
 
-    // Keep formatted labels for just the current, previous and next page. No file reads or permission checks.
+    // Keep formatted labels for just the current, previous and two following pages. No file reads or permission checks.
     static func prepare(_ rows: ArraySlice<CareReviewIndex.Row>, using cached: [URL: Self]) async -> [URL: Self] {
         var labels = [URL: Self]()
         for row in rows {
@@ -89,15 +89,19 @@ final class CareFileSession: Identifiable {
     }
 
     fileprivate func label(for row: CareReviewIndex.Row) -> CareLabels {
-        labels[row.id] ?? CareLabels(row)
+        if let cached = labels[row.id] { return cached }
+        let value = CareLabels(row)
+        if labels.count < 5 * size { labels[row.id] = value }
+        return value
     }
 
     fileprivate func preparePages() async {
+        let current = page
         let first = max(0, page - 1) * size
-        let last = min(matches.count, (page + 2) * size)
+        let last = min(matches.count, (page + 3) * size)
         let start = date
         let next = await CareLabels.prepare(matches[first..<last], using: labels)
-        guard !Task.isCancelled, !stopped, start == date, ready else { return }
+        guard !Task.isCancelled, !stopped, current == page, start == date, ready else { return }
         labels = next
     }
 
@@ -209,24 +213,65 @@ final class CareFileSession: Identifiable {
         let previousPage = restoring ? position.page : ready ? page : 0
         indexed = end
         matches = result.rows
-        hiddenCount = result.hidden
-        page = min(pages - 1, result.offset.map { $0 / size } ?? previousPage)
-        top = changedFilter ? visible.first?.id : result.offset == nil ? nil : anchor
+        if hiddenCount != result.hidden { hiddenCount = result.hidden }
+        let destination = min(pages - 1, result.offset.map { $0 / size } ?? previousPage)
+        if destination != page { page = destination }
+        let target = changedFilter ? visible.first?.id : result.offset == nil ? nil : anchor
+        if target != top { top = target }
         restoring = false
         applied = request
     }
 }
 
 // A scroll anchor change must not invalidate filters, totals and the entire sheet.
-private struct AnchoredRows<Rows: View>: View {
-    @Bindable var review: CareFileSession
+private struct ReviewRows: View, Equatable {
+    let review: CareFileSession
     let workspace: Workspace
-    @ViewBuilder let rows: () -> Rows
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.review === rhs.review && lhs.workspace === rhs.workspace
+    }
+
+    private var selection: Workspace.PreviewSelection { review.selection }
+    private var ready: Bool { review.ready && !workspace.recheckingPreview && !workspace.stoppingSmartScan }
 
     var body: some View {
-        ScrollView { rows() }
-            .scrollPosition(id: $review.top, anchor: .top)
-            .onChange(of: review.top) { workspace.interactingWithPreview() }
+        @Bindable var review = review
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(review.visible) { row in
+                    resultRow(row).overlay(alignment: .bottom) { Divider() }
+                }
+            }.scrollTargetLayout()
+        }
+        .disabled(!ready)
+        .scrollPosition(id: $review.top, anchor: .top)
+        .onChange(of: review.top) { workspace.interactingWithPreview() }
+    }
+
+    private func resultRow(_ row: CareReviewIndex.Row) -> some View {
+        let file = row.item
+        let session = selection
+        let labels = review.label(for: row)
+        return HStack {
+            Toggle(isOn: Binding(get: { session[file.url] != nil }, set: { value in
+                guard ready, selection === session, review.visible.contains(where: { $0.id == file.url }) else { return }
+                workspace.interactingWithPreview()
+                session.set([file], selected: value)
+            })) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(file.title).fontWeight(.medium)
+                    Text(labels.path).help(file.url.path)
+                    Text(labels.details).font(.caption).foregroundStyle(.secondary)
+                    if let keeper = file.keeper, let path = labels.keeper {
+                        Label("Keeping \(path)", systemImage: "lock").font(.callout).help(keeper.url.path)
+                    }
+                }.lineLimit(1).truncationMode(.middle)
+            }.toggleStyle(.checkbox)
+            Spacer()
+            Text(labels.size).monospacedDigit()
+            InsightButton(url: file.url) { row.section.insight(for: file) }
+            RevealButton(url: file.url)
+        }.padding(.vertical, 7)
     }
 }
 
@@ -325,14 +370,7 @@ struct CareFileReview: View {
                     ContentUnavailableView("No matches", systemImage: "magnifyingglass",
                                            description: Text("Try a different search or reset the filters. Your marks are preserved."))
                 } else {
-                    AnchoredRows(review: review, workspace: workspace) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(review.visible) { row in
-                                resultRow(row).disabled(!ready).overlay(alignment: .bottom) { Divider() }
-                            }
-                        }.scrollTargetLayout()
-                    }
-
+                    ReviewRows(review: review, workspace: workspace).equatable()
                 }
                 totals
             } else {
@@ -451,32 +489,6 @@ struct CareFileReview: View {
         guard ready else { return }
         workspace.interactingWithPreview()
         review.turnPage(delta)
-    }
-
-    private func resultRow(_ row: CareReviewIndex.Row) -> some View {
-        let file = row.item
-        let session = selection
-        let labels = review.label(for: row)
-        return HStack {
-            Toggle(isOn: Binding(get: { session[file.url] != nil }, set: { value in
-                guard ready, selection === session, review.visible.contains(where: { $0.id == file.url }) else { return }
-                workspace.interactingWithPreview()
-                session.set([file], selected: value)
-            })) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(file.title).fontWeight(.medium)
-                    Text(labels.path).help(file.url.path)
-                    Text(labels.details).font(.caption).foregroundStyle(.secondary)
-                    if let keeper = file.keeper, let path = labels.keeper {
-                        Label("Keeping \(path)", systemImage: "lock").font(.callout).help(keeper.url.path)
-                    }
-                }.lineLimit(1).truncationMode(.middle)
-            }.toggleStyle(.checkbox)
-            Spacer()
-            Text(labels.size).monospacedDigit()
-            InsightButton(url: file.url) { row.section.insight(for: file) }
-            RevealButton(url: file.url)
-        }.padding(.vertical, 7)
     }
 
     private func save(confirm: Bool, updating: Bool = false) {

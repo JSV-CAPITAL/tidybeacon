@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.61.0
+## What’s new in 0.62.0
 
-- **Smart Care** keeps the review position steady during live searches and reduces redraws while scanning.
-- **Cloud Cleanup** can save an inventory, continue after restart and compare account totals across scans.
-- **Browser Care** groups tabs by website or window, resumes paused pages and reviews exact duplicate addresses before closing extras.
+- **Smart Care** isolates result rows from unrelated changes and prepares two pages ahead.
+- **Duplicates** can save a local folder index, resume after restart and reuse unchanged fingerprints.
+- **Cloud Cleanup** searches across saved pages, ranks account growth and rechecks selected downloads for review.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.61.0
+## Getting around in 0.62.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -261,6 +261,10 @@ The network path status comes from macOS. A connected path does not guarantee in
 **Saved Inventory** is optional and separate from selection drafts. Start or continue to index up to 2,000 new entries per pass. Large folders can require rereading names. Each committed pass survives a restart. Review 100 files per page and continue checking up to 128 eligible local files per comparison pass. Refresh Metadata walks the roots again and reuses unchanged fingerprints. Matches require a byte comparison. The last completed account totals help show changes. Treat partial results and skipped paths as gaps.
 
 Paths, file metadata, fingerprints and totals stay in a local database. Expired records are cleared on access after seven days. A scope change resets history. Use **Forget** to clear it earlier. Results describe observations during the scan. Refresh after file changes. Saved rows never authorize removal.
+
+In **Saved Inventory**, apply a search, account, filter and sort order to the entire index. Older indexes may need several passes to finish search fields. Each account shows up to seven complete readings, oldest first. Comparable accounts are ranked by growth. Large or old downloads are synced iCloud files occupying at least 100 MB or last modified at least 90 days ago. Modification time cannot establish actual use. Matched copies overlap the other totals.
+
+Mark up to 100 downloads across pages. The review counts hidden marks. Refreshing metadata clears marks. **Review Downloads** checks all marked identities and sync states against current metadata, plan exclusions and keepers. Any changed file blocks the batch. Confirm the complete list separately. Only iCloud local downloads can be removed. Pins, placeholders, incomplete transfers and uncertain sync states are ineligible. For other providers check Finder manually. Check Activity and the cleanup goal for measured free-space changes, which may include unrelated disk activity.
 
 Choose **Rank Local Savings** to see the largest eligible local downloads and manual Finder candidates. Known pins and incomplete files stay out. Parent folders excluded from traversal are absent from file counts. Use the provider’s Finder action after checking sync, then choose **Verify**. Only a matching file now marked online-only confirms the transition. Rescan for new totals. Finder estimates stay outside cleanup goals.
 
@@ -584,6 +588,14 @@ Under **Maintenance**, choose eligible user startup helpers to disable or refres
 For a single category, **Run Selected** shows the tasks before confirmation. Cleanup-only batches can offer **Pause Cleanup** and **Review Remaining**. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
 
 If a comparison is incomplete, open **Why some copies couldn’t be checked**. Folder gaps appear separately from changed, missing, inaccessible or unreadable files and groups with unavailable metadata. Example paths stay in the current review. **Retry Comparisons** reads the folders again and checks affected file sizes and every known group, including retained copies. Changed inventories, incomplete folder scans or different exclusions require a full comparison. **Rescan** also starts fresh. Review any carried selections again. A change to a selected file or its retained copy clears that selection. Moving anything still requires confirmation and fresh checks.
+
+### Saved duplicate scans
+
+**Start or Resume Saved Scan** is optional. Choose the same local folder after relaunch. **Replace Scan** changes folders and **Refresh Files** walks the current folder again. Each completed pass saves a cursor, paths, identity metadata, sizes and fingerprints in a private local index. It expires after seven days on access. **Forget** clears it earlier. No selections or approvals are saved. The regular scan needs no saved index.
+
+A pass checks up to 2,000 entries and fingerprints up to 128 same-size candidates. Reopening a large directory can require rereading its prefix. A changed cursor requires a refresh. Refresh can reuse fingerprints of unchanged files. Only eligible personal documents, media and supported archives under the home folder are indexed. Packages, managed storage, repositories, external volumes and online-only files stay out.
+
+After indexing, review eight candidate groups per page in descending order of allocated bytes less the largest copy. Your choice of keeper and actual space recovered can differ from this estimate. Groups over 128 files stay out and are counted separately. Each page requires fresh comparisons. Resolve marks before switching pages. Search and Smart Select apply to the current page. Stale groups require a refresh. Review and confirm every move to Trash.
 
 In **Duplicates**, choose **Keep** and then **Oldest copy**, **Newest copy** or **Prefer folder…**. The same preference is available in **Smart Scan → Scan Options → File locations**. A preferred folder includes subfolders and never expands the scan. The oldest copy there wins, falling back to the oldest overall. Each suggestion explains the choice. Changes apply on the next Smart Scan. **Smart Select** chooses extra copies in visible groups and leaves existing choices alone. A search matches whole groups, including copies whose names differ. Ties use the first path in alphabetical order. Open a group to preview a file with Quick Look. **Keep Only** retains that file and selects every other member of its group. **Clear All** also clears hidden selections. The estimate excludes the retained copy.
 

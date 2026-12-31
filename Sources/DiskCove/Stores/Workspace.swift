@@ -114,14 +114,42 @@ final class Workspace {
         get { photoReview != nil }
         set { if !newValue { photoReview = nil } }
     }
-    var cloudInventory: CloudInventory?
-    func indexCloud(_ action: CloudInventory.Action, page: Int = 0, copies: Bool = false) {
+    var cloudInventory: CloudInventory? {
+        didSet {
+            if cloudInventory == nil || oldValue?.started != cloudInventory?.started { inventoryMarks.removeAll() }
+        }
+    }
+    var inventoryMarks = [URL: CloudFile]()
+
+    func reviewInventoryDownloads() {
+        guard !locked, rulesAreCurrent(), cloudInventory != nil, !inventoryMarks.isEmpty else { return }
+        let files = inventoryMarks.values.sorted { $0.url.path < $1.url.path }
+        let goal = maintenance.cleanupGoal
+        runScan(.cloud) { [cloud, home = maintenance.home, cleanup = care?.cleanup, picks, explorerSelection] scanner, _ in
+            let selected = Set(picks.values.flatMap { $0.keys } + explorerSelection.selected.map(\.url))
+            return try cloud.reviewDownloads(files, home: home, goal: goal, cleanup: cleanup, selected: selected, ignoring: scanner.ignored)
+        } receive: { fresh in
+            self.maintenance.refreshGoal()
+            guard self.page == .cloud, self.rulesAreCurrent(), self.maintenance.cleanupGoal?.start.date == fresh.goalStart,
+                  goal == nil || (self.maintenance.remainingGoal ?? 0) > 0 else {
+                self.error = "Check the current goal, free space and exclusions before reviewing downloads again."
+                return
+            }
+            self.cloudReport = fresh
+            self.cloudMessage = "Rechecked selection only. Scan again for all files."
+            self.toolRequest = ToolRequest(action: .cloud(fresh.files))
+        }
+    }
+
+    func indexCloud(_ action: CloudInventory.Action, page: Int = 0, copies: Bool = false, query: CloudInventory.Query? = nil) {
         guard !locked, rulesAreCurrent() else { return }
+        let filters = query ?? cloudInventory?.query ?? .init()
         runScan(.cloud) { [cloud, home = maintenance.home] scanner, progress in
             try cloud.inventory(home: home, ignoring: scanner.ignored, action: action,
-                                page: page, copiesOnly: copies, progress: progress)
+                                page: page, copiesOnly: copies, query: filters, progress: progress)
         } receive: {
             guard self.rulesAreCurrent() else { self.cloudInventory = nil; return }
+            if action == .refresh { self.inventoryMarks.removeAll() }
             self.cloudInventory = $0
             self.maintenance.refreshGoal()
         }
@@ -469,7 +497,20 @@ final class Workspace {
         return false
     }
 
-    func chooseFolder(_ page: Page, captures: Bool = false, investigating event: StorageTimeline.Event? = nil) {
+    func duplicatePass(_ folder: URL?, _ action: DuplicateIndex.Action) {
+        guard !locked, rulesAreCurrent(), picks[.duplicates, default: [:]].isEmpty else { return }
+        runScan(.duplicates) { scanner, progress in
+            try scanner.duplicatePass(folder, action: action, progress: progress)
+        } receive: { report in
+            guard self.rulesAreCurrent() else { return }
+            self.reports[.duplicates] = report
+            self.picks[.duplicates] = [:]
+            if report == nil && folder != nil { self.error = "The saved scan expired or exclusions changed. Start a new scan." }
+        }
+    }
+
+    func chooseFolder(_ page: Page, captures: Bool = false, investigating event: StorageTimeline.Event? = nil,
+                      checkpoint: DuplicateIndex.Action? = nil) {
         guard !locked else { return }
         if captures && picks[.files]?.isEmpty == false {
             self.page = .files
@@ -483,6 +524,9 @@ final class Workspace {
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
         panel.message = page == .cloud ? "Choose a folder in iCloud Drive, Google Drive, Dropbox or OneDrive." :
             page == .space ? "Choose a folder on this Mac or a connected local drive." : "Choose a folder in your home directory."
+        if checkpoint != nil {
+            panel.message = "Choose the same local folder to resume. Saves paths, file identities and fingerprints on this Mac for seven days. No selections or approvals are saved."
+        }
         panel.prompt = page == .duplicates ? "Find Duplicates" : "Analyze"
         if event != nil {
             panel.message = "Choose a local folder in your home to compare with a saved baseline and look for changes during the drop. This scan is read-only."
@@ -494,7 +538,9 @@ final class Workspace {
         }
         if panel.runModal() == .OK, let folder = panel.url {
             switch page {
-            case .duplicates: start(.duplicates(folder))
+            case .duplicates:
+                if let checkpoint { duplicatePass(folder, checkpoint) }
+                else { start(.duplicates(folder)) }
             case .similar: start(.similar(folder))
             case .files: start(.files(folder), captures: captures || reviewingCaptures)
             case .cloud: scanCloud(folder)
@@ -517,6 +563,10 @@ final class Workspace {
     }
 
     func rescan(_ report: Report) {
+        if report.duplicateIndex != nil, case .duplicates(let folder) = report.scope {
+            duplicatePass(folder, .refresh)
+            return
+        }
         runScan(report.scope.page) { scanner, progress in
             try scanner.rescan(report, progress: progress)
         } receive: { updated in

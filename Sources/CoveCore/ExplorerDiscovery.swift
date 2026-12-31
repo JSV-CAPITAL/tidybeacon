@@ -49,6 +49,23 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
     init(_ folder: URL, scanner: Scanner, limit: Int, previous: Self? = nil) throws {
         try Task.checkCancellation()
         let start = previous?.end ?? Checkpoint()
+        let (end, report, checks, total) = try Self.discover(folder, scanner: scanner, limit: limit, start: start)
+        let index = try previous?.index ?? ExplorerReviewIndex()
+        try index.append(report, checks: checks, batch: end.batches, id: id, after: previous?.id)
+        self.index = index
+        issues = Array(((previous?.issues ?? []) + report.issues).prefix(12))
+        self.start = start
+        self.end = end
+        self.folder = folder
+        self.limit = limit
+        self.report = report
+        self.ignored = scanner.ignored
+        self.checks = checks
+        bytes = total
+    }
+
+    static func discover(_ folder: URL, scanner: Scanner, limit: Int, start: Checkpoint, duplicates: Bool = false)
+        throws -> (Checkpoint, Report, [URL: TrashRetry.Reference], Int64) {
         guard (1...50_000).contains(limit), scanner.permitsExplorerFolder(folder),
               let root = directoryInfo(folder) else { throw SpaceInventory.Failure.inaccessible }
         var report = Report(scope: .space(folder), home: scanner.home)
@@ -126,7 +143,7 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
                     return
                 }
                 let kind = SpaceCategory.file(url.pathExtension.lowercased())
-                guard kind == .media || kind == .documents, let file = FileItem(url, info: info),
+                guard duplicates || kind == .media || kind == .documents, let file = FileItem(url, info: info),
                       scanner.permitsExplorer(file),
                       let ref = TrashRetry.Reference(explorer: file, root: folder, directory: stamp) else {
                     report.excluded += 1
@@ -152,18 +169,7 @@ public struct ExplorerFolderReview: Identifiable, Sendable {
         end.denied += report.accessDenied
         end.skipped += report.skipped
         end.bytes += total
-        let index = try previous?.index ?? ExplorerReviewIndex()
-        try index.append(report, checks: checks, batch: end.batches, id: id, after: previous?.id)
-        self.index = index
-        issues = Array(((previous?.issues ?? []) + report.issues).prefix(12))
-        self.start = start
-        self.end = end
-        self.folder = folder
-        self.limit = limit
-        self.report = report
-        self.ignored = scanner.ignored
-        self.checks = checks
-        bytes = total
+        return (end, report, checks, total)
     }
 
     public func continuing(using scanner: Scanner) async throws -> Self {

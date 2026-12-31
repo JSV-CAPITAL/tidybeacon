@@ -31,7 +31,10 @@ struct Review: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if report.groups.isEmpty {
+            if let index = report.duplicateIndex, !index.complete {
+                ContentUnavailableView(index.inventoryDone ? "Checking content" : "Partial folder inventory",
+                    systemImage: "pause.circle", description: Text("Continue the scan to rank groups. Completed passes are saved locally."))
+            } else if report.groups.isEmpty {
                 ContentUnavailableView(report.skipped == 0 ? "No matches found" : "No matches in readable files",
                     systemImage: "doc.text.magnifyingglass",
                     description: Text(report.skipped == 0 ? "No files matched this scan’s criteria." : "Open scan details for skipped locations."))
@@ -310,5 +313,54 @@ struct DuplicateIssues: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 170)
         }.font(.callout)
+    }
+}
+
+struct SavedDuplicates: View {
+    let workspace: Workspace
+    @State private var forget = false
+    @State private var restart = false
+
+    var body: some View {
+        let report = workspace.reports[.duplicates]
+        let marked = workspace.picks[.duplicates]?.isEmpty == false
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let index = report?.duplicateIndex, let root = report?.roots.first {
+                    if index.complete {
+                        Button("Previous") { workspace.duplicatePass(root, .page(index.page - 1)) }.disabled(index.page == 0)
+                        Text("\(index.page + 1) / \(index.pages)")
+                        Button("Next") { workspace.duplicatePass(root, .page(index.page + 1)) }.disabled(index.page+1 >= index.pages)
+                    } else {
+                        Button("Continue Scan") { workspace.duplicatePass(root, .resume) }
+                    }
+                    Button("Refresh Files") { workspace.duplicatePass(root, .refresh) }
+                } else {
+                    Button("Start or Resume Saved Scan…") { workspace.chooseFolder(.duplicates, checkpoint: .resume) }
+                }
+                Spacer()
+                Button("Replace Scan…") { restart = true }
+                    .confirmationDialog("Replace the saved scan after choosing a folder?", isPresented: $restart) {
+                        Button("Choose Folder…") { workspace.chooseFolder(.duplicates, checkpoint: .refresh) }
+                    }
+                Button("Forget…") { forget = true }
+                    .confirmationDialog("Clear the saved index and close this review? Your files stay in place.", isPresented: $forget) {
+                        Button("Clear Index", role: .destructive) { workspace.duplicatePass(nil, .forget) }
+                    }
+            }.disabled(workspace.locked || marked)
+            if marked { Text("Review or clear this page’s selections before continuing.") }
+            if let index = report?.duplicateIndex {
+                Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
+                if index.complete {
+                    Text("\(index.candidates) candidate groups by estimated savings · \(index.oversized) over 128 copies excluded. Search and selection apply to this page.")
+                } else if index.inventoryDone {
+                    Text("Up to 128 files per pass · about \((index.remaining+127)/128) more passes to hash")
+                } else {
+                    Text("Up to 2,000 entries per pass. Total unknown until discovery finishes.")
+                }
+            } else {
+                Text("Optional seven-day local index for documents, media and archives. Choose the same folder to resume.")
+            }
+        }.font(.callout).padding(.vertical, 6)
     }
 }

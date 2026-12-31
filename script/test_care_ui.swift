@@ -514,7 +514,7 @@ import os
             try await wait("page \(page)") { try review.page == page && render(host, in: firstRow) != before }
             let rendered = ContinuousClock.now
             print("Full page=\(page) feedback=\(rendered-start)")
-            #if PHASE_GATE
+            #if PAGE_TIMING
             guard let action = review.lastPageAction, action >= start, action <= rendered else { throw Failure.incorrectResult }
             print("Page action=\(action-start) renderAfterAction=\(rendered-action)")
             #endif

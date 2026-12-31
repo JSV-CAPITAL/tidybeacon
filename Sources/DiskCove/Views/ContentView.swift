@@ -21,6 +21,7 @@ struct ContentView: View {
                 if workspace.busy == workspace.page || workspace.moving {
                     ProgressPanel(workspace: workspace)
                 } else {
+                    if workspace.page == .duplicates { SavedDuplicates(workspace: workspace) }
                     switch workspace.page {
                     case .overview:
                         if workspace.stoppedPreviewCount > 0 { StoppedCareReview(workspace: workspace) }

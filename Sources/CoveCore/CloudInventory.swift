@@ -2,14 +2,32 @@ import os
 import Darwin
 import Foundation
 
-/// Persistent, inspection-only index. Results never supply a cleanup request.
+/// Saved results are hints. A separate metadata check must precede confirmation.
 public struct CloudInventory: Sendable {
+    public struct Query: Equatable, Sendable {
+        public enum Filter: String, CaseIterable, Sendable {
+            case all = "All files", eligible = "iCloud downloads", recommended = "Large or old downloads"
+            case online = "Online only", guided = "Check in Finder", protected = "Protected"
+        }
+        public enum Order: String, CaseIterable, Sendable {
+            case size = "Largest local", name = "Name", oldest = "Oldest modified", newest = "Newest modified"
+        }
+        public var search = ""
+        public var account: String?
+        public var filter = Filter.all
+        public var order = Order.size
+        public init() {}
+    }
+    public let query: Query
+    public let eligibleBytes, matchedBytes: Int64
+    public let online, pendingDetails: Int
     public enum Action: Sendable { case resume, refresh, compare, page, forget }
     public struct Account: Sendable, Identifiable {
         public let id: String
         public let local: Int64
         public let previous: Int64?
         public let previousDate: Date?
+        public let trend: [Int64]
     }
     public struct Row: Sendable, Identifiable {
         public let file: CloudFile
@@ -28,7 +46,7 @@ public struct CloudInventory: Sendable {
 extension CloudStorage {
     // No provider reads for clearing saved state. Never persist approvals or file contents.
     public func inventory(home: URL, ignoring rules: IgnoreList, action: CloudInventory.Action,
-                          page: Int = 0, copiesOnly: Bool = false, limit: Int = 2000, now: Date = .now,
+                          page: Int = 0, copiesOnly: Bool = false, query: CloudInventory.Query = .init(), limit: Int = 2000, now: Date = .now,
                           progress: @Sendable (String, Int) -> Void = { _,_ in }) throws -> CloudInventory? {
         let db = try SupportFile(home: home, filename: "CloudInventory.sqlite").reviewDatabase()
         try db.run("""
@@ -38,6 +56,7 @@ extension CloudStorage {
             CREATE TABLE IF NOT EXISTS dirs(path TEXT PRIMARY KEY, root TEXT, done INTEGER);
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, root TEXT, data BLOB, bytes INTEGER,
                 size INTEGER, seen INTEGER, digest BLOB, checked INTEGER, peer TEXT, reused INTEGER);
+            CREATE TABLE IF NOT EXISTS details(path TEXT PRIMARY KEY, name TEXT, search TEXT, modified INTEGER, kind TEXT);
             CREATE INDEX IF NOT EXISTS sizes ON files(seen,size,path);
             CREATE INDEX IF NOT EXISTS hashes ON files(digest,seen);
             CREATE INDEX IF NOT EXISTS waiting ON files(seen,checked);
@@ -49,7 +68,7 @@ extension CloudStorage {
             """)
         defer { try? db.run("ROLLBACK") }
         let clock = Int(now.timeIntervalSince1970)
-        let clear = "DELETE FROM session; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM files; DELETE FROM history;"
+        let clear = "DELETE FROM details; DELETE FROM session; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM files; DELETE FROM history;"
         if action == .forget {
             try db.run(clear + " COMMIT")
             return nil
@@ -82,7 +101,7 @@ extension CloudStorage {
         let reset = start == 0 || action == .refresh
         if reset {
             // Don't carry stale records through a second interrupted refresh.
-            try db.run("DELETE FROM files WHERE seen=0; UPDATE files SET seen=0, checked=0, peer=NULL,reused=0; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM session")
+            try db.run("DELETE FROM details; DELETE FROM files WHERE seen=0; UPDATE files SET seen=0, checked=0, peer=NULL,reused=0; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM session")
             start = clock
             finished = false
             try db.rows("INSERT INTO session VALUES(\(clock),\(gaps),?,0)", [.blob(scope)])
@@ -205,11 +224,45 @@ extension CloudStorage {
                 if let peer { try db.rows("UPDATE files SET peer=? WHERE path=?", [.text(peer.path),.text(path)]) }
             }
         }
-        let condition = copiesOnly ? "seen=1 AND peer IS NOT NULL" : "seen=1"
-        let count = try scalar("SELECT count(*) FROM files WHERE \(condition)")
+        // Fill missing search fields incrementally, including indexes made before 0.62.
+        let missing = "FROM files LEFT JOIN details USING(path) WHERE seen=1 AND details.path IS NULL"
+        var incoming = [CloudFile]()
+        try db.rows("SELECT data,files.path \(missing) LIMIT \(budget)") {
+            incoming.append(try decode($0))
+            return true
+        }
+        for file in incoming {
+            try CarePacing.checkpoint()
+            let kind = file.canRelease ? "eligible" : file.status == .cloudOnly ? "online" : file.suggested ? "guided" : "protected"
+            try db.rows("INSERT INTO details VALUES(?,?,?,\(Int(file.modified.timeIntervalSince1970)),?)",
+                        [.text(file.url.path), .text(file.url.lastPathComponent.lowercased()),
+                         .text(file.url.path.lowercased()), .text(kind)])
+        }
+        var condition = "FROM files JOIN details USING(path) WHERE seen=1"
+        var values = [ReviewDatabase.Value]()
+        if copiesOnly { condition += " AND peer IS NOT NULL" }
+        if let account = query.account { condition += " AND root=?"; values.append(.text(account)) }
+        let term = query.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !term.isEmpty { condition += " AND instr(search,?)>0"; values.append(.text(term)) }
+        switch query.filter {
+        case .all: break
+        case .eligible: condition += " AND kind='eligible'"
+        case .online: condition += " AND kind='online'"
+        case .guided: condition += " AND kind='guided'"
+        case .protected: condition += " AND kind='protected'"
+        case .recommended:
+            condition += " AND kind='eligible' AND (bytes>=100000000 OR modified<=\(clock-90*86400))"
+        }
+        let order = switch query.order {
+        case .size: "bytes DESC"
+        case .oldest: "modified ASC"
+        case .newest: "modified DESC"
+        case .name: "name ASC"
+        }
+        let count = try scalar("SELECT count(*) \(condition)",values)
         let number = min(max(0,page), max(0,count-1)/100)
         var rows = [CloudInventory.Row]()
-        try db.rows("SELECT data,path,peer FROM files WHERE \(condition) ORDER BY bytes DESC,path LIMIT 100 OFFSET \(number*100)") {
+        try db.rows("SELECT data,files.path,peer \(condition) ORDER BY \(order),files.path LIMIT 100 OFFSET \(number*100)",values) {
             let file = try decode($0)
             let peer = $0.text(2)
             rows.append(.init(file: file, peer: peer.isEmpty ? nil : URL(filePath: peer, directoryHint: .notDirectory)))
@@ -223,9 +276,21 @@ extension CloudStorage {
                 previous = Int64($0.integer(0)); previousDate = Date(timeIntervalSince1970: Double($0.integer(1))); return false
             }
             let bytes = try scalar("SELECT sum(bytes) FROM files WHERE root=? AND seen=1",[.text(root)])
-            accounts.append(.init(id: root, local: Int64(bytes), previous: previous, previousDate: previousDate))
+            var trend = [Int64]()
+            try db.rows("SELECT bytes FROM history WHERE root=? ORDER BY time DESC,rowid DESC LIMIT 7", [.text(root)]) {
+                trend.append(Int64($0.integer(0)))
+                return true
+            }
+            accounts.append(.init(id: root, local: Int64(bytes), previous: previous, previousDate: previousDate, trend: trend.reversed()))
         }
-        let report = try CloudInventory(accounts: accounts, rows: rows,
+        if finished, try scalar("SELECT gaps FROM session") == 0 {
+            accounts.sort { ($0.local - ($0.previous ?? $0.local)) > ($1.local - ($1.previous ?? $1.local)) }
+        }
+        let report = try CloudInventory(query: query,
+            eligibleBytes: Int64(scalar("SELECT sum(bytes) \(condition) AND kind='eligible'",values)),
+            matchedBytes: Int64(scalar("SELECT sum(bytes) FROM files WHERE seen=1 AND peer IS NOT NULL")),
+            online: scalar("SELECT count(*) FROM files JOIN details USING(path) WHERE seen=1 AND kind='online'"),
+            pendingDetails: scalar("SELECT count(*) \(missing)"), accounts: accounts, rows: rows,
             examined: scalar("SELECT count(*) FROM files WHERE seen=1"), skipped: scalar("SELECT gaps FROM session"),
             folders: scalar("SELECT count(*) FROM dirs WHERE done=0"),
             candidates: finished ? scalar("SELECT count(*) FROM files WHERE \(candidate)") : 0,

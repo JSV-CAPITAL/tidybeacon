@@ -419,6 +419,53 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: copy.path))
     }
 
+    func testWholeInventoryQueryAndFreshBulkReview() throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Cloud", directoryHint: .isDirectory)
+        for n in 0..<105 { try write(root, "file\(n).txt") }
+        let last = try write(root, "z_test%.txt")
+        let remote = try write(root, "online")
+        let pin = try write(root, "pin")
+        let pending = try write(root, "uploading")
+        try fm.setAttributes([.modificationDate: Date.now.addingTimeInterval(-100*86400)], ofItemAtPath: last.path)
+        let storage = CloudStorage(root: root, pinned: { $0 == pin },
+            status: { $0 == remote ? .cloudOnly : $0 == pending ? .uncertain : .downloaded },
+            evict: { _ in XCTFail("Review or replacement must never evict") })
+        var query = CloudInventory.Query()
+        query.order = .name
+        func search(_ action: CloudInventory.Action = .page) throws -> CloudInventory {
+            try XCTUnwrap(storage.inventory(home: home, ignoring: .init(), action: action, query: query))
+        }
+        let all = try search(.resume)
+        XCTAssertEqual(all.online, 1)
+        XCTAssertEqual(all.count, 109)
+        XCTAssertFalse(all.rows.contains { $0.id == last })
+        query.search = "_TEST%"
+        let item = try XCTUnwrap(search().rows.first?.file)
+        XCTAssertEqual(item.url, last)
+        query.search = ""
+        query.account = root.path
+        query.order = .oldest
+        query.filter = .recommended
+        XCTAssertEqual(try search().rows.map(\.id), [last])
+        query.filter = .eligible
+        XCTAssertEqual(try search().count, 106)
+        query.filter = .protected
+        let protected = try search().rows.map(\.file)
+        XCTAssertEqual(Set(protected.map(\.url)), [pin, pending])
+        func prepare(_ files: [CloudFile], excluding: Set<URL> = []) throws -> CloudReport {
+            try storage.reviewDownloads(files, home: home, goal: nil, cleanup: nil, selected: excluding, ignoring: .init())
+        }
+        XCTAssertThrowsError(try prepare([item] + protected))
+        XCTAssertThrowsError(try prepare([item, item]))
+        XCTAssertThrowsError(try prepare([item], excluding: [last]))
+        XCTAssertEqual(try prepare([item]).total.eligible, item.allocated)
+        try Data([0]).write(to: last, options: .atomic)
+        XCTAssertThrowsError(try prepare([item]))
+        XCTAssertNotNil(storage.release([item]).first?.failure)
+    }
+
     func testSavedIndexRejectsLinkedFile() throws {
         let home = try fixture()
         let support = home.appending(path: "Library/Application Support/DiskCove")

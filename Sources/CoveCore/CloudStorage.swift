@@ -16,7 +16,7 @@ public struct CloudFile: Identifiable, Hashable, Sendable, Codable {
     public var suggested: Bool {
         complete && !pinned && allocated > 0 && (canRelease || provider != .iCloud)
     }
-    public var canRelease: Bool { provider == .iCloud && status == .downloaded }
+    public var canRelease: Bool { provider == .iCloud && status == .downloaded && complete && !pinned && allocated > 0 }
     let stamp: Stamp
 }
 
@@ -57,9 +57,10 @@ public struct CloudStorage: Sendable {
     }
 
     enum CloudError: LocalizedError {
-        case unavailable, unconfirmed, unsafeRead
+        case unavailable, unconfirmed, unsafeRead, changed
         var errorDescription: String? {
             switch self {
+            case .changed: "A download changed, is protected or overlaps another plan. Refresh the inventory and select again."
             case .unavailable:
                 "Choose a readable folder in iCloud Drive, Google Drive, Dropbox or OneDrive. Check Finder for access. Linked, protected and online-only folders are excluded."
             case .unconfirmed:
@@ -191,6 +192,13 @@ public struct CloudStorage: Sendable {
     public func scanForGoal(_ goal: CleanupGoal, home: URL, cleanup: SmartCleanup?, selected: Set<URL>,
                             ignoring rules: IgnoreList, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
         guard let device = directoryInfo(home)?.st_dev else { throw CloudError.unavailable }
+        let excluded = try recoveryRules(rules, cleanup: cleanup, selected: selected)
+        var report = try scan(nil, ignoring: excluded, goalDevice: device, progress: progress)
+        report.goalStart = goal.start.date
+        return report
+    }
+
+    private func recoveryRules(_ rules: IgnoreList, cleanup: SmartCleanup?, selected: Set<URL>) throws -> IgnoreList {
         var excluded = rules
         for url in selected { excluded.insert(url) }
         for section in cleanup?.sections ?? [] {
@@ -200,8 +208,28 @@ public struct CloudStorage: Sendable {
                 if let keeper = item.keeper { excluded.insert(keeper.url) }
             }
         }
-        var report = try scan(nil, ignoring: excluded, goalDevice: device, progress: progress)
-        report.goalStart = goal.start.date
+        return excluded
+    }
+
+    /// Rebuild the review from live metadata only. An inventory match grants no authority to evict.
+    public func reviewDownloads(_ files: [CloudFile], home: URL, goal: CleanupGoal?, cleanup: SmartCleanup?,
+                                selected: Set<URL>, ignoring rules: IgnoreList) throws -> CloudReport {
+        guard (1...100).contains(files.count), Set(files.map(\.url)).count == files.count,
+              let device = directoryInfo(home)?.st_dev else { throw CloudError.unavailable }
+        let excluded = try recoveryRules(rules, cleanup: cleanup, selected: selected)
+        var total = CloudTotals()
+        let account = CloudAccount(root: root, provider: .iCloud)
+        for file in files {
+            try CarePacing.checkpoint()
+            guard file.account == account, file.canRelease, !excluded.contains(file.url),
+                  safeFolder(file.url.deletingLastPathComponent(), under: root) == device,
+                  let info = metadata(file.url), info.st_dev == device, Stamp(info) == file.stamp,
+                  inspect(file.url, info: info, account: account) == file else { throw CloudError.changed }
+            total.add(file)
+        }
+        var report = CloudReport(folder: root, files: files, skipped: 0, providers: [.iCloud: total],
+                                 accounts: [account: total], total: total, possibleCopies: [])
+        report.goalStart = goal?.start.date
         return report
     }
 
@@ -355,7 +383,7 @@ public struct CloudStorage: Sendable {
             do {
                 try Task.checkCancellation()
                 let dir = file.url.deletingLastPathComponent()
-                guard file.canRelease, let device = safeFolder(dir, under: root),
+                guard file.canRelease, file.account.root == root, let device = safeFolder(dir, under: root),
                       let info = metadata(file.url), info.st_dev == device, Stamp(info) == file.stamp,
                       inspect(file.url, info: info, account: file.account) == file, safeFolder(dir, under: root) == device,
                       let last = metadata(file.url), Stamp(last) == file.stamp else {

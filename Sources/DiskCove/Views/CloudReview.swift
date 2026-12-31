@@ -499,6 +499,57 @@ private struct InventoryPanel: View {
     let report: CloudInventory
     @State private var forget = false
     @State private var verification: String?
+    @State private var query = CloudInventory.Query()
+
+    private var searchBar: some View {
+        HStack {
+            TextField("Search all paths", text: $query.search).textFieldStyle(.roundedBorder)
+                .onSubmit { workspace.indexCloud(.page, copies: report.copiesOnly, query: query) }
+            Picker("Account", selection: $query.account) {
+                Text("All accounts").tag(String?.none)
+                ForEach(report.accounts) { account in
+                    Text(URL(filePath: account.id, directoryHint: .isDirectory).lastPathComponent).tag(Optional(account.id))
+                }
+            }.labelsHidden()
+            Picker("Filter", selection: $query.filter) {
+                ForEach(CloudInventory.Query.Filter.allCases, id: \.self) { Text($0.rawValue) }
+            }.labelsHidden()
+            Picker("Sort", selection: $query.order) {
+                ForEach(CloudInventory.Query.Order.allCases, id: \.self) { Text($0.rawValue) }
+            }.labelsHidden()
+            Button("Apply") { workspace.indexCloud(.page, copies: report.copiesOnly, query: query) }
+        }.onAppear { query = report.query }
+    }
+
+    private var recovery: some View {
+        let marks = workspace.inventoryMarks
+        let eligible = report.rows.map(\.file).filter(\.canRelease)
+        let hidden = marks.count - eligible.count { marks[$0.url] != nil }
+        let estimate = marks.values.reduce(Int64(0)) { $0 + $1.allocated }
+        return VStack(alignment: .leading) {
+            HStack {
+                Text("\(marks.count)/100 marked · \(bytes(estimate)) estimated · \(hidden) outside page")
+                Spacer()
+                Button("Mark eligible") {
+                    for file in eligible where workspace.inventoryMarks.count < 100 {
+                        workspace.inventoryMarks[file.url] = file
+                    }
+                }.disabled(eligible.isEmpty || marks.count >= 100)
+                Button("Clear") { workspace.inventoryMarks.removeAll() }.disabled(marks.isEmpty)
+                Button("Review Downloads…") { workspace.reviewInventoryDownloads() }
+                    .disabled(marks.isEmpty).buttonStyle(.borderedProminent)
+            }
+            HStack {
+                if let gap = workspace.maintenance.remainingGoal {
+                    Text("Goal gap \(bytes(gap)) · estimated after selection \(bytes(max(0,gap-estimate)))")
+                    Button("Check Space") { workspace.maintenance.refreshGoal() }
+                } else {
+                    Button("Plan Cleanup…") { workspace.settingGoal = true }
+                }
+                Text("Only synced iCloud downloads qualify. Activity shows measured space changes.")
+            }.font(.callout)
+        }.disabled(query != report.query)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -523,6 +574,9 @@ private struct InventoryPanel: View {
                         VStack(alignment: .leading) {
                             Text(URL(filePath: account.id, directoryHint: .isDirectory).lastPathComponent).bold()
                             Text("\(bytes(account.local)) local")
+                            if account.trend.count > 1 {
+                                Text(account.trend.map { bytes($0) }.joined(separator: " → ")).font(.caption)
+                            }
                             if let previous = account.previous, let date = account.previousDate {
                                 Text("\(bytes(previous)) on \(date.formatted())")
                                 if report.folders == 0 && report.skipped == 0 {
@@ -549,11 +603,33 @@ private struct InventoryPanel: View {
                     workspace.indexCloud(.page, copies: !report.copiesOnly)
                 }
             }
+            searchBar
+            if report.pendingDetails > 0 {
+                Button("Continue indexing \(report.pendingDetails) older records for search") {
+                    workspace.indexCloud(.page, copies: report.copiesOnly)
+                }
+            }
+            Text("\(report.count) matching · \(bytes(report.eligibleBytes)) eligible in results · inventory: \(report.online) online only · \(bytes(report.matchedBytes)) matched copies (may overlap)")
+                .font(.callout)
+            if query != report.query {
+                Text("Apply to update results.").foregroundStyle(.orange)
+            } else if report.query.filter == .recommended {
+                Text("Synced iCloud downloads ≥ 100 MB or modified at least 90 days ago. Modification dates don’t prove inactivity.").font(.caption)
+            }
             Text("\(report.compared) of \(report.candidates) same-size candidates checked · \(report.failed) unavailable · \(report.reused) fingerprints retained. Matches reflect the last comparison.")
                 .font(.callout)
             if let verification { Text(verification).font(.callout).foregroundStyle(.secondary) }
             List(report.rows) { row in
                 HStack {
+                    if row.file.canRelease {
+                        Toggle("Mark \(row.file.url.lastPathComponent)", isOn: Binding(
+                            get: { workspace.inventoryMarks[row.id] != nil },
+                            set: { value in
+                                if !value { workspace.inventoryMarks[row.id] = nil }
+                                else if workspace.inventoryMarks.count < 100 { workspace.inventoryMarks[row.id] = row.file }
+                            })).labelsHidden().toggleStyle(.checkbox)
+                            .disabled(query != report.query || (workspace.inventoryMarks.count >= 100 && workspace.inventoryMarks[row.id] == nil))
+                    }
                     VStack(alignment: .leading) {
                         Text(shortPath(row.file.url)).lineLimit(1).truncationMode(.middle).help(row.file.url.path)
                         if let peer = row.peer {
@@ -575,8 +651,9 @@ private struct InventoryPanel: View {
                     if row.file.suggested { RevealButton(url: row.file.url) }
                 }
             }
+            recovery
             HStack {
-                Text("Inspection only. Check sync before using Finder’s online-only action. Never delete an original.").font(.callout)
+                Text("Check other providers in Finder. Never delete originals.").font(.callout)
                 Spacer()
                 Button("Previous") { workspace.indexCloud(.page, page: report.page - 1, copies: report.copiesOnly) }.disabled(report.page == 0)
                 Text("\(report.page + 1)/\(report.last + 1)")
