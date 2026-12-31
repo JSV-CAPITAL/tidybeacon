@@ -75,6 +75,30 @@ public struct ProtectionCoverage: Codable, Sendable {
         }
     }
 
+    public enum State: String, Sendable {
+        case disabled = "Off", checking = "Checking", unavailable = "Unavailable"
+        case incomplete = "Incomplete", delayed = "Delayed", pending = "Pending", active = "Active"
+
+        public static func assess(enabled: Bool, checking: Bool, available: Bool, gap: Bool,
+                                  queued: Bool, overdue: Bool, latest: Outcome?) -> Self {
+            if !enabled { return .disabled }
+            if !available { return .unavailable }
+            if checking { return .checking }
+            if gap || latest?.isComplete == false { return .incomplete }
+            if overdue { return .delayed }
+            if queued || latest == nil { return .pending }
+            return .active
+        }
+    }
+
+    /// Prioritize missed events and interrupted sweeps before routine checks. Preserve ties.
+    public static func priority(_ latest: Entry?, gap: Bool, changes: Bool, continuing: Bool) -> Int {
+        if gap || latest?.outcome == .interrupted { return 0 }
+        if changes { return 1 }
+        if continuing || latest?.outcome == .continuing { return 2 }
+        return latest?.outcome.isComplete == true ? 4 : 3
+    }
+
     public struct Entry: Codable, Sendable {
         public let target: Target
         public let date: Date

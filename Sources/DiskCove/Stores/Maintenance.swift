@@ -935,7 +935,16 @@ final class Maintenance {
                 }
             }
         }
-        if !scopes.isEmpty { checkMalware(scopes, workspace: workspace, metrics: metrics) }
+        if !scopes.isEmpty {
+            func rank(_ action: Check) -> Int {
+                let target = coverageTarget(action)
+                return ProtectionCoverage.priority(latestCoverage(target, at: now), gap: eventGap.contains(action),
+                    changes: changes[action]?.pending == true, continuing: watchBatches[target] != nil)
+            }
+            // Order only already-due checks. Never bypass backoff or add a location.
+            scopes.sort { rank($0.0) < rank($1.0) }
+            checkMalware(scopes, workspace: workspace, metrics: metrics)
+        }
     }
 
     private func saveCursor(_ id: UInt64, for action: Check) {
@@ -1140,15 +1149,44 @@ extension Maintenance {
         return target.title
     }
 
-    var menuCoverage: String? {
-        let enabled = coverageTargets
-        guard !enabled.isEmpty else { return nil }
-        let recent = protection.coverage.entries() + (helperStatus?.coverage?.entries() ?? [])
-        let complete = enabled.filter { target in
-            guard manualBatches[target] == nil, watchBatches[target] == nil else { return false }
-            return recent.filter { $0.target == target }.max { $0.date < $1.date }?.outcome.isComplete == true
+    private func latestCoverage(_ target: ProtectionCoverage.Target, at now: Date) -> ProtectionCoverage.Entry? {
+        let local = protection.coverage.entries(at: now)
+        let remote = helperStatus?.compatible == true ? helperStatus?.coverage?.entries(at: now) ?? [] : []
+        return (local + remote).filter { $0.target == target && $0.date <= now }.max { $0.date < $1.date }
+    }
+
+    func coverageState(_ target: ProtectionCoverage.Target, at now: Date) -> ProtectionCoverage.State {
+        let latest = latestCoverage(target, at: now)
+        let action = ([Check.quick] + enabledWatches).first { coverageTarget($0) == target }
+        let integrity = target == .integrity
+        let queued = manualBatches[target] != nil || watchBatches[target] != nil
+        let gap = integrity ? (integrityProblem != nil || integrityEventsUnavailable) :
+            action.map { eventGap.contains($0) || watchUnavailable.contains($0) || retries[$0] != nil ||
+                ($0 == .applications && missedAppEvents) } ?? false
+        var due: Date?
+        if integrity { due = nextIntegrity }
+        else if action == .quick { due = nextMalware }
+        else if let action {
+            let interval: TimeInterval = if case .folder = action { 900 } else { 60 }
+            due = (lastWatch[action] ?? latest?.date).map { $0 + interval }
         }
-        return "Latest checks · \(complete.count) of \(enabled.count) complete"
+        return .assess(enabled: coverageTargets.contains(target),
+            checking: integrity ? checkingIntegrity : action != nil && currentWatch == action,
+            available: integrity ? !integrityUnreadable : protection.ready && !protection.testFailed,
+            gap: gap, queued: queued || action.flatMap { changes[$0] }?.pending == true,
+            overdue: due.map { $0 != .distantPast && now.timeIntervalSince($0) > 60 } ?? false,
+            latest: latest?.outcome)
+    }
+
+    var menuCoverage: String? {
+        let targets = coverageTargets
+        guard !targets.isEmpty else { return "Optional monitoring off" }
+        let now = Date()
+        let malware = targets.filter { $0 != .integrity }.map { coverageState($0, at: now) }
+        let active = malware.filter { $0 == .active }.count
+        let checks = malware.isEmpty ? "Malware monitoring off" : "Malware · \(active)/\(malware.count) active"
+        let integrity = coverageState(.integrity, at: now).rawValue
+        return "\(checks) · Integrity \(integrity)"
     }
 
     func coverageTiming(_ target: ProtectionCoverage.Target, at now: Date) -> (next: String, issue: String?, active: Bool) {

@@ -95,8 +95,12 @@ import os
             try Data(repeating: 19, count: 4096).write(to: log)
             try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: log.path)
         }
-        let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
         if gate != nil { try Data().write(to: home.appending(path: "Library/LaunchAgents/empty.plist")) }
+        return makeWorkspace(home, gate: gate, entered: entered)
+    }
+
+    static func makeWorkspace(_ home: URL, gate: DispatchSemaphore?, entered: DispatchSemaphore?) -> Workspace {
+        let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { args in
             guard args.first == "print-disabled" else { throw Failure.invalidFixture }
             entered?.signal()
@@ -253,19 +257,42 @@ import os
         #if LIVE_REVIEW
         let probe = ExitProbe(w)
         #endif
+        #if PHASE_GATE
+        let gated = CommandLine.arguments.contains("--gated")
+        let release = DispatchSemaphore(value: 0)
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let timedOut = OSAllocatedUnfairLock(initialState: false)
+        let limit = projects * 100
+        let last = OSAllocatedUnfairLock(initialState: "none")
+        w.progressProbe = { phase, count in
+            last.withLock { $0 = "\(phase) \(count)" }
+            guard gated, phase == target, (1..<limit).contains(count),
+                  held.withLock({ flag in defer { flag = true }; return !flag }) else { return }
+            if release.wait(timeout: .now() + 15) != .success { timedOut.withLock { $0 = true } }
+        }
+        defer { release.signal(); w.progressProbe = nil }
+        #endif
         w.startSmartScan(replacingSelection: true)
+        let phaseStart = ContinuousClock.now
         while w.busy == .overview && !(w.phase == target && (1..<(projects * 100)).contains(w.count)) {
             try await Task.sleep(for: .milliseconds(2))
         }
         guard w.busy == .overview else {
+            #if PHASE_GATE
+            print("Last worker update", last.withLock { $0 }, "elapsed", ContinuousClock.now - phaseStart)
+            #endif
             print("Missed cancellation target", target, "last phase", w.phase, "count", w.count, "error", w.error as Any)
             throw Failure.scanBlocked
         }
+        print("Observed cancellation target", target, w.count, ContinuousClock.now - phaseStart)
         let pause = clicks && paused ? try button("Pause Deep Scan", in: host) : nil
         let pauseStart = ContinuousClock.now
         if paused {
             if let pause { try click(host, in: pause) }
             else { w.toggleDeepPause() }
+            #if PHASE_GATE
+            if gated { release.signal() }
+            #endif
             while w.busy == .overview && !w.deepWaiting && ContinuousClock.now - pauseStart < .seconds(10) {
                 try await Task.sleep(for: .milliseconds(2))
             }
@@ -292,6 +319,13 @@ import os
         let request = ContinuousClock.now
         if let cancel { try click(host, in: cancel) }
         else { w.cancel() }
+        #if PHASE_GATE
+        if gated {
+            release.signal()
+            guard held.withLock({ $0 }), !timedOut.withLock({ $0 }) else { throw Failure.scanBlocked }
+            print("Gated target confirmed", target, "pause requested", w.deepPaused)
+        }
+        #endif
         var acknowledged: ContinuousClock.Instant?
         var visible: ContinuousClock.Instant?
         while w.busy == .overview {
@@ -671,6 +705,11 @@ import os
         try Data("replaced after stop".utf8).write(to: changed.url, options: .atomic)
         try Data("keeper replaced after stop".utf8).write(to: newKeeper.url, options: .atomic)
         #if FINAL_DRAFT
+        if CommandLine.arguments.contains("--interrupt") {
+            try Data(retained.url.path.utf8).write(to: home.appending(path: "expected.txt"))
+            print("Interrupting disposable process after checkpoint")
+            _exit(73)
+        }
         w.forgetStoppedPreview()
         guard w.stoppedPreviewCount == 0, let disk = try await CoveCore.Scanner(home: home).careDraft(),
               disk.id == persisted.id else { throw Failure.incorrectResult }
@@ -706,6 +745,49 @@ import os
         }
     }
 
+    #if PHASE_GATE
+    static func queueReview(_ home: URL) async throws {
+        let fm = FileManager.default
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        for path in [root, home.appending(path: "Library/Application Support")] {
+            try fm.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        for i in 0..<105 { try Data([1]).write(to: root.appending(path: "Sample\(i).txt")) }
+        let w = makeWorkspace(home, gate: nil, entered: nil)
+        w.showingGuide = false
+        w.page = .activity
+        let folder = try w.scanner.explore(root).reviewFolder(root)
+        var query = FileQuery()
+        query.filter = .all
+        query.filter.requireBoth = true
+        let proposal = try await folder.propose(.select, query: query, category: .all, order: .path,
+            chosen: .init(), prior: .init(), capacity: BulkCleanup.explorerCapacity, using: w.scanner)
+        guard proposal.added == 105 else { throw Failure.invalidFixture }
+        try await w.queueExplorer(proposal.selection)
+        guard let history = w.history, history.remaining.first?.remaining == 105 else { throw Failure.invalidFixture }
+        let host = NSHostingView(rootView: CleanupRecoveryReview(workspace: w, history: history, tab: .untouched)
+            .environment(w).background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(450))
+        let area = try button("Review Next Batch", in: host, region: host.bounds)
+        try Data([2]).write(to: root.appending(path: "Sample0.txt"), options: .atomic)
+        try click(host, in: area)
+        let deadline = ContinuousClock.now + .seconds(15)
+        while w.toolRequest == nil && w.error == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let retry = w.toolRequest?.retry, retry.remaining, retry.total == 100, retry.reviewed == 99,
+              !w.moving, w.history?.records.isEmpty == true, try fm.contentsOfDirectory(atPath: root.path).count == 105
+        else { print("Queue review error", w.error as Any, w.toolRequest?.retry?.reviewed as Any); throw Failure.incorrectResult }
+        print("Queue click rechecked 100 of 105, offered 99, no confirmation or moves")
+    }
+    #endif
+
     static func measure() async throws {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
@@ -719,6 +801,25 @@ import os
             UserDefaults.standard.removePersistentDomain(forName: domain)
             UserDefaults.standard.synchronize()
         }
+        #if PHASE_GATE
+        if CommandLine.arguments.contains("--queue") { return try await queueReview(home) }
+        if CommandLine.arguments.contains("--reopen") {
+            let fresh = makeWorkspace(home, gate: nil, entered: nil)
+            fresh.showingGuide = false
+            let expected = try String(contentsOf: home.appending(path: "expected.txt"), encoding: .utf8)
+            guard !fresh.maintenance.updates, !fresh.maintenance.malware,
+                  let saved = try await fresh.scanner.careDraft(), saved.count == 3,
+                  fresh.stoppedPreviewCount == 0 else { throw Failure.invalidFixture }
+            fresh.resumeCareDraft(saved)
+            let deadline = ContinuousClock.now + .seconds(60)
+            while fresh.scanning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            guard !fresh.scanning, fresh.error == nil, let review = fresh.careFiles, review.date != nil,
+                  review.selection.count == 1, review.selection.picks.keys.first?.path == expected,
+                  fresh.toolRequest == nil, fresh.selectedTaskCount == 0, !fresh.moving else { throw Failure.incorrectResult }
+            print("Fresh process retained one unchanged mark, dropped stale file and keeper, no approval")
+            return
+        }
+        #endif
         let full = CommandLine.arguments.contains("--full")
         let gate = (full || CommandLine.arguments.contains("--live")) ? DispatchSemaphore(value: 0) : nil
         defer { gate?.signal() }
@@ -956,6 +1057,31 @@ import os
         let reads = try await worker?.value ?? 0
         #if PAGE_CONTROLS
         try await cancelDuringResume(w)
+        #endif
+        #if PHASE_GATE
+        if CommandLine.arguments.contains("--gated") {
+            let previous = w.care?.date
+            w.startSmartScan(replacingSelection: true)
+            let limit = ContinuousClock.now + .seconds(10)
+            while w.scanning && w.previewSections.isEmpty && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard w.scanning, !w.previewSections.isEmpty else { throw Failure.scanBlocked }
+            w.toggleDeepPause()
+            while w.scanning && !w.deepWaiting && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard w.deepWaiting, w.deepPaused, w.locked else { throw Failure.scanBlocked }
+            w.toggleDeepPause()
+            let end = ContinuousClock.now + .seconds(60)
+            while w.scanning && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+            guard !w.locked, !w.deepPaused, w.error == nil, w.care?.date != previous,
+                  w.care?.smart.downloads?.files.count == downloads.count, w.toolRequest == nil else {
+                throw Failure.incorrectResult
+            }
+            try checkPairs(w.care?.smart.duplicates, in: home)
+            print("Successful pause and resume retained all downloads and pairs")
+        }
         #endif
         guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
         for (i, phase) in phases.enumerated() {

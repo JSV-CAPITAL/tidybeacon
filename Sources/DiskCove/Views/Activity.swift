@@ -46,6 +46,11 @@ struct Activity: View {
                                 Button("Retry Skipped Items (\(blocked))…") { recoveryTab = .blocked }
                             }
                             if untouched > 0 {
+                                Button(workspace.queueFilter == .init() ? "Review Next Batch…" : "Review Next Match…") {
+                                    if let next = history.remaining.lazy.flatMap({ $0.groups }).compactMap({ $0.matching(workspace.queueFilter) }).first?.pages.first {
+                                        workspace.reviewSkippedItems(next, remaining: true)
+                                    } else { recoveryTab = .untouched }
+                                }.help("Recheck up to 100 items in the current queue view. Confirmation is still required.")
                                 Button("Review Remaining (\(untouched))…") { recoveryTab = .untouched }
                             }
                         }.disabled(workspace.locked)

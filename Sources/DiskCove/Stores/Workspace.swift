@@ -53,6 +53,7 @@ final class Workspace {
     var trashDrive: ConnectedDrive?
     private(set) var trashCleanupID: UUID?
     var cleanupSession: CleanupSession?
+    var queueFilter = CleanupRetry.QueueFilter()
 
     func reviewCleanup(_ id: UUID) {
         guard !locked, let history, !history.outstandingMoves(in: id).isEmpty else { return }
@@ -209,6 +210,7 @@ final class Workspace {
         Task {
             do {
                 self.history = try await history.cleared()
+                queueFilter = .init()
                 showingRecovery = false
                 lastOutcome = nil
                 lastRun = nil
@@ -327,6 +329,7 @@ final class Workspace {
     var stoppedPreviewCount: Int { stoppedPreview?.count ?? 0 }
     @ObservationIgnored private var preparingPreview: Task<CareDraft.Stopped, Never>?
     #if DEBUG
+    @ObservationIgnored var progressProbe: (@Sendable (String, Int) -> Void)?
     @ObservationIgnored var scanWorkerExited: (@Sendable () -> Void)?
     #endif
     private(set) var recheckingPreview = false
@@ -1082,6 +1085,7 @@ final class Workspace {
         fileChecks = checks
         #if DEBUG
         let observer = scanWorkerExited
+        let progressHook = progressProbe
         #endif
         let job = Task.detached(priority: deepControl == nil ? .userInitiated : .utility) { [self, scanner, deepControl] in
             #if DEBUG
@@ -1097,11 +1101,15 @@ final class Workspace {
             }
             let progress: @Sendable (String, Int) -> Void = { phase, count in
                 guard !Task.isCancelled, deepControl?.shouldPublish(phase, count) != false else { return }
-                Task { @MainActor in
+                // FIFO delivery keeps a late count from replacing the next phase.
+                DispatchQueue.main.async { [self] in
                     guard self.token == id, !self.recheckingPreview, !self.stoppingSmartScan else { return }
                     if self.phase != phase { self.phase = phase }
                     if self.count != count { self.count = count }
                 }
+                #if DEBUG
+                progressHook?(phase, count)
+                #endif
             }
             if let checks {
                 return try await FileUseChecks.$current.withValue(checks) { try await operation(active, progress) }
@@ -1352,6 +1360,7 @@ final class Workspace {
         await loadHistory()
         guard let history else { throw CocoaError(.fileReadUnknown) }
         self.history = try await history.queuingExplorer(marks, using: scanner)
+        queueFilter = .init()
     }
 
     func dismissRemaining(_ id: UUID) {

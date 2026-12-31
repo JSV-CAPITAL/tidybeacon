@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.58.0
+## What’s new in 0.59.0
 
-- **Smart Care** saves pending edits on close or stop when you enable autosave. A stopped review can disappear while cleanup stays locked.
-- **Space Explorer** can queue up to 8,192 file identities for review in Activity. Recheck and approve each group of up to 100.
-- **Monitoring coverage** shares compatible Downloads and folder checkpoints with the optional helper and warns about repeated restarts.
+- **Smart Care** limits repeated progress updates when the interface is busy. The benchmark now checks pauses at known scan phases and draft recovery across a process restart.
+- **Activity** lets you search and sort remaining selections, filter by source and review the next group of up to 100.
+- **Protection** shows malware watch and app integrity coverage separately in Smart Care and the menu bar. Missed events take priority among eligible watches.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.58.0
+## Getting around in 0.59.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -206,6 +206,8 @@ Open **Activity → Review Remaining** to see what moved, what was blocked, what
 
 The local review covers supported regular-file and exact-copy selections, browser caches, Xcode outputs, AI Storage, Advanced Cleanup, Mail downloads and eligible Smart Care cleanup. Eligible Space Explorer files also support Review Remaining. Multi-item app uninstalls can also pause. Review one remaining app at a time. App resets, standalone leftovers, similar images, restores, cloud actions, permanent deletion, quarantine and updates retain separate workflows. A blocked attempt may appear in **Retry Skipped Items**. An interrupted move requires reconciliation and stays out of Review Remaining even if it cannot be verified. Check uncertain items in Finder.
 
+Open **Activity → Review Remaining** to search by name, path or group and filter by source. Sorting applies within each group. Application groups stay together in their original order. Saved file sizes are estimates and may be missing for older or non-file entries. **Review Next Batch** rechecks up to 100 items before confirmation. A filtered review does not approve hidden items. If the first group cannot proceed, choose another group or forget obsolete reminders.
+
 TidyBeacon keeps up to 4,096 untouched identities across regular selections (8,192 with the extended Explorer queue) for up to seven days. Paths, metadata and keeper identities stay with your private activity records. If the selection cannot be saved, choose fewer items or finish or forget older selections. Activity prioritizes recovery receipts when storage is tight. Check its warning before quitting. Clear History removes saved selections too.
 
 ### When a file-use check stops cleanup
@@ -301,6 +303,8 @@ Stop downloads, local servers and training, quit LM Studio and rescan. [Imported
 ## Malware Scan
 
 ### Monitoring coverage
+
+Open the Protection row in Smart Care or the menu bar for per-location states. Active indicates a completed check with no known pending work. It says nothing about findings. An incomplete or delayed check can be reviewed separately. Signature changes are shown under App Integrity. After wake, eligible watches with gaps or interrupted scans take priority before routine polling. Existing exclusions, engine requirements and retry times still apply.
 
 Open **Protection → Malware Scan → Monitoring coverage** to see the last completed check, the next expected check while open and any access, event or scanner problems for each enabled location. **Rescan** checks eligible older files too. Monitoring settings, folder identity, the Ignore List and scan limits still apply. It does not move files or advance the watch checkpoint. **Recheck** compares app signatures and helpers separately. An integrity check cannot determine whether a file contains malware.
 

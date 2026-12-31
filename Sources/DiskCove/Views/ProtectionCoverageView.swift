@@ -13,6 +13,11 @@ struct ProtectionCoverageView: View {
             let helper = maintenance.helperStatus?.coverage?.entries(at: now) ?? []
             VStack(alignment: .leading, spacing: 8) {
                 Label("Monitoring coverage", systemImage: "list.bullet.clipboard").font(.headline)
+                Text(maintenance.menuCoverage ?? "").fontWeight(.medium)
+                if let status = maintenance.helperStatus, !status.compatible && !status.awaitingReport {
+                    Text("Older helper report. Check Protection after quit below and review registration before relying on it.")
+                        .foregroundStyle(.orange)
+                }
                 if maintenance.coverageTargets.isEmpty {
                     Text("No scans scheduled. Choose App Integrity or enable background checks below.")
                         .foregroundStyle(.secondary)
@@ -24,7 +29,7 @@ struct ProtectionCoverageView: View {
                         row(target, local: local.first { $0.target == target },
                             helper: helper.first { $0.target == target }, now: now)
                     }
-                    Text("Scheduled checks resume in batches while idle. App and helper track progress separately. Rescan includes older eligible files. Choose Continue for each further manual batch in this session. Ignore rules and scan limits still apply.")
+                    Text("Scheduled checks resume in batches while idle. The enabled helper shares Downloads and folder progress. Rescan includes older eligible files. Choose Continue for each further manual batch in this session. Ignore rules and scan limits still apply.")
                         .foregroundStyle(.secondary)
                 }
                 if !local.isEmpty || !helper.isEmpty {
@@ -59,13 +64,26 @@ struct ProtectionCoverageView: View {
                      helper: ProtectionCoverage.Entry?, now: Date) -> some View {
         let timing = maintenance.coverageTiming(target, at: now)
         let pending = maintenance.manualBatches[target] != nil
-        let last = [local?.lastSuccess, helper?.lastSuccess].compactMap { $0 }
+        let state = maintenance.coverageState(target, at: now)
+        let last = [local?.lastSuccess, maintenance.helperStatus?.compatible == true ? helper?.lastSuccess : nil].compactMap { $0 }
             .filter { now.timeIntervalSince($0) <= 31 * 86_400 }.max()
         let title = maintenance.coverageTitle(target)
         let canCheck = target == .integrity ? maintenance.canRefreshIntegrity : maintenance.protection.ready
         return HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.middle).help(title)
+                HStack {
+                    Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.middle).help(title)
+                    Text(state.rawValue).bold().foregroundStyle(state == .active ? Color.ocean : Color.secondary)
+                }
+                if state == .unavailable {
+                    Text(target == .integrity ? "Open App Integrity and check the saved comparison." :
+                         "Check the engine and signatures below, then run the self-test before retrying.")
+                } else if state == .delayed {
+                    Text("Leave TidyBeacon open and idle, or recheck now.")
+                } else if state == .incomplete {
+                    Text(pending ? "Continue this manual review to check remaining items." :
+                         "Check access and exclusions, then recheck this location. Earlier coverage may have gaps.")
+                }
                 Text("Last complete · \(last?.formatted() ?? "None recorded")   Next · \(timing.next)")
                     .foregroundStyle(.secondary)
                 if let issue = timing.issue {

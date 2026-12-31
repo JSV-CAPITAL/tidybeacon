@@ -12,7 +12,7 @@ from release import harness, interrupted, preflight, require
 
 
 def prepare_baselines(run):
-    for version, commit in (("57", "a908a441c6eaa18bbb4d58ecaeb7b8f7a1b07f14"), ("56", "474c924155bd8165f6cc642342b3754aa67c87b9")):
+    for version, commit in (("57", "a908a441c6eaa18bbb4d58ecaeb7b8f7a1b07f14"), ("58", "1d2c2d60f3f18a09b0c0c5f58bc0a227d6657778")):
         preflight()
         destination = run / ("src" + version)
         destination.mkdir()
@@ -32,17 +32,18 @@ def build(run, work, product):
     subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors", "-target", "arm64-apple-macos14.0",
                     "-module-cache-path", cache, "-I", objects, "-I", products,
                     "-F", products / "PackageFrameworks", "script/test_care_ui.swift",
-                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build57", "build") else []),
-                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build57", "build") else []),
-                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build57", "build") else []),
-                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build57", "build") else []),
-                    *(["-D", "DETACHED_REVIEW"] if product in ("build57", "build") else []),
-                    *(["-D", "FINAL_DRAFT"] if product == "build" else []),
+                    *(["-D", "PAGE_CONTROLS"] if product in ("build52", "build53", "build54", "build55", "build56", "build57", "build58", "build") else []),
+                    *(["-D", "LIVE_REVIEW"] if product in ("build54", "build55", "build56", "build57", "build58", "build") else []),
+                    *(["-D", "INCREMENTAL_REVIEW"] if product in ("build55", "build56", "build57", "build58", "build") else []),
+                    *(["-D", "STOP_REVIEW"] if product in ("build56", "build57", "build58", "build") else []),
+                    *(["-D", "DETACHED_REVIEW"] if product in ("build57", "build58", "build") else []),
+                    *(["-D", "FINAL_DRAFT"] if product in ("build58", "build") else []),
+                    *(["-D", "PHASE_GATE"] if product == "build" else []),
                     products / "CoveCore.o", *parts, "-o", binary], check=True)
     return binary
 
 
-def measure(run, binary, load, large, trace=None, clicks=False, live=False, full=False):
+def measure(run, binary, load, large, trace=None, clicks=False, live=False, full=False, gated=False, relaunch=False, queue=False):
     def preferences():
         return plistlib.loads(subprocess.check_output(["/usr/bin/defaults", "export", binary.name, "-"]))
 
@@ -53,6 +54,12 @@ def measure(run, binary, load, large, trace=None, clicks=False, live=False, full
         require(not os.path.lexists(plist) and not preferences(), "Fixture preferences already exist")
         try:
             flags = ["--load" if load else "--standard"]
+            if queue:
+                flags.append("--queue")
+            if gated:
+                flags.append("--gated")
+            if relaunch:
+                flags.append("--interrupt")
             if large:
                 flags.append("--large")
             if clicks:
@@ -73,7 +80,12 @@ def measure(run, binary, load, large, trace=None, clicks=False, live=False, full
                 recording.check_returncode()
                 require(trace.is_dir() and "Deep UI files=" in recording.stdout, "Profiling fixture did not finish")
             else:
-                subprocess.run([binary, *flags], cwd=home, env=env, timeout=180, check=True)
+                if relaunch:
+                    interrupted = subprocess.run([binary, *flags], cwd=home, env=env, timeout=180)
+                    require(interrupted.returncode == 73, "Fixture did not reach interrupted draft boundary")
+                    subprocess.run([binary, "--reopen"], cwd=home, env=env, timeout=180, check=True)
+                else:
+                    subprocess.run([binary, *flags], cwd=home, env=env, timeout=180, check=True)
         finally:
             # Some SwiftUI settings are persisted outside CFFIXED_USER_HOME by cfprefsd.
             if preferences():
@@ -89,18 +101,30 @@ def measure(run, binary, load, large, trace=None, clicks=False, live=False, full
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.56 and v0.57 with a debug exit probe, then stop")
-    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.56 debug products in build56")
+    parser.add_argument("--prepare-baselines", action="store_true", help="Export v0.57 and v0.58 with a debug exit probe, then stop")
+    parser.add_argument("--baseline", action="store_true", help="Use the separate v0.57 debug products in build57")
     parser.add_argument("--clicks", action="store_true", help="Exercise the page and scan controls in v0.52 or newer")
     parser.add_argument("--compare", action="store_true", help="Alternate the builds, with and without the worker")
-    parser.add_argument("--include-49", action="store_true", help="Also include build49 through build55 in comparisons")
+    parser.add_argument("--include-49", action="store_true", help="Also include build49 through build56 in comparisons")
     parser.add_argument("--full", action="store_true", help="Type, page, scroll and cancel in the full live sheet since v0.54")
     parser.add_argument("--live", action="store_true", help="Exercise live search, sort and revalidation in the current build")
     parser.add_argument("--profile", action="store_true", help="Record one isolated SwiftUI trace inside the run")
     parser.add_argument("--large", action="store_true", help="20,000 files, 4096 logs, 96 marks and 16 redraws")
     parser.add_argument("--load", action="store_true", help="One additional read and hash worker")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
+    parser.add_argument("--gated", action="store_true", help="Hold the exact cancellation phase before the pause click")
+    parser.add_argument("--relaunch", action="store_true", help="Exit after saving and reopen the same disposable draft")
+    parser.add_argument("--queue", action="store_true", help="Run native disposable queue review")
     args = parser.parse_args()
+    if args.queue and (args.compare or args.baseline or args.profile or args.full or args.live or args.relaunch or args.gated):
+        parser.error("Queue requires the current standalone fixture")
+    if args.gated or args.relaunch:
+        if args.full or args.compare or args.baseline or args.profile or (args.gated and args.relaunch):
+            parser.error("Use a standalone current-build fixture")
+        if args.relaunch:
+            args.live = True
+        else:
+            args.clicks = True
     if args.full and (args.live or args.clicks or args.include_49 or args.profile):
         parser.error("--full exercises the v0.54 and newer live review sheet separately")
     if args.live and (args.compare or args.baseline or args.profile or args.clicks):
@@ -120,11 +144,11 @@ if __name__ == "__main__":
         if args.prepare_baselines:
             prepare_baselines(root)
             raise SystemExit(0)
-        products = ["build56" if args.baseline else "build"]
+        products = ["build57" if args.baseline else "build"]
         if args.compare:
-            products = ["build56", "build57", "build"]
+            products = ["build57", "build58", "build"]
             if args.include_49:
-                products = ["build49", "build50", "build51", "build52", "build53", "build54", "build55"] + products
+                products = ["build49", "build50", "build51", "build52", "build53", "build54", "build55", "build56"] + products
         binaries = {}
         for product in products:
             preflight()
@@ -141,5 +165,5 @@ if __name__ == "__main__":
                       f"cpus={os.cpu_count()} load1m={os.getloadavg()[0]:.2f} worker={load} "
                       f"large={args.large} clicks={args.clicks} domain={executable.name}", flush=True)
                 trace = root / ("baseline.trace" if args.baseline else "current.trace") if args.profile else None
-                measure(root, executable, load, args.large, trace, args.clicks, args.live, args.full)
+                measure(root, executable, load, args.large, trace, args.clicks, args.live, args.full, args.gated, args.relaunch, args.queue)
             products.append(products.pop(0))

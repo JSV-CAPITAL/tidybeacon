@@ -50,6 +50,11 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
         fileprivate let receiptID: UUID?
         fileprivate var regular: TrashRetry? = nil
 
+        public var estimate: Int64? {
+            guard let bytes = regular?.allocated, bytes >= 0 else { return nil }
+            return bytes
+        }
+
         func matches(_ candidate: ToolItem) -> Bool {
             identity != nil && url == candidate.url && identity == candidate.retryIdentity
         }
@@ -117,6 +122,45 @@ public struct CleanupRetry: Identifiable, Sendable, Codable {
                 && items.allSatisfy { $0.identity?.count == 32 }
         case .restore: return false
         }
+    }
+
+    public struct QueueFilter: Equatable, Sendable {
+        public enum Source: String, CaseIterable, Sendable {
+            case all = "All sources", explorer = "Explorer", apps = "Applications", other = "Other cleanup"
+        }
+        public enum Order: String, CaseIterable, Sendable {
+            case original = "Queue order", name = "Filename", size = "Largest first"
+        }
+        public var search = ""
+        public var source = Source.all
+        public var order = Order.original
+        public init() {}
+    }
+
+    public var isAppGroup: Bool {
+        if case .app = source { return true }
+        return false
+    }
+
+    /// Never split an uninstall from its related files by search or sort.
+    public func matching(_ filter: QueueFilter) -> Self? {
+        let kind: QueueFilter.Source = isAppGroup ? .apps : isExplorerQueue ? .explorer : .other
+        guard filter.source == .all || filter.source == kind else { return nil }
+        var group = self
+        let term = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty && !title.localizedStandardContains(term) {
+            let matches = items.filter { $0.url.path.localizedStandardContains(term) }
+            guard !matches.isEmpty else { return nil }
+            if !isAppGroup { group.items = matches }
+        }
+        guard !isAppGroup, filter.order != .original else { return group }
+        group.items.sort { lhs, rhs in
+            if filter.order == .size && lhs.estimate != rhs.estimate {
+                return (lhs.estimate ?? -1) > (rhs.estimate ?? -1)
+            }
+            return lhs.url.lastPathComponent.localizedStandardCompare(rhs.url.lastPathComponent) == .orderedAscending
+        }
+        return group
     }
 
     public var pages: [Self] {

@@ -14,6 +14,14 @@ struct Overview: View {
                 VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                     banner.frame(height: min(276, max(206, frame.size.height * 0.36)))
                     CareDraftBanner(workspace: workspace)
+                    Button { workspace.page = .malware } label: {
+                        HStack {
+                            Label("Protection", systemImage: workspace.protectionWarning ? "exclamationmark.shield" : "shield")
+                            Text(workspace.maintenance.menuCoverage ?? "").foregroundStyle(.secondary)
+                            Spacer()
+                            Text("Review coverage").foregroundStyle(Color.ocean)
+                        }.font(.callout).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(workspace.locked)
                     if workspace.stoppedPreviewCount == 0 && workspace.maintenance.resumeDeepScan && workspace.care?.options.isQuick != true {
                         DeepScanPrompt(workspace: workspace, resuming: true)
                     }

@@ -1002,7 +1002,14 @@ public struct BackgroundProtection: Sendable {
         }
         var findings = Set<URL>()
         var coveredDownloads = false
-        for scope in (quickDue ? [MalwareScope.quick] : []) + watches.scopes {
+        let recent = previous?.coverage?.entries(at: now) ?? []
+        func priority(_ scope: MalwareScope) -> Int {
+            guard let target = ProtectionCoverage.Target(scope) else { return 4 }
+            return ProtectionCoverage.priority(recent.first { $0.target == target }, gap: false, changes: false,
+                                               continuing: record.watches?[target]?.batch != nil)
+        }
+        let ordered = watches.scopes.sorted { priority($0) < priority($1) }
+        for scope in (quickDue ? [MalwareScope.quick] : []) + ordered {
             // A complete Quick Scan already included Downloads. If it was partial,
             // retain the narrower check and count a repeated detection only once.
             guard let target = ProtectionCoverage.Target(scope) else { continue }

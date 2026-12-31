@@ -40,6 +40,7 @@ struct CleanupRecoveryReview: View {
                     Text("Saved selections across cleanups · Up to seven days. Check Readiness only inspects one item. Review and confirm separately before anything moves.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if tab == .untouched { QueueControls(workspace: workspace) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         switch tab {
@@ -146,24 +147,39 @@ struct CleanupRecoveryReview: View {
     }
 
     @ViewBuilder private func untouched(_ batches: [BulkCleanup]) -> some View {
-        Text("Recheck up to 100 items at a time. Check uncertain moves in Finder.")
+        Text("Sort within each group. Application matches include the whole group in its original order. Check uncertain moves in Finder.")
         if batches.isEmpty { Text("No untouched items saved.") }
         ForEach(batches) { batch in
             VStack(alignment: .leading, spacing: 8) {
+                let groups = batch.groups.compactMap { $0.matching(workspace.queueFilter) }
+                let shown = groups.reduce(0) { $0 + $1.count }
+                let estimate = batch.estimate
                 HStack {
                     Text(batch.date, format: .dateTime.month().day().hour().minute()).bold()
                     Spacer()
-                    Button("Forget Selection…") { forgetting = batch.id }
+                    Button("Forget Selection…") { forgetting = batch.id }.disabled(shown != batch.remaining)
                 }
                 Text("\(batch.completed) moved · \(batch.blocked) blocked · \(batch.uncertain) uncertain · \(batch.remaining) untouched")
+                ProgressView(value: Double(batch.planned - batch.remaining), total: Double(batch.planned))
+                    .accessibilityLabel("Addressed including skipped items")
+                Text("All pending · \(bytes(estimate.bytes)) estimated · \(estimate.unknown) sizes unknown · \(batch.remaining - shown) hidden")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let next = groups.first?.pages.first {
+                    Button("Review Next Batch (\(next.count))…") { review(next) }.buttonStyle(.borderedProminent)
+                } else { Text("No matches in this selection.") }
                 if batch.dismissed > 0 { Text("\(batch.dismissed) forgotten").foregroundStyle(.secondary) }
-                ForEach(batch.groups) { group in
+                ForEach(groups) { group in
                     ForEach(Array(group.pages.enumerated()), id: \.offset) { index, page in
                         remainingPage(page, index: index)
                     }
                 }
             }.padding(12).panel(12)
         }
+    }
+
+    private func review(_ group: CleanupRetry) {
+        dismiss()
+        workspace.reviewSkippedItems(group, remaining: true)
     }
 
     private func remainingPage(_ page: CleanupRetry, index: Int) -> some View {
@@ -181,8 +197,7 @@ struct CleanupRecoveryReview: View {
                 Text("\(page.title) · Group \(index + 1)")
                 Spacer()
                 Button("Review \(page.count)…") {
-                    dismiss()
-                    workspace.reviewSkippedItems(page, remaining: true)
+                    review(page)
                 }
             }
         }
@@ -258,5 +273,24 @@ struct CleanupRecoveryReview: View {
                 workspace.dismissSkippedItems(selection)
             }
         }.fixedSize()
+    }
+}
+
+
+private struct QueueControls: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        HStack {
+            TextField("Name, path or group", text: $workspace.queueFilter.search)
+                .textFieldStyle(.roundedBorder)
+            Picker("Source", selection: $workspace.queueFilter.source) {
+                ForEach(CleanupRetry.QueueFilter.Source.allCases, id: \.self) { Text($0.rawValue) }
+            }.labelsHidden().frame(width: 132)
+            Picker("Sort", selection: $workspace.queueFilter.order) {
+                ForEach(CleanupRetry.QueueFilter.Order.allCases, id: \.self) { Text($0.rawValue) }
+            }.labelsHidden().frame(width: 135)
+            Button("Reset") { workspace.queueFilter = .init() }
+        }
     }
 }

@@ -222,6 +222,18 @@ final class CareScanTests: XCTestCase {
         XCTAssertEqual(control.previewBudget(at: .now + .seconds(3)).pages, normal.pages)
     }
 
+    func testSlowUIStillGetsFirstCountAndResets() {
+        let control = CarePacing { _, _ in }
+        control.observeLatency(.milliseconds(55))
+        let start = ContinuousClock.now
+        XCTAssertTrue(control.shouldPublish("Read", 0, at: start))
+        XCTAssertFalse(control.shouldPublish("Read", 0, at: start))
+        XCTAssertTrue(control.shouldPublish("Read", 1, at: start))
+        XCTAssertFalse(control.shouldPublish("Read", 200, at: start + .milliseconds(100)))
+        XCTAssertTrue(control.shouldPublish("Read", 201, at: start + .milliseconds(180)))
+        XCTAssertTrue(control.shouldPublish("Read", 0, at: start + .milliseconds(181)))
+    }
+
     func testDeepProgressLimitsIntermediateCountsOnly() {
         let control = CarePacing { _, _ in }
         let start = ContinuousClock.now

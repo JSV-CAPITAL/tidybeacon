@@ -16,6 +16,17 @@ public struct BulkCleanup: Codable, Identifiable, Sendable {
     public private(set) var dismissed = 0
     public var remaining: Int { groups.reduce(0) { $0 + $1.count } }
 
+    public var estimate: (bytes: Int64, unknown: Int) {
+        var total: Int64 = 0, unknown = 0
+        for group in groups {
+            for item in group.items {
+                if let size = item.estimate, size <= Int64.max - total { total += size }
+                else { unknown += 1 }
+            }
+        }
+        return (total, unknown)
+    }
+
     public init(groups: [CleanupRetry], planned: Int) throws {
         id = UUID()
         date = .now

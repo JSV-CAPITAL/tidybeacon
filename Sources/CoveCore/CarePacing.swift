@@ -51,8 +51,12 @@ public final class CarePacing: @unchecked Sendable {
     public func shouldPublish(_ phase: String, _ count: Int, at now: ContinuousClock.Instant = .now) -> Bool {
         condition.lock()
         defer { condition.unlock() }
-        if let progress, progress.phase == phase, progress.count > 0, count >= progress.count,
-           now - progress.time < .milliseconds(now < interactingUntil ? 180 : limited ? 90 : 40) { return false }
+        if let progress, progress.phase == phase {
+            if count == progress.count { return false }
+            let interval = now < interactingUntil || now < slowUntil ? 180 : limited ? 90 : 40
+            if progress.count > 0, count > progress.count,
+               now - progress.time < .milliseconds(interval) { return false }
+        }
         progress = (phase, count, now)
         return true
     }

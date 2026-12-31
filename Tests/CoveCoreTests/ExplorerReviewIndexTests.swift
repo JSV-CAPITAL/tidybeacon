@@ -51,6 +51,19 @@ final class ExplorerReviewIndexTests: XCTestCase {
         XCTAssertEqual(batch.completed + batch.uncertain, 0)
         let group = try XCTUnwrap(batch.groups.first)
         XCTAssertFalse(reopened.containsRemaining(group))
+        XCTAssertEqual(batch.estimate.unknown, 0)
+        XCTAssertEqual(batch.estimate.bytes, picked.selection.bytes)
+        var filter = CleanupRetry.QueueFilter()
+        filter.source = .apps
+        XCTAssertNil(group.matching(filter))
+        filter.source = .explorer
+        filter.order = .name
+        filter.search = "item41"
+        let filtered = try XCTUnwrap(group.matching(filter))
+        XCTAssertEqual(filtered.items.first?.url.lastPathComponent, "item41.txt")
+        XCTAssertTrue(filtered.items.allSatisfy { $0.url.lastPathComponent.hasPrefix("item41") })
+        XCTAssertTrue(filtered.pages.allSatisfy(reopened.containsRemaining))
+        XCTAssertEqual(group.count, 4101)
         XCTAssertEqual(group.pages.map(\.count), Array(repeating: 100, count: 41) + [1])
         XCTAssertTrue(group.pages.allSatisfy(reopened.containsRemaining))
         XCTAssertTrue(reopened.records.isEmpty)

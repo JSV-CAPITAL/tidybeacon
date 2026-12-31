@@ -109,10 +109,12 @@ struct TrashRetry: Codable, Sendable {
 
     let file: Reference
     let keeper: Reference?
+    let allocated: Int64?
 
     init?(_ item: FileItem, category: Category, plan: TrashPlan) {
         guard let file = Reference(item, category: category, plan: plan) else { return nil }
         self.file = file
+        allocated = item.allocated
         if category == .copies {
             guard let kept = plan.keepers[item.url], let reference = Reference(kept, category: category, plan: plan)
             else { return nil }
