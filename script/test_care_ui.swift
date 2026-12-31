@@ -1033,6 +1033,21 @@ import os
             guard let a = try? render(comparison, in: left), let b = try? render(comparison, in: right) else { return false }
             return a != beforeLeft && b != beforeRight
         }
+        let zoomLeft = try render(comparison, in: left), zoomRight = try render(comparison, in: right)
+        let start = comparison.convert(NSPoint(x: left.midX, y: left.midY), to: nil)
+        let drag: [(NSEvent.EventType, CGFloat)] = [(.leftMouseDown,0),(.leftMouseDragged,15),(.leftMouseDragged,50),(.leftMouseUp,50)]
+        for (type, dx) in drag.reversed() {
+            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: start.x + dx, y: start.y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { throw Failure.missingControl }
+            NSApp.postEvent(event, atStart: true)
+        }
+        try await settle("synchronized pan") {
+            guard let a = try? render(comparison, in: left), let b = try? render(comparison, in: right) else { return false }
+            return a != zoomLeft && b != zoomRight
+        }
+        print("Synchronized pan verified")
         let half = frame.divided(atDistance: frame.width/2, from: .maxXEdge).slice
         let next = try button("Next", in: comparison, region: half)
         print("Next target", next)
@@ -1389,6 +1404,13 @@ import os
             throw Failure.missingScroll
         }
         scrollTimes.sort()
+        #if PHASE_GATE
+        guard let times = w.care?.smart.phaseTimes else { throw Failure.incorrectResult }
+        for key in ["inventory", "filter", "duplicates"] {
+            guard let value = times[key], value >= .zero else { throw Failure.incorrectResult }
+            print("Scanner \(key)=\(value)")
+        }
+        #endif
         try checkPairs(w.care?.smart.duplicates, in: home)
         let logs = Set((0..<logCount).map { home.appending(path: "Library/Logs/old-\($0).log") })
         let downloads = Set((0..<projects).flatMap { folder in

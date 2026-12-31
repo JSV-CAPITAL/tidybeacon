@@ -1451,7 +1451,7 @@ final class Workspace {
             }
         }
         scanTask?.cancel()
-        deepControl?.setPaused(false)
+        deepControl?.stop()
         resuming?.cancel()
         if busy == .overview, !deepChecks.isEmpty {
             let marks = careFiles?.selection.picks ?? previewPicks
@@ -2159,7 +2159,7 @@ final class Metrics {
         while !Task.isCancelled {
             samples.append(source.sample())
             if samples.count > 300 { samples.removeFirst() }
-            if Date().timeIntervalSince(updated) >= (trends.adaptive ? 10 : 20) { refresh() }
+            if Date().timeIntervalSince(updated) >= trends.diskInterval { refresh() }
             if let latest {
                 health.check(latest, freeBytes: disk?.available, diskUpdated: updated, volume: disk?.volume, trends: trends)
             }

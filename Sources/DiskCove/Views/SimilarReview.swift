@@ -57,6 +57,7 @@ struct PhotoGallery: View {
     let groups: [[PhotoCandidate]]
     let library: Bool
     @State private var preference = PhotoPreference.balanced
+    @State private var confidence: SimilarImages.Confidence?
     @State private var screenshotsOnly = false
     @State private var preview: Preview?
     private struct Preview: Identifiable {
@@ -66,7 +67,14 @@ struct PhotoGallery: View {
     }
 
     var body: some View {
-        let visible = screenshotsOnly ? groups.filter { $0.first?.quality.screenshot == true } : groups
+        let visible = groups.filter { group in
+            if screenshotsOnly && group.first?.quality.screenshot != true { return false }
+            guard let confidence, !library else { return true }
+            return group.contains { photo in
+                guard let file = photo.file else { return false }
+                return workspace.reports[.similar]?.imageConfidence[file.url] == confidence
+            }
+        }
         let picks = library ? Set(workspace.libraryPicks.map(PhotoCandidate.ID.asset))
             : Set((workspace.picks[.similar] ?? [:]).keys.map(PhotoCandidate.ID.file))
         let suggested = library ? preference.extras(in: visible, keeping: picks) : visible.flatMap { group -> [PhotoCandidate] in
@@ -86,13 +94,21 @@ struct PhotoGallery: View {
             }.disabled(extras.isEmpty || workspace.locked || exceedsLimit(extras))
                 .help("Select other eligible images in visible groups with no previous choices. Keep the suggested image.")
         }
+        if !library {
+            Picker("Groups on this page containing", selection: $confidence) {
+                Text("All matches").tag(SimilarImages.Confidence?.none)
+                Text("Exact").tag(SimilarImages.Confidence?.some(.exact))
+                Text("Strong").tag(SimilarImages.Confidence?.some(.strong))
+                Text("Possible · inspect only").tag(SimilarImages.Confidence?.some(.possible))
+            }.pickerStyle(.segmented)
+        }
         Text(guidance).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if hidden > 0 {
             Label("\(hidden) selected outside this view. Review includes them.", systemImage: "eye.slash")
                 .foregroundStyle(.orange).font(.callout)
         }
         if visible.isEmpty {
-            ContentUnavailableView("No matching screenshot groups", systemImage: "rectangle.dashed")
+            ContentUnavailableView("No groups match these filters", systemImage: "rectangle.dashed")
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {

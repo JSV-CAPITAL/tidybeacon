@@ -7,6 +7,10 @@ public struct DuplicateIndex: Sendable {
         public enum Filter: String, CaseIterable, Codable, Sendable {
             case all = "All groups", large = "100 MB or larger", split = "Over 128 items", screenshots = "Screenshots", photos = "Other images", megabyte = "Contains image ≥ 1 MiB"
         }
+        public enum Order: String, CaseIterable, Codable, Sendable {
+            case savings = "Estimated savings", copies = "Most images", path = "First path"
+        }
+        public var order: Order?
         public var text = ""
         public var filter = Filter.all
         public init() {}
@@ -47,10 +51,12 @@ extension Scanner {
                 try duplicatePass(folder, action: next, query: query, similar: similar, limit: limit)
             }
             guard let index = report?.duplicateIndex else { return report }
+            let total = index.checked + index.remaining
+            let coverage = total > 0 ? " · \(Int(100 * Double(index.checked) / Double(total)))% of eligible images" : ""
             if let count = index.deepComparisons {
-                progress("Deep review · \(count) comparisons · \(index.remaining) images pending", index.checked)
+                progress("Deep review · \(count) comparisons · \(index.remaining) images pending\(coverage)", index.checked)
             } else if index.similar && index.inventoryDone {
-                progress("Compared \(index.checked) images · \(index.remaining) pending · \(index.reused) reused", index.checked)
+                progress("Compared \(index.checked) images · \(index.remaining) pending · \(index.reused) reused\(coverage)", index.checked)
             } else if index.inventoryDone {
                 progress("Fingerprinted \(index.checked) · \(index.remaining) pending · \(index.reused) reused", index.indexed)
             } else {
@@ -77,12 +83,13 @@ extension Scanner {
         defer { try? db.run("ROLLBACK") }
         if similar {
             try db.run("""
+                CREATE TABLE IF NOT EXISTS aspectBands(screen INTEGER,band INTEGER,path TEXT,PRIMARY KEY(screen,band,path)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS deepanchors(path TEXT PRIMARY KEY, screen INTEGER);
                 CREATE TABLE IF NOT EXISTS visual(path TEXT PRIMARY KEY,sample BLOB,screen INTEGER,limited INTEGER);
                 CREATE TABLE IF NOT EXISTS anchors(band INTEGER,path TEXT,id BLOB,PRIMARY KEY(band,path));
                 """)
         }
-        let clear = "DELETE FROM checkpoint; DELETE FROM entries;" + (similar ? "DELETE FROM visual; DELETE FROM anchors; DELETE FROM deepanchors;" : "")
+        let clear = "DELETE FROM checkpoint; DELETE FROM entries;" + (similar ? "DELETE FROM visual; DELETE FROM anchors; DELETE FROM aspectBands; DELETE FROM deepanchors;" : "")
         if case .forget = action { try db.run(clear + " COMMIT"); return nil }
         let decoder = JSONDecoder(), encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -114,7 +121,7 @@ extension Scanner {
         }
         let carry = similar && restart && saved?.draft?.started == saved?.started ? saved?.draft : nil
         if restart {
-            if similar { try db.run("DELETE FROM anchors; DELETE FROM deepanchors") }
+            if similar { try db.run("DELETE FROM anchors; DELETE FROM aspectBands; DELETE FROM deepanchors") }
             try db.run("DELETE FROM entries WHERE seen=0; UPDATE entries SET seen=0,failed=0,reused=0")
             saved = nil
         }
@@ -198,8 +205,8 @@ extension Scanner {
                 throw SpaceInventory.Failure.changed
             }
             session.checkingDraft = session.draft != nil
-            session.deep = .init()
-            try db.run("DELETE FROM deepanchors; UPDATE entries SET digest=NULL")
+            session.deep = .init(indexed: true)
+            try db.run("DELETE FROM aspectBands; DELETE FROM deepanchors; UPDATE entries SET digest=NULL")
         }
         if done && !action.isPaging, var deep = session.deep {
             guard similar else { throw ReviewDatabase.Problem.storage }
@@ -262,7 +269,7 @@ extension Scanner {
         }
         let grouped = """
             SELECT digest,count(*) AS copies,sum(bytes)-max(bytes) AS savings,
-                   (count(*)+125)/127 AS parts
+                   (count(*)+125)/127 AS parts,min(path) AS firstPath
             FROM entries WHERE seen=1 AND digest IS NOT NULL GROUP BY digest HAVING \(having)
             """
         var groups = 0, oversized = 0, sections = 0
@@ -277,7 +284,12 @@ extension Scanner {
         if groups > 0 {
             // Rank whole groups on disk. Every slice uses the same first path as its locked keeper.
             var skip = page * 8, left = 8
-            try db.rows("\(grouped) ORDER BY savings DESC,digest", args) { key in
+            let order: String = switch query.order ?? .savings {
+            case .savings: "savings DESC"
+            case .copies: "copies DESC"
+            case .path: "firstPath"
+            }
+            try db.rows("\(grouped) ORDER BY \(order),digest", args) { key in
                 guard let digest = key.data(0) else { throw ReviewDatabase.Problem.storage }
                 let parts = key.integer(3)
                 if skip >= parts { skip -= parts; return true }

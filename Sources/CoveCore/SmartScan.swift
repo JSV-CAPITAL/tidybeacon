@@ -70,6 +70,9 @@ public struct SmartReport: Sendable {
     public let xcodeSkipped: Int
     public let date: Date
     public let largeOrOld: (count: Int, bytes: Int64)
+    // Positions always refer to the immutable file inventory from this same scan.
+    var candidateOffsets: [Int]?
+    var phaseTimes: [String: Duration] = [:]
 }
 
 extension Scanner {
@@ -102,18 +105,22 @@ extension Scanner {
         let inventory: (files: Report?, downloads: Report?, coverage: [SmartReport.Folder])
         var duplicates: Report?, similar: Report?
         var count = 0
+        var offsets = [Int]()
+        var times = [String: Duration]()
         var bytes: Int64 = 0
         if !readingFolders, let previous {
             inventory = (previous.files, previous.downloads, previous.coverage)
             duplicates = previous.duplicates
             similar = previous.similar
             (count, bytes) = previous.largeOrOld
+            offsets = previous.candidateOffsets ?? []
         } else if !readingFolders {
             inventory = (nil, nil, [])
         } else {
             // A failed retry must clear the previous comparison and its suggested extra copies.
             // Publish the shallow installer review before descending into Downloads. Never
             // walk the same root twice or treat a nested installer as a cleanup candidate.
+            let discovery = ContinuousClock.now
             inventory = try fileInventory(roots, downloadsRead: { report, files in
                 guard pendingInstallers else { return }
                 pendingInstallers = false
@@ -126,6 +133,7 @@ extension Scanner {
                       TrashRecovery.sameObject(folder.stamp, info), allowed(folder.url)
                 else { throw ScanError.changedFolder }
             }, progress: progress)
+            times["inventory"] = ContinuousClock.now - discovery
             if pendingInstallers {
                 if ignored.contains(downloadsRoot) {
                     cleanup.ignored += 1
@@ -138,18 +146,23 @@ extension Scanner {
             }
             if let files = inventory.files, let root = files.roots.first {
                 if tools.contains(.files) {
-                    for file in files.files {
+                    let filtering = ContinuousClock.now
+                    for (offset, file) in files.files.enumerated() {
                         try CarePacing.checkpoint()
                         if FileQuery.Filter.candidates.includes(file, on: files.date) {
+                            offsets.append(offset)
                             count += 1
                             bytes += file.allocated
                         }
                     }
+                    times["filter"] = ContinuousClock.now - filtering
                     try completed(.files(files, count: count, bytes: bytes))
                     try CarePacing.checkpoint()
                 }
                 if tools.contains(.duplicates) {
+                    let comparisonStart = ContinuousClock.now
                     var copies = try comparison(files, scope: .duplicates(root), retrying: previous?.duplicates, progress: progress)
+                    times["duplicates"] = ContinuousClock.now - comparisonStart
                     copies.duplicateCoverage?.requestedRoots = roots
                     copies.copySelection = copySelection
                     duplicates = copies
@@ -179,7 +192,9 @@ extension Scanner {
             try CarePacing.checkpoint()
         }
         if tools.contains(.similar), includeSimilar, let files = inventory.files, let root = files.roots.first {
+            let imageStart = ContinuousClock.now
             similar = try comparison(files, scope: .similar(root), progress: progress)
+            times["images"] = ContinuousClock.now - imageStart
         }
         let xcode: (items: [ToolItem], skipped: Int)
         if !tools.contains(.developer) {
@@ -200,7 +215,7 @@ extension Scanner {
         return SmartReport(suggestions: suggestions, cleanup: cleanup, coverage: inventory.coverage,
                            files: readingFolders && !tools.contains(.files) ? nil : inventory.files, downloads: inventory.downloads, duplicates: duplicates, similar: similar,
                            xcode: xcode.items, xcodeSkipped: xcode.skipped, date: previous?.date ?? .now,
-                           largeOrOld: (count, bytes))
+                           largeOrOld: (count, bytes), candidateOffsets: offsets.count == count ? offsets : nil, phaseTimes: times)
     }
 
     public func rescan(_ report: Report, progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> Report {

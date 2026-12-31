@@ -29,6 +29,13 @@ final class SimilarImagesTests: XCTestCase {
     func testCentralCropOnlyNominatesPossibleMatch() throws {
         let dir = try fixture()
         let original = try XCTUnwrap(SimilarImages.Fingerprint(image(dir, "first.png")))
+        var mirror = Data()
+        for i in 0..<256 {
+            let start = 4 * (i ^ 15)
+            mirror.append(contentsOf: original.pixels[start..<(start+4)])
+        }
+        let reflected = try XCTUnwrap(SimilarImages.Fingerprint(pixels: mirror, aspect: original.aspect, hash: original.hash))
+        XCTAssertTrue(SimilarImages.transformed(original, reflected))
         var crop = Data()
         for i in 0..<256 {
             let x = 2 + (i%16 * 12 + 8)/16
@@ -146,6 +153,7 @@ final class SimilarImagesTests: XCTestCase {
         XCTAssertEqual(all.duplicateIndex?.checked, 4)
         XCTAssertGreaterThanOrEqual(all.skipped, 1)
         var query = DuplicateIndex.Query()
+        query.order = .copies
         query.text = "b.jpg"
         query.filter = .photos
         let page = try scan(.page(0), query)
@@ -156,6 +164,12 @@ final class SimilarImagesTests: XCTestCase {
         XCTAssertEqual(compatible.duplicateIndex?.savedCount, 1)
         let reopened = try scan(.restore)
         XCTAssertEqual(reopened.duplicateIndex?.restored?.count, 1)
+        XCTAssertEqual(reopened.duplicateIndex?.query.order, .copies)
+        var changedOrder = reopened
+        let earlier = try image(home, "0.png")
+        changedOrder.groups = [Group(kind: .similar, title: "Updated", files: [earlier, first, jpeg])]
+        let renewed = try DuplicateDraft(report: changedOrder, selected: [jpeg.url], prior: reopened.duplicateIndex?.restored)
+        XCTAssertEqual(try renewed.review(changedOrder, scanner: scanner).keepers[jpeg.url]?.url, first.url)
         XCTAssertTrue(try draft.review(reopened, scanner: scanner).comparesImages)
         query.text = ""
         query.filter = .screenshots

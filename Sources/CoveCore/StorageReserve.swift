@@ -71,7 +71,7 @@ extension StorageTrend {
     public struct Pace: Sendable {
         public struct Warning: Sendable {
             let start: Point
-            let volume: UUID
+            public let volume: UUID
             public var since: Date { start.date }
             public let date: Date
             public let drop: Int64
@@ -94,6 +94,12 @@ extension StorageTrend {
         }
 
         public private(set) var warning: Warning?
+        public private(set) var forecast: Warning?
+        public var sampleInterval: TimeInterval {
+            guard let last = points.last, let before = points.dropLast().last else { return 10 }
+            let elapsed = last.date.timeIntervalSince(before.date)
+            return elapsed > 0 && Double(before.free - last.free) * 60 >= 100_000_000 * elapsed ? 4 : 10
+        }
         private var points = [Point]()
         private var source: UUID?
         private var target: StorageReserve?
@@ -103,6 +109,7 @@ extension StorageTrend {
             guard let point, let volume, point.free > reserve.bytes, point.date.timeIntervalSince1970.isFinite else {
                 points.removeAll()
                 warning = nil
+                forecast = nil
                 return
             }
             if let last = points.last {
@@ -110,12 +117,13 @@ extension StorageTrend {
                 if volume != source || point.total != last.total || reserve != target ||
                     !(0...45).contains(gap) || point.free > last.free {
                     points.removeAll()
-                } else if gap < 10 {
+                } else if gap < sampleInterval {
                     // Opening the menu can refresh the disk between regular samples.
                     return
                 }
             }
             warning = nil
+            forecast = nil
             source = volume
             target = reserve
             points.append(point)
@@ -128,11 +136,12 @@ extension StorageTrend {
             }.sorted()
             let drop = first.free - point.free
             let rate = min(rates[(rates.count - 1) / 2], Double(drop) / point.date.timeIntervalSince(first.date))
-            guard rates.filter({ $0 > 0 }).count >= 3, rate * 60 >= 100_000_000 else { return }
+            guard rates.filter({ $0 > 0 }).count >= 3, rate * 60 >= 50_000_000 else { return }
             let remaining = Double(point.free - reserve.bytes) / rate
-            guard remaining <= 3600 else { return }
-            warning = Warning(start: first, volume: volume, date: point.date, drop: drop, bytesPerMinute: Int64(rate * 60),
+            guard remaining <= 6 * 3600 else { return }
+            forecast = Warning(start: first, volume: volume, date: point.date, drop: drop, bytesPerMinute: Int64(rate * 60),
                            secondsToReserve: remaining, reserve: reserve)
+            if remaining <= 3600 && rate * 60 >= 100_000_000 { warning = forecast }
         }
     }
 }

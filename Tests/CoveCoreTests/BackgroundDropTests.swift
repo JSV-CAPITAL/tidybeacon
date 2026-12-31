@@ -144,6 +144,8 @@ final class BackgroundDropTests: XCTestCase {
         XCTAssertTrue(drop.managedPartial)
         XCTAssertNil(report.unexplained)
         XCTAssertEqual(drop.managedChanges.count, 2)
+        let growth = try XCTUnwrap(drop.managedChanges.first)
+        XCTAssertEqual(growth.rate, Double(growth.change) * 60 / growth.to.timeIntervalSince(growth.from), accuracy: 0.01)
         XCTAssertEqual(drop.managedChanges.first?.change, try XCTUnwrap(metadata(payload)).st_blocks * 512)
         XCTAssertEqual(Set(try helper.resourceNames(for: drop.id, ignoring: .init()).values), ["secret-tree", "renamed"])
         XCTAssertEqual(try Data(contentsOf: outside).count, 32_768)
@@ -923,7 +925,7 @@ final class BackgroundDropTests: XCTestCase {
         try helper.prepareForApp()
         XCTAssertEqual(try helper.inbox(), box)
         let next = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(file.read().data)) as? [String: Any])
-        XCTAssertEqual(next["revision"] as? Int, 11)
+        XCTAssertEqual(next["revision"] as? Int, 12)
         box.keepDiskHistory = true
         try helper.saveInbox(box, replacing: helper.inbox())
         for step in 2...69 { try sample(home, step, step.isMultiple(of: 2) ? 90 : 80) }

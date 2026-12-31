@@ -25,8 +25,10 @@ public struct DuplicateDraft: Codable, Sendable {
         page = index.page
         query = index.query
         let shown = Set(report.groups.flatMap(\.files).map(\.url))
+        var previous = [URL: Pair]()
         pairs = []
         if let prior, prior.started == index.started, (prior.visual == true) == index.similar {
+            if index.similar { previous = Dictionary(prior.pairs.map { ($0.url, $0) }, uniquingKeysWith: { a,_ in a }) }
             pairs = prior.pairs.filter { selected.contains($0.url) && !shown.contains($0.url) }
         }
         for group in report.groups {
@@ -35,7 +37,14 @@ public struct DuplicateDraft: Codable, Sendable {
             guard !marked.contains(where: { report.imageConfidence[$0.url] == .possible }), group.copyProtection == nil, let keep = group.files.first(where: { !selected.contains($0.url) }),
                   group.splitKeeper == nil || group.splitKeeper == keep.url else { throw SpaceInventory.Failure.selection }
             for item in marked {
-                pairs.append(Pair(url: item.url, keeper: keep.url, stamp: item.stamp, retained: keep.stamp, bytes: item.allocated))
+                if let pair = previous[item.url], !selected.contains(pair.keeper) {
+                    guard pair.stamp == item.stamp, group.splitKeeper == nil || pair.keeper == group.splitKeeper,
+                          group.files.contains(where: { $0.url == pair.keeper && $0.stamp == pair.retained })
+                    else { throw SpaceInventory.Failure.changed }
+                    pairs.append(pair)
+                } else {
+                    pairs.append(Pair(url: item.url, keeper: keep.url, stamp: item.stamp, retained: keep.stamp, bytes: item.allocated))
+                }
             }
         }
         guard pairs.count == selected.count, Set(pairs.map(\.url)) == selected,

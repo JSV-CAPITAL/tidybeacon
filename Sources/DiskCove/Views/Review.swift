@@ -404,6 +404,9 @@ struct SavedDuplicates: View {
                 if query != index.query { Text("Apply to update results.").foregroundStyle(.orange) }
                 Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
                 if visual {
+                    Picker("Rank groups by", selection: Binding(get: { query.order ?? .savings }, set: { query.order = $0 })) {
+                        ForEach(DuplicateIndex.Query.Order.allCases, id: \.self) { Text($0.rawValue) }
+                    }.fixedSize().disabled(workspace.locked)
                     if let count = index.deepComparisons {
                         Text("Deep review · \(count) comparisons · \(index.reusedComparisons) cached reads · first image retained · uncertain pairs are inspection only")
                     }

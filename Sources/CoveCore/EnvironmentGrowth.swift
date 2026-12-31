@@ -50,7 +50,7 @@ struct EnvironmentSnapshot: Codable, Sendable {
         let bytes: Int64
     }
 
-    static let limit = 512
+    static let limit = 1024
     var entries = [Entry]()
     var partial = false
 

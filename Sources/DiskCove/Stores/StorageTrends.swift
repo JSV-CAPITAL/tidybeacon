@@ -28,6 +28,11 @@ final class StorageTrends {
     private(set) var allocationUnavailable = false
     private(set) var growth: StorageTrend.Growth?
     private var pace = StorageTrend.Pace()
+    var diskInterval: TimeInterval { adaptive && recording ? pace.sampleInterval : 20 }
+    var forecast: StorageTrend.Pace.Warning? {
+        guard recording, let value = pace.forecast, (0...45).contains(Date.now.timeIntervalSince(value.date)) else { return nil }
+        return value
+    }
     var rapid: StorageTrend.Pace.Warning? {
         guard let value = pace.warning, (0...45).contains(Date.now.timeIntervalSince(value.date)) else { return nil }
         return value

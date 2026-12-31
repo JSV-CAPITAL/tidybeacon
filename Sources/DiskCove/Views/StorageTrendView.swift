@@ -100,7 +100,9 @@ struct StorageTrendView: View {
                 if let warning = trends.warning {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                if let warning = trends.rapid { rapidDrop(warning) }
+                if let warning = trends.forecast, warning.reserve == metrics.health.reserve {
+                    rapidDrop(warning)
+                }
                 HStack {
                     Label("Storage Timeline", systemImage: "chart.line.downtrend.xyaxis").font(.headline)
                     Text(trends.timeline.enabled
@@ -258,14 +260,23 @@ struct StorageTrendView: View {
 
     private func rapidDrop(_ warning: StorageTrend.Pace.Warning) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label("Free space is falling quickly", systemImage: "exclamationmark.triangle.fill")
+            Label(trends.rapid == nil ? "Reserve outlook" : "Free space is falling quickly", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).font(.headline)
             Text(warning.estimate).fontWeight(.medium)
             Text("\(bytes(warning.drop)) lost since \(warning.since.formatted(date: .omitted, time: .standard)) · estimated \(bytes(warning.bytesPerMinute))/min")
                 .monospacedDigit()
             Text("This short-term estimate can change as writes stop or files move. Check the folders below before deciding what to do.")
                 .font(.callout).foregroundStyle(.secondary)
-            Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
+            Text("Based on sustained readings · next check in about \(Int(trends.diskInterval)) seconds. Not a prediction of reclaimable space.")
+            if let point = trends.current, let disk = metrics.disk, warning.volume == disk.volume {
+                Text("\(bytes(max(0, point.free - warning.reserve.bytes))) above reserve · \(bytes(point.free)) measured free")
+                HStack {
+                    Button("Measure Again") { metrics.refresh() }
+                    Button("Investigate Growth") { trends.investigate(since: warning.since) }
+                        .disabled(workspace.locked || trends.measuring || trends.investigating != nil)
+                    Button("Plan Cleanup…") { workspace.settingGoal = true }.disabled(workspace.locked)
+                }
+            }
             recentWriters(since: warning.since, until: warning.date)
         }.fixedSize(horizontal: false, vertical: true).padding(16).panel()
     }

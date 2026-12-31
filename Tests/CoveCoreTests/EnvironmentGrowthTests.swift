@@ -123,9 +123,10 @@ final class EnvironmentGrowthTests: XCTestCase {
         }
         XCTAssertTrue(history.record(nil, watching: [.runs], measured: readings, now: .now, includeResources: true))
         XCTAssertEqual(history.measurements.count, 10)
-        XCTAssertEqual(history.measurements.compactMap(\.resources).count, 4)
+        XCTAssertEqual(detail.entries.count, 1024)
+        XCTAssertEqual(history.measurements.compactMap(\.resources).count, 2)
         XCTAssertNil(history.environmentGrowth(.runs, from: readings[0].date)?.from)
-        XCTAssertEqual(history.environmentGrowth(.runs)?.from, readings[6].date)
+        XCTAssertEqual(history.environmentGrowth(.runs)?.from, readings[8].date)
         XCTAssertTrue(history.record(nil, watching: [], measured: [], now: .now, includeResources: true))
         XCTAssertTrue(history.measurements.isEmpty)
     }

@@ -126,6 +126,22 @@ final class StorageReserveTests: XCTestCase {
         XCTAssertEqual(inbox.entries.first?.endedAt, start + 200)
     }
 
+    func testAdaptiveForecastIsSeparateFromUrgentWarning() throws {
+        var sample = StorageTrend.Pace()
+        let target = StorageReserve(60, binary: true)
+        for i in 0...6 {
+            let reading = StorageTrend.Point(available: target.bytes + 15 * gb - Int64(i) * 20_000_000,
+                                             total: 500 * gb, date: start + Double(10*i))
+            sample.observe(reading, volume: volume, reserve: target)
+        }
+        XCTAssertEqual(try XCTUnwrap(sample.forecast).secondsToReserve, 7440, accuracy: 0.1)
+        XCTAssertNil(sample.warning)
+        XCTAssertEqual(sample.sampleInterval, 4)
+        sample.observe(point(64, 100), volume: volume, reserve: target)
+        XCTAssertNil(sample.forecast)
+        XCTAssertEqual(sample.sampleInterval, 10)
+    }
+
     func testGapsUnavailableReadingsAndConfigurationChangesBreakTheWindow() {
         let baseline = pace([100, 99, 98, 97])
         for (reading, source, target) in [

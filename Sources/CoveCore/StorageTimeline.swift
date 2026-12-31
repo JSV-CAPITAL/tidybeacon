@@ -66,6 +66,10 @@ public struct StorageTimeline: Sendable {
             public let before, low: Int64
             public let from, to: Date
             public var change: Int64 { low - before }
+            public var rate: Double {
+                let seconds = to.timeIntervalSince(from)
+                return seconds > 0 ? Double(change) * 60 / seconds : 0
+            }
         }
 
         public var hasManagedReadings: Bool { resources?.isEmpty == false }
@@ -90,7 +94,8 @@ public struct StorageTimeline: Sendable {
         }
 
         private static func ranked(_ a: ManagedChange, _ b: ManagedChange) -> Bool {
-            a.change == b.change ? a.id < b.id : a.change > b.change
+            if a.rate != b.rate { return a.rate > b.rate }
+            return a.change == b.change ? a.id < b.id : a.change > b.change
         }
 
         // A later low can change the ranking. Only compact the preceding interval

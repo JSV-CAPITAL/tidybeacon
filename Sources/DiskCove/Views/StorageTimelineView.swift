@@ -97,11 +97,11 @@ private struct BackgroundResourceChanges: View {
         let observed = drop.managedChanges
         let rows = observed.filter { !workspace.ignored.overlaps($0.folder.location(in: workspace.maintenance.home)) }
         VStack(alignment: .leading, spacing: 8) {
-            Text("Confirmed individual changes · ranked by growth").font(.headline)
+            Text("Confirmed individual changes · ranked by average rate").font(.headline)
             Text("Only matching identities from the start and low point are compared. These changes are inspection-only. They never add to folder totals or reduce unexplained loss.")
                 .foregroundStyle(.secondary)
             if drop.managedPartial {
-                Text("Partial coverage. Links are excluded. Some readings were missing or unmatched. Up to 32 changes per folder are shown from a pool of up to 512 readings.")
+                Text("Partial coverage. Links are excluded. Some readings were missing or unmatched. Up to 32 changes per folder are shown from a pool of up to 1,024 readings.")
                     .foregroundStyle(.orange)
             }
             if rows.count != observed.count { Text("Some readings are hidden by your Ignore List.") }
@@ -134,6 +134,7 @@ private struct BackgroundResourceChanges: View {
                     if let names {
                         Text(names[row.id] ?? "Name unavailable or item changed").lineLimit(1).truncationMode(.middle)
                     }
+                    Text("\(row.rate < 0 ? "−" : "+")\(bytes(Int64(abs(row.rate))))/min · matched identity")
                     Text("\(bytes(row.before)) → \(bytes(row.low))").monospacedDigit()
                     Text("\(row.from.formatted()) → \(row.to.formatted())").foregroundStyle(.secondary)
                 }

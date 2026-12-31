@@ -73,13 +73,14 @@ extension SimilarImages {
     public enum Confidence: String, Sendable {
         case exact = "Identical content and metadata"
         case strong = "Strong visual match"
-        case possible = "Possible rotation or crop · inspect only"
+        case possible = "Possible rotation, mirror or crop · inspect only"
     }
 
     // Compare quarter turns and modest centered crops. The low-resolution
     // comparison can only nominate a pair for inspection.
     static func transformed(_ a: Fingerprint, _ b: Fingerprint) -> Bool {
-        for turn in 0..<4 {
+        for transform in 0..<8 {
+            let turn = transform % 4
             guard abs(a.aspect - (turn.isMultiple(of: 2) ? b.aspect : -b.aspect)) < 0.06 else { continue }
             for crop in [0, 1, -1, 2, -2] {
                 var error = 0
@@ -92,6 +93,7 @@ extension SimilarImages {
                     let left = crop < 0 ? v * 16 + u : i
                     var (rx, ry) = crop > 0 ? (u,v) : (x,y)
                     for _ in 0..<turn { (rx,ry) = (15-ry,rx) }
+                    if transform >= 4 { rx = 15 - rx }
                     for channel in 0..<3 {
                         let delta = Int(a.pixels[4*left+channel]) - Int(b.pixels[4*(ry*16+rx)+channel])
                         error += delta * delta
@@ -108,6 +110,7 @@ extension SimilarImages {
         var after = ""
         var comparisons = 0
         var reused: Int?
+        var indexed: Bool?
     }
 
     // A transaction advances at most 256 comparisons or 32 files. A failed
@@ -137,8 +140,12 @@ extension SimilarImages {
             try CarePacing.checkpoint()
             var group = path
             var more = false
+            // Turning an image negates log aspect. A tolerance below 0.1 spans at most one neighboring band.
+            let band = Int(min(100, abs(image.aspect)) * 10)
+            let source = cursor.indexed == true ? "aspectBands" : "deepanchors"
+            let filter = cursor.indexed == true ? "AND band=\(band)" : ""
             try db.rows("""
-                SELECT path,sample FROM deepanchors JOIN visual USING(path) WHERE path>? AND path<? AND deepanchors.screen=\(screen)
+                SELECT path,sample FROM \(source) JOIN visual USING(path) WHERE path>? AND path<? AND \(source).screen=\(screen) \(filter)
                 ORDER BY path LIMIT \(remaining+1)
                 """, [.text(cursor.after), .text(path)]) { row in
                 try CarePacing.checkpoint()
@@ -158,7 +165,9 @@ extension SimilarImages {
             }
             if more { break }
             cursor.after = ""
-            if group == path {
+            if group == path, cursor.indexed == true {
+                try db.rows("INSERT INTO aspectBands VALUES(\(screen),\(band-1),?1),(\(screen),\(band),?1),(\(screen),\(band+1),?1)", [.text(path)])
+            } else if group == path {
                 try db.rows("INSERT INTO deepanchors VALUES(?,\(screen))", [.text(path)])
             }
             try db.rows("UPDATE entries SET digest=? WHERE path=?", [.blob(Data(group.utf8)), .text(path)])

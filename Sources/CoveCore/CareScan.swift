@@ -201,7 +201,8 @@ public extension Scanner {
         if reviewing, tools.contains(.browser), !tools.contains(.cleanup) { try checkBrowsers() }
         // Overlap the one-second process sample with independent disk work. It is
         // a dated snapshot, never a live authority for taking process actions.
-        async let running: CarePerformance? = tools.contains(.running)
+        let overlap = CarePacing.current?.allowOverlap ?? true
+        async let running: CarePerformance? = overlap && tools.contains(.running)
             ? CarePerformance.sample(visibleApps, context: processContext) : nil
         let smart = try smartScan(fileFolders: options.isQuick ? [] : options.fileFolders, includeSimilar: options.includeSimilar,
                                   copySelection: options.copySelection, previous: previous?.smart, tools: tools,
@@ -293,7 +294,11 @@ public extension Scanner {
         var performance = previous?.performance ?? CarePerformance()
         if tools.contains(.running) {
             try begin(.running)
-            if let sample = try await running { performance = sample }
+            if overlap {
+                if let sample = try await running { performance = sample }
+            } else {
+                performance = try await CarePerformance.sample(visibleApps, context: processContext)
+            }
             record(.running(performance))
         }
         var updates = previous?.updates

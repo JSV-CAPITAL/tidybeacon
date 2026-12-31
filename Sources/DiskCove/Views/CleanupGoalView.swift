@@ -74,7 +74,7 @@ struct CleanupGoalEditor: View {
     private var recovery: CleanupGoal? {
         guard let disk = maintenance.goalDisk else { return nil }
         return metrics.health.reserve.recoveryGoal(at: disk.reading, volume: disk.volume,
-            live: metrics.trends.rapid, background: workspace.planningDrop)
+            live: metrics.trends.forecast, background: workspace.planningDrop)
     }
     private var target: Int64? {
         switch mode {

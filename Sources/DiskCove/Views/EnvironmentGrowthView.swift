@@ -121,7 +121,7 @@ private struct EnvironmentChanges: View {
             Text("First available reading · \(report.to.formatted()) · \(bytes(report.folderBytes)) in this folder. Measure again to see growth.")
         }
         if report.partial {
-            Label("Partial inventory. Some entries were skipped or exceeded the 512-item limit.", systemImage: "info.circle")
+            Label("Partial inventory. Some entries were skipped or exceeded the 1,024-item limit.", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.orange)
         }
         TextField("Filter by name", text: $query)
@@ -137,6 +137,12 @@ private struct EnvironmentChanges: View {
                                 Text(verbatim: row.name).font(.headline).lineLimit(1).truncationMode(.middle).help(row.name)
                                 let before = row.previous.map(bytes) ?? "—"
                                 let after = row.current.map(bytes) ?? "—"
+                                if let from = report.from, report.to > from, let change = row.change, row.status == .matched {
+                                    let rate = Double(change) * 60 / report.to.timeIntervalSince(from)
+                                    if abs(rate) < Double(Int64.max) {
+                                        Text("\(signed(Int64(rate)))/min · same identity · \(report.partial ? "partial survey" : "complete survey")")
+                                    }
+                                }
                                 Text("\(row.status.rawValue) · \(before) → \(after)").foregroundStyle(.secondary)
                             }
                             Spacer()

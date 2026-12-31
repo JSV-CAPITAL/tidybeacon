@@ -221,7 +221,7 @@ struct AlertInboxView: View {
                     Text("Waiting for a report from this helper version. If checks don’t resume, review Protection after quit.").foregroundStyle(.orange)
                 }
                 if folders.contains(where: \.managed) {
-                    Text("Optional individual readings keep fingerprints and allocated sizes of up to 512 disks, runs or worktrees per folder, with the 32 largest matched changes shown per folder. Readings expire within seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
+                    Text("Optional individual readings keep fingerprints and allocated sizes of up to 1,024 disks, runs or worktrees per folder, with the 32 largest matched changes shown per folder. Readings expire within seven days. Names stay out of history. Partial checks can keep individual readings even when totals are unavailable.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(TrackedFolder.presets, id: \.self) { preset in

@@ -140,6 +140,10 @@ final class CareScanTests: XCTestCase {
             control.observeLatency(.milliseconds(scenario == "latency" ? 40 : 1))
             try CarePacing.$current.withValue(control) { try CarePacing.checkpoint() }
             XCTAssertEqual(limited.withLock { $0 }, scenario != "idle")
+            XCTAssertEqual(control.allowOverlap, scenario == "idle")
+            control.stop()
+            control.setPaused(true)
+            XCTAssertThrowsError(try CarePacing.$current.withValue(control) { try CarePacing.checkpoint() })
             XCTAssertNil(CarePacing.current)
         }
     }

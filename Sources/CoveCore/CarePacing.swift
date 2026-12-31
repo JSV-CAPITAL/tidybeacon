@@ -7,6 +7,7 @@ public final class CarePacing: @unchecked Sendable {
 
     private let condition = NSCondition()
     private var paused = false
+    private var stopped = false
     private var limited = false
     private var nextSample = ContinuousClock.now
     private var nextYield = ContinuousClock.now
@@ -32,9 +33,23 @@ public final class CarePacing: @unchecked Sendable {
         self.changed = changed
     }
 
+    public func stop() {
+        condition.lock()
+        stopped = true
+        paused = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    var allowOverlap: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return !stopped && !limited && ContinuousClock.now >= slowUntil
+    }
+
     public func setPaused(_ value: Bool) {
         condition.lock()
-        paused = value
+        paused = value && !stopped
         condition.broadcast()
         condition.unlock()
     }
@@ -97,6 +112,7 @@ public final class CarePacing: @unchecked Sendable {
     private func waitIfNeeded() throws {
         condition.lock()
         defer { condition.unlock() }
+        if stopped { throw CancellationError() }
         if paused {
             changed(true, limited)
             while paused {
@@ -106,6 +122,7 @@ public final class CarePacing: @unchecked Sendable {
             changed(false, limited)
         }
         try Task.checkCancellation()
+        if stopped { throw CancellationError() }
         let now = ContinuousClock.now
         if now >= nextSample {
             // One-minute load may stay high after contention ends. Give actual
@@ -126,6 +143,7 @@ public final class CarePacing: @unchecked Sendable {
             let delay = now < interactingUntil ? max(yieldSeconds, 0.003) : yieldSeconds
             nextYield = now + .milliseconds(32)
             _ = condition.wait(until: Date(timeIntervalSinceNow: delay))
+            if stopped { throw CancellationError() }
             try Task.checkCancellation()
         }
     }

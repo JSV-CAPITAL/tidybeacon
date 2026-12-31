@@ -126,10 +126,14 @@ public struct SmartCleanup: Sendable {
                 try Task.checkCancellation()
                 compared.formUnion(group.files.map(\.url))
             }
-            let candidates = try report.files.filter {
+            let offsets = try smart.candidateOffsets ?? report.files.indices.filter {
                 try Task.checkCancellation()
-                return FileQuery.Filter.candidates.includes($0, on: report.date)
-                    && !compared.contains($0.url) && Downloads.category(of: $0) != .installers
+                return FileQuery.Filter.candidates.includes(report.files[$0], on: report.date)
+            }
+            let candidates = try offsets.compactMap { index -> FileItem? in
+                try Task.checkCancellation()
+                let file = report.files[index]
+                return compared.contains(file.url) || Downloads.category(of: file) == .installers ? nil : file
             }
             try append(.largeFiles, Entry.files(candidates))
         }
