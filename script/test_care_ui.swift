@@ -348,12 +348,23 @@ import os
                 }
             }
         }
+        if let first = cancel {
+            try await Task.sleep(for: .milliseconds(16))
+            let current = try button(stopButton, in: host)
+            print("Stop target", first, current, "phase", w.phase, w.count)
+            guard w.busy == .overview, !w.stoppingSmartScan,
+                  current.contains(NSPoint(x: first.midX, y: first.midY)) else { throw Failure.scanBlocked }
+            cancel = current
+        }
         let before = try cancel.map { try render(host, in: $0) }
         #if LIVE_REVIEW
         probe.watchFinish(w)
         #endif
         let request = ContinuousClock.now
-        if let cancel { try click(host, in: cancel) }
+        if let cancel {
+            try click(host, in: cancel)
+            print("Stop dispatch", ContinuousClock.now-request, "requested", w.stoppingSmartScan, "busy", w.busy == .overview)
+        }
         else { w.cancel() }
         #if PHASE_GATE
         if gated {
@@ -394,7 +405,12 @@ import os
         }
         guard w.scanNotice?.cancelled == true, w.error == nil, w.care?.date == prior, w.picks[.overview] == picks,
               w.previewPicks.isEmpty, w.previewSections.isEmpty, w.toolRequest == nil, !w.locked
-        else { throw Failure.incorrectResult }
+        else {
+            print("Stop failure", "ack", acknowledged != nil, "cancelled", w.scanNotice?.cancelled as Any,
+                  "error", w.error as Any, "report retained", w.care?.date == prior, "marks retained", w.picks[.overview] == picks,
+                  "preview", w.previewPicks.count, w.previewSections.count, "pending", w.toolRequest != nil, "locked", w.locked)
+            throw Failure.incorrectResult
+        }
         return (stopped - request, paused ? pauseTime : .zero)
     }
 
