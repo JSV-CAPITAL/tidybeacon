@@ -99,7 +99,7 @@ import os
         return makeWorkspace(home, gate: gate, entered: entered)
     }
 
-    static func makeWorkspace(_ home: URL, gate: DispatchSemaphore?, entered: DispatchSemaphore?) -> Workspace {
+    static func makeWorkspace(_ home: URL, gate: DispatchSemaphore?, entered: DispatchSemaphore?, cloud: CloudStorage = CloudStorage()) -> Workspace {
         let apps = home.appending(path: "Apps", directoryHint: .isDirectory)
         let startup = StartupItems(home: home, library: home.appending(path: "Shared")) { args in
             guard args.first == "print-disabled" else { throw Failure.invalidFixture }
@@ -109,7 +109,7 @@ import os
         }
         return Workspace(scanner: CoveCore.Scanner(home: home), applications: Applications(home: home, applications: apps),
                          xcode: XcodeStorage(home: home), leftovers: Leftovers(home: home, applications: apps),
-                         catalog: AppCatalog { throw Failure.invalidFixture }, startup: startup,
+                         catalog: AppCatalog { throw Failure.invalidFixture }, cloud: cloud, startup: startup,
                          browsers: BrowserStorage(home: home), mail: MailDownloads(home: home))
     }
 
@@ -309,12 +309,20 @@ import os
                 try await Task.sleep(for: .milliseconds(2))
             }
             guard w.deepPaused else {
+                #if PHASE_GATE
+                print("Pause delivered", w.pausePressed.map { $0 >= pauseStart } ?? false, "state", w.scanControl,
+                      "events", w.controlEvents.suffix(5).map { $0.0 })
+                #endif
                 print("Pause not acknowledged", w.phase, w.count, w.scanning, ContinuousClock.now - pauseStart)
                 throw Failure.scanBlocked
             }
             #if PHASE_GATE
             guard let acknowledgement = w.controlEvents.last(where: { $0.0 == .pausing }),
                   acknowledgement.1 >= pauseStart else { throw Failure.scanBlocked }
+            if clicks {
+                guard let pressed = w.pausePressed, pressed >= pauseStart, pressed <= acknowledgement.1 else { throw Failure.scanBlocked }
+                print("Pause dispatch", pressed - pauseStart, "accept", acknowledgement.1 - pressed)
+            }
             print("Pause action latency", acknowledgement.1 - pauseStart)
             #endif
             print("Pause acknowledged", ContinuousClock.now - pauseStart)
@@ -694,6 +702,12 @@ import os
         #if FINAL_DRAFT
         try await early.save(using: w.scanner, replacing: nil, updating: true)
         #endif
+        #if PHASE_GATE
+        for i in 0..<8 {
+            early.selection.set([retained], selected: i.isMultiple(of: 2))
+            _ = early.flush(in: w)
+        }
+        #endif
         early.selection.set([retained, changed], selected: true)
         guard let bounds = reviewList(secondHost)?.contentView else { throw Failure.missingScroll }
         let region = secondHost.convert(bounds.bounds, from: bounds)
@@ -713,11 +727,21 @@ import os
         do {
             try await wait("close without stopping") { w.careFiles == nil }
         } catch {
+            #if PHASE_GATE
+            print("Close delivered", w.closePressed.map { $0 >= closeStart } ?? false, "closing", early.closing,
+                  "worker joined", early.workerJoined != nil, "draft joined", early.draftJoined != nil)
+            #endif
             print("Close timeout ready", early.ready, "same review", w.careFiles === early,
                   "stopping", w.stoppingSmartScan, "rechecking", w.recheckingPreview,
                   "hidden", early.hiddenCount, "key window", window.isKeyWindow)
             throw error
         }
+        #if PHASE_GATE
+        guard let pressed = w.closePressed, pressed >= closeStart, let joined = early.workerJoined,
+              let savedAt = early.draftJoined, savedAt >= joined, joined >= pressed else { throw Failure.incorrectResult }
+        print("Close dispatch", pressed-closeStart, "handler and worker", joined-pressed,
+              "pending writes", savedAt-joined, "observed dismissal", ContinuousClock.now-savedAt)
+        #endif
         print("Close click to dismissal", ContinuousClock.now - closeStart)
         guard w.scanning, !w.stoppingSmartScan, w.previewPicks == early.selection.picks else { throw Failure.incorrectResult }
         try await wait("second duplicates") { w.previewSections.contains { $0.id == .copies } }
@@ -807,7 +831,121 @@ import os
         }
     }
 
+    static func loadWorker(_ home: URL) throws -> Task<Int, Error>? {
+        let file = home.appending(path: "worker.dat")
+        try Data(repeating: 31, count: 270_000).write(to: file)
+        return CommandLine.arguments.contains("--load") ? Task.detached(priority: .utility) {
+            var reads = 0
+            while !Task.isCancelled {
+                try autoreleasepool { _ = SHA256.hash(data: try Data(contentsOf: file)) }
+                reads += 1
+            }
+            return reads
+        } : nil
+    }
+
     #if PHASE_GATE
+    struct Panels: View {
+        let workspace: Workspace
+        var body: some View {
+            VStack {
+                if workspace.locked { ProgressView() }
+                else if workspace.page == .cloud, let inventory = workspace.cloudInventory {
+                    InventoryPanel(workspace: workspace, report: inventory)
+                } else if let report = workspace.reports[.duplicates] {
+                    SavedDuplicates(workspace: workspace)
+                    Review(workspace: workspace, report: report).id(report.date)
+                }
+            }.frame(width: 990, height: 730).padding(12)
+        }
+    }
+
+    static func panelReview(_ home: URL) async throws {
+        let worker = try loadWorker(home)
+        defer { worker?.cancel() }
+        let fm = FileManager.default
+        let root = home.appending(path: "Documents", directoryHint: .isDirectory)
+        let cloud = home.appending(path: "Synthetic", directoryHint: .isDirectory)
+        let photos = cloud.appending(path: "Pictures", directoryHint: .isDirectory)
+        for dir in [root, photos, home.appending(path: "Library/Application Support")] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        for n in 0..<18 { try Data(repeating: UInt8(n/2), count: 4096).write(to: root.appending(path: "Sample\(n).txt")) }
+        for name in ["one","two","pin","remote","busy"] {
+            try Data(repeating: 7,count: 8192).write(to: photos.appending(path: name))
+        }
+        let storage = CloudStorage(root: cloud, pinned: { $0.lastPathComponent == "pin" }, status: {
+            switch $0.lastPathComponent { case "remote": .cloudOnly; case "busy": .uncertain; default: .downloaded }
+        }, evict: { _ in throw Failure.invalidFixture })
+        let w = makeWorkspace(home, gate: nil, entered: nil, cloud: storage)
+        w.showingGuide = false
+        w.page = .duplicates
+        w.duplicatePass(root, .resume)
+        let host = NSHostingView(rootView: Panels(workspace: w).environment(w).background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 1014,height: 754), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        @MainActor func settle(_ step: String, _ check: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while w.scanning || !check() {
+                guard w.error == nil, ContinuousClock.now < deadline else {
+                    print("Panel stalled", step, w.error as Any, "picks", w.picks[.duplicates]?.count as Any, "groups", w.reports[.duplicates]?.groups.count as Any, "cloud", w.inventoryMarks.count)
+                    throw Failure.incorrectResult
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try await Task.sleep(for: .milliseconds(280))
+            guard !w.moving else { throw Failure.incorrectResult }
+            print("Panel passed", step)
+        }
+        @MainActor func press(_ name: String) throws {
+            var region = host.bounds
+            if name == "Smart Select" {
+                // Skip the explanatory header that also names this action.
+                if host.isFlipped { region.origin.y += 122 }
+                region.size.height -= 122
+            }
+            let target = try button(name, in: host, region: region)
+            print("Panel click", name, target)
+            try click(host, in: target)
+        }
+        try await settle("indexed") { w.reports[.duplicates]?.duplicateIndex?.pages == 2 }
+        try press("Smart Select")
+        try await settle("mark first") { w.picks[.duplicates]?.count == 8 }
+        try press("Next")
+        try await settle("kept hidden") { w.reports[.duplicates]?.duplicateIndex?.page == 1 && w.picks[.duplicates]?.count == 8 }
+        try press("Smart Select")
+        try await settle("mark second") { w.picks[.duplicates]?.count == 9 }
+        try press("Review Selection")
+        try await settle("fresh duplicate plan") { w.plan?.files.count == 9 && w.plan?.keepers.count == 9 }
+        w.plan = nil
+        w.picks[.duplicates] = [:]
+        w.indexCloud(.resume)
+        try await settle("indexed cloud") { w.cloudInventory?.examined == 5 }
+        try press("Folder Map")
+        try await settle("map") { w.cloudInventory?.query.mapOpen == true }
+        try press("Synthetic")
+        try await settle("account") { w.cloudInventory?.query.folder == cloud.path }
+        try press("Pictures")
+        try await settle("folder") { w.cloudInventory?.query.folder == photos.path }
+        try press("Review Folder Files")
+        try await settle("folder list") { w.cloudInventory?.query.mapOpen == false }
+        try press("Mark eligible")
+        try await settle("protected excluded") { Set(w.inventoryMarks.keys.map(\.lastPathComponent)) == ["one","two"] }
+        try press("Review Downloads")
+        try await settle("confirmation only") { w.toolRequest != nil }
+        guard case .cloud(let files) = w.toolRequest?.action, files.count == 2,
+              try fm.contentsOfDirectory(atPath: root.path).count == 18,
+              try fm.contentsOfDirectory(atPath: photos.path).count == 5 else { throw Failure.incorrectResult }
+        worker?.cancel()
+        let reads = try await worker?.value ?? 0
+        guard worker == nil || reads > 0 else { throw Failure.incorrectResult }
+        print("Panel worker reads", reads)
+        print("Both panels passed with no confirmation, moves or evictions")
+    }
+
     static func queueReview(_ home: URL) async throws {
         let fm = FileManager.default
         let root = home.appending(path: "Documents", directoryHint: .isDirectory)
@@ -864,6 +1002,7 @@ import os
             UserDefaults.standard.synchronize()
         }
         #if PHASE_GATE
+        if CommandLine.arguments.contains("--panels") { return try await panelReview(home) }
         if CommandLine.arguments.contains("--queue") { return try await queueReview(home) }
         if CommandLine.arguments.contains("--reopen") {
             let fresh = makeWorkspace(home, gate: nil, entered: nil)
@@ -900,16 +1039,7 @@ import os
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(250))
 
-        let file = home.appending(path: "worker.dat")
-        try Data(repeating: 31, count: 270_000).write(to: file)
-        let worker: Task<Int, Error>? = CommandLine.arguments.contains("--load") ? Task.detached(priority: .utility) {
-            var reads = 0
-            while !Task.isCancelled {
-                try autoreleasepool { _ = SHA256.hash(data: try Data(contentsOf: file)) }
-                reads += 1
-            }
-            return reads
-        } : nil
+        let worker = try loadWorker(home)
         defer { worker?.cancel() }
         #if LIVE_REVIEW
         if let gate {

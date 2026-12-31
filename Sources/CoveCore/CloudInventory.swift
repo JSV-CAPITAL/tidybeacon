@@ -12,12 +12,26 @@ public struct CloudInventory: Sendable {
         public enum Order: String, CaseIterable, Sendable {
             case size = "Largest local", name = "Name", oldest = "Oldest modified", newest = "Newest modified"
         }
+        public var mapOpen = false
+        public var folder: String?
+        public var directOnly = false
+        public var mapPage = 0
+        public var goalGap: Int64?
         public var search = ""
         public var account: String?
         public var filter = Filter.all
         public var order = Order.size
         public init() {}
     }
+    public struct Branch: Sendable, Identifiable {
+        public let id: String
+        public let direct: Bool
+        public let local, eligible, guided, protected: Int64
+        public let online: Int
+        public let previous: Int64?
+    }
+    public let branches: [Branch]
+    public let moreBranches: Bool
     public let query: Query
     public let eligibleBytes, matchedBytes: Int64
     public let online, pendingDetails: Int
@@ -63,12 +77,14 @@ extension CloudStorage {
             CREATE TABLE IF NOT EXISTS omitted(path TEXT PRIMARY KEY);
             CREATE INDEX IF NOT EXISTS work ON dirs(done);
             CREATE TABLE IF NOT EXISTS history(root TEXT, time INTEGER, bytes INTEGER);
+            CREATE TABLE IF NOT EXISTS folderHistory(root TEXT,folder TEXT,time INTEGER,bytes INTEGER,
+                PRIMARY KEY(root,folder,time)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS recent ON history(root,time);
             BEGIN IMMEDIATE;
             """)
         defer { try? db.run("ROLLBACK") }
         let clock = Int(now.timeIntervalSince1970)
-        let clear = "DELETE FROM details; DELETE FROM session; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM files; DELETE FROM history;"
+        let clear = "DELETE FROM details; DELETE FROM session; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM files; DELETE FROM folderHistory; DELETE FROM history;"
         if action == .forget {
             try db.run(clear + " COMMIT")
             return nil
@@ -97,7 +113,7 @@ extension CloudStorage {
             try db.run(clear)
             start = 0
         }
-        try db.run("DELETE FROM history WHERE time <= \(clock - 604800)")
+        try db.run("DELETE FROM history WHERE time <= \(clock - 604800); DELETE FROM folderHistory WHERE time <= \(clock - 604800)")
         let reset = start == 0 || action == .refresh
         if reset {
             // Don't carry stale records through a second interrupted refresh.
@@ -177,6 +193,17 @@ extension CloudStorage {
                 try db.run("DELETE FROM files WHERE seen=0; UPDATE session SET finished=1")
                 finished = true
                 if try scalar("SELECT gaps FROM session") == 0 {
+                    // Each complete reading contributes once per ancestor. Never persist partial growth.
+                    try db.run("""
+                        WITH RECURSIVE levels(root,folder,rest,bytes) AS (
+                            SELECT root,root,substr(path,length(root)+2),bytes FROM files WHERE seen=1
+                            UNION ALL
+                            SELECT root,folder||'/'||substr(rest,1,instr(rest,'/')-1),substr(rest,instr(rest,'/')+1),bytes
+                            FROM levels WHERE instr(rest,'/')>0
+                        )
+                        INSERT OR REPLACE INTO folderHistory
+                            SELECT root,folder,\(start),sum(bytes) FROM levels GROUP BY root,folder;
+                        """)
                     for root in roots.keys {
                         try db.rows("INSERT INTO history SELECT ?,\(start),coalesce(sum(bytes),0) FROM files WHERE root=?", [.text(root),.text(root)])
                     }
@@ -242,6 +269,14 @@ extension CloudStorage {
         var values = [ReviewDatabase.Value]()
         if copiesOnly { condition += " AND peer IS NOT NULL" }
         if let account = query.account { condition += " AND root=?"; values.append(.text(account)) }
+        if let folder = query.folder {
+            condition += " AND instr(files.path,?)=1"
+            values.append(.text(folder + "/"))
+            if query.directOnly {
+                condition += " AND instr(substr(files.path,length(?)+2),'/')=0"
+                values.append(.text(folder))
+            }
+        }
         let term = query.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !term.isEmpty { condition += " AND instr(search,?)>0"; values.append(.text(term)) }
         switch query.filter {
@@ -253,11 +288,15 @@ extension CloudStorage {
         case .recommended:
             condition += " AND kind='eligible' AND (bytes>=100000000 OR modified<=\(clock-90*86400))"
         }
-        let order = switch query.order {
+        var order = switch query.order {
         case .size: "bytes DESC"
         case .oldest: "modified ASC"
         case .newest: "modified DESC"
         case .name: "name ASC"
+        }
+        if let gap = query.goalGap, gap > 0 {
+            condition += " AND kind='eligible'"
+            order = "abs(bytes-\(gap)),bytes DESC"
         }
         let count = try scalar("SELECT count(*) \(condition)",values)
         let number = min(max(0,page), max(0,count-1)/100)
@@ -286,11 +325,14 @@ extension CloudStorage {
         if finished, try scalar("SELECT gaps FROM session") == 0 {
             accounts.sort { ($0.local - ($0.previous ?? $0.local)) > ($1.local - ($1.previous ?? $1.local)) }
         }
-        let report = try CloudInventory(query: query,
+        let missingCount = try scalar("SELECT count(*) \(missing)")
+        let comparable = try scalar("SELECT gaps FROM session") == 0 && finished && missingCount == 0
+        let map = try CloudInventory.breakdown(db, query: query, start: start, comparable: comparable)
+        let report = try CloudInventory(branches: Array(map.prefix(12)), moreBranches: map.count > 12, query: query,
             eligibleBytes: Int64(scalar("SELECT sum(bytes) \(condition) AND kind='eligible'",values)),
             matchedBytes: Int64(scalar("SELECT sum(bytes) FROM files WHERE seen=1 AND peer IS NOT NULL")),
             online: scalar("SELECT count(*) FROM files JOIN details USING(path) WHERE seen=1 AND kind='online'"),
-            pendingDetails: scalar("SELECT count(*) \(missing)"), accounts: accounts, rows: rows,
+            pendingDetails: missingCount, accounts: accounts, rows: rows,
             examined: scalar("SELECT count(*) FROM files WHERE seen=1"), skipped: scalar("SELECT gaps FROM session"),
             folders: scalar("SELECT count(*) FROM dirs WHERE done=0"),
             candidates: finished ? scalar("SELECT count(*) FROM files WHERE \(candidate)") : 0,
@@ -302,5 +344,47 @@ extension CloudStorage {
         try Task.checkCancellation()
         try db.run("COMMIT")
         return report
+    }
+}
+
+extension CloudInventory {
+    // One level only. The map is independent of file filters and copy-match totals.
+    static func breakdown(_ db: ReviewDatabase, query: Query, start: Int, comparable: Bool) throws -> [Branch] {
+        let folder = query.folder ?? query.account
+        var rows = [Branch]()
+        let sql = """
+            WITH scoped AS (
+                SELECT root,bytes,kind,substr(files.path,length(?1)+2) AS rest
+                FROM files JOIN details USING(path) WHERE seen=1 AND
+                  (?1='' OR (root=?2 AND instr(files.path,?1||'/')=1))
+            ), children AS (
+                SELECT root,bytes,kind,CASE WHEN ?1='' THEN root
+                    WHEN instr(rest,'/')=0 THEN ''
+                    ELSE ?1||'/'||substr(rest,1,instr(rest,'/')-1) END AS child FROM scoped
+            )
+            SELECT child,sum(bytes),sum(CASE WHEN kind='eligible' THEN bytes ELSE 0 END),
+                sum(CASE WHEN kind='guided' THEN bytes ELSE 0 END),sum(CASE WHEN kind='protected' THEN bytes ELSE 0 END),
+                sum(kind='online'),root FROM children GROUP BY root,child
+                ORDER BY sum(bytes) DESC,child LIMIT 13 OFFSET \(min(max(query.mapPage,0),Int.max/12)*12)
+            """
+        try db.rows(sql, [.text(folder ?? ""),.text(query.account ?? "")]) { row in
+            let path = row.text(0), root = row.text(6)
+            var prior: Int64?
+            if comparable && !path.isEmpty {
+                try db.rows("""
+                    SELECT bytes FROM folderHistory WHERE root=?1 AND folder=?2 AND time=(
+                      SELECT max(time) FROM history WHERE root=?1 AND time<\(start))
+                    """, [.text(root),.text(path)]) {
+                    prior = Int64($0.integer(0))
+                    return false
+                }
+            }
+            rows.append(Branch(id: path.isEmpty ? (folder ?? root) : path, direct: path.isEmpty,
+                               local: Int64(row.integer(1)), eligible: Int64(row.integer(2)),
+                               guided: Int64(row.integer(3)), protected: Int64(row.integer(4)),
+                               online: row.integer(5), previous: prior))
+            return true
+        }
+        return rows
     }
 }

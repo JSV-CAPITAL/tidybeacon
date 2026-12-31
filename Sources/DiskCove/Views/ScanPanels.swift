@@ -572,13 +572,7 @@ struct ProgressPanel: View {
                         }.disabled(workspace.deepPaused && !workspace.deepWaiting)
                     }
                     if !workspace.deepChecks.isEmpty {
-                        let state = workspace.scanControl
-                        Button(state == .scanning ? "Pause Deep Scan" : state.rawValue) {
-                            guard state == workspace.scanControl else { return }
-                            workspace.toggleDeepPause()
-                        }
-                        .disabled(state != .paused && state != .scanning)
-                        .accessibilityAddTraits(.updatesFrequently)
+                        ScanPauseButton(workspace: workspace)
                     }
                     if workspace.continuingDeepScan {
                         Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }
@@ -644,5 +638,23 @@ struct ReportLine: View {
                 }.padding(18).frame(width: 360)
             }
         }
+    }
+}
+
+// Keep the control independent of frequently changing progress text and counters.
+private struct ScanPauseButton: View {
+    let workspace: Workspace
+    var body: some View {
+        let state = workspace.scanControl
+        Button(state == .scanning ? "Pause Deep Scan" : state.rawValue) {
+            #if DEBUG
+            workspace.pausePressed = .now
+            #endif
+            guard state == workspace.scanControl else { return }
+            workspace.toggleDeepPause()
+        }
+        .frame(minWidth: 164)
+        .disabled(state != .paused && state != .scanning)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }

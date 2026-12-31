@@ -466,6 +466,52 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertNotNil(storage.release([item]).first?.failure)
     }
 
+    func testFolderMapBreakdownGrowthAndGoalRanking() throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Cloud", directoryHint: .isDirectory)
+        let folder = root.appending(path: "Work", directoryHint: .isDirectory)
+        let small = try write(folder, "small.txt")
+        let pin = try write(folder, "pinned.txt")
+        let pending = try write(folder, "Busy.txt")
+        let online = try write(folder, "sub/online.txt")
+        let large = try write(folder, "sub/large.txt", count: 65536)
+        _ = try write(root, "Work2/unrelated.txt")
+        let storage = CloudStorage(root: root, pinned: { $0 == pin },
+            status: { $0 == online ? .cloudOnly : $0 == pending ? .uncertain : .downloaded },
+            evict: { _ in XCTFail("The map never evicts") })
+        var q = CloudInventory.Query()
+        let now = Date.now
+        func read(_ action: CloudInventory.Action = .page, seconds: Double = 0) throws -> CloudInventory {
+            try XCTUnwrap(storage.inventory(home: home, ignoring: .init(), action: action, query: q,
+                                           now: now.addingTimeInterval(seconds)))
+        }
+        let all = try read(.resume)
+        XCTAssertEqual(all.branches.first?.local, all.accounts.first?.local)
+        q.account = root.path
+        let old = try XCTUnwrap(read().branches.first { $0.id == folder.path })
+        XCTAssertEqual(old.online, 1)
+        XCTAssertGreaterThan(old.protected, 0)
+        XCTAssertEqual(old.eligible + old.protected, old.local)
+        XCTAssertNil(old.previous)
+        q.folder = folder.path
+        let nested = try read()
+        XCTAssertEqual(nested.branches.count, 2)
+        XCTAssertEqual(nested.count, 5)
+        XCTAssertEqual(nested.branches.reduce(0) { $0+$1.local }, old.local)
+        q.directOnly = true
+        XCTAssertEqual(try read().count, 3)
+        q.directOnly = false
+        q.goalGap = 8192
+        XCTAssertEqual(try read().rows.map(\.id), [small,large])
+        q.goalGap = nil
+        q.folder = nil
+        _ = try write(folder, "new.txt")
+        let updated = try XCTUnwrap(read(.refresh, seconds: 120).branches.first { $0.id == folder.path })
+        XCTAssertEqual(updated.previous, old.local)
+        XCTAssertGreaterThan(updated.local, old.local)
+    }
+
     func testSavedIndexRejectsLinkedFile() throws {
         let home = try fixture()
         let support = home.appending(path: "Library/Application Support/DiskCove")

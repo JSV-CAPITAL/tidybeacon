@@ -494,12 +494,13 @@ private struct CloudFiles: View {
     }
 }
 
-private struct InventoryPanel: View {
+struct InventoryPanel: View {
     let workspace: Workspace
     let report: CloudInventory
     @State private var forget = false
     @State private var verification: String?
     @State private var query = CloudInventory.Query()
+    @State private var beforeFinder: Disk?
 
     private var searchBar: some View {
         HStack {
@@ -510,7 +511,9 @@ private struct InventoryPanel: View {
                 ForEach(report.accounts) { account in
                     Text(URL(filePath: account.id, directoryHint: .isDirectory).lastPathComponent).tag(Optional(account.id))
                 }
-            }.labelsHidden()
+            }.labelsHidden().onChange(of: query.account) { old, value in
+                if value != report.query.account { query.folder = nil; query.directOnly = false; query.mapPage = 0 }
+            }
             Picker("Filter", selection: $query.filter) {
                 ForEach(CloudInventory.Query.Filter.allCases, id: \.self) { Text($0.rawValue) }
             }.labelsHidden()
@@ -542,7 +545,14 @@ private struct InventoryPanel: View {
             HStack {
                 if let gap = workspace.maintenance.remainingGoal {
                     Text("Goal gap \(bytes(gap)) · estimated after selection \(bytes(max(0,gap-estimate)))")
-                    Button("Check Space") { workspace.maintenance.refreshGoal() }
+                    Button("Rank for Goal") {
+                        workspace.maintenance.refreshGoal()
+                        guard let current = workspace.maintenance.remainingGoal, current > 0 else { return }
+                        var next = report.query
+                        next.filter = .eligible
+                        next.goalGap = current
+                        workspace.indexCloud(.page, query: next)
+                    }.disabled(gap <= 0)
                 } else {
                     Button("Plan Cleanup…") { workspace.settingGoal = true }
                 }
@@ -554,7 +564,12 @@ private struct InventoryPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Saved cloud inventory", systemImage: "icloud").font(.title2.bold())
+                Label("Cloud Explorer", systemImage: "icloud").font(.title2.bold())
+                Button(report.query.mapOpen ? "View Files" : "Folder Map") {
+                    var next = report.query
+                    next.mapOpen.toggle()
+                    workspace.indexCloud(.page, page: report.page, copies: report.copiesOnly, query: next)
+                }
                 Spacer()
                 Button("Close") { workspace.cloudInventory = nil }
                 Button("Forget…") { forget = true }
@@ -568,6 +583,9 @@ private struct InventoryPanel: View {
             if report.folders > 0 || report.skipped > 0 {
                 Text("Partial coverage. Hidden items, protected folders and read errors can leave gaps.").foregroundStyle(.orange)
             }
+            if report.query.mapOpen {
+                CloudFolderMap(workspace: workspace, report: report)
+            } else {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(report.accounts) { account in
@@ -603,7 +621,24 @@ private struct InventoryPanel: View {
                     workspace.indexCloud(.page, copies: !report.copiesOnly)
                 }
             }
+            if let folder = report.query.folder {
+                HStack {
+                    Text((report.query.directOnly ? "Direct files · " : "Including subfolders · ") + shortPath(URL(filePath: folder, directoryHint: .isDirectory)))
+                        .lineLimit(1).truncationMode(.middle)
+                    Button("All folders") { workspace.indexCloud(.page, query: .init()) }
+                }
+            }
             searchBar
+            if let gap = report.query.goalGap {
+                HStack {
+                    Text("Eligible downloads closest to the measured gap of \(bytes(gap)) at ranking time.").font(.callout)
+                    Button("Reset Ranking") {
+                        var next = report.query
+                        next.goalGap = nil
+                        workspace.indexCloud(.page, query: next)
+                    }
+                }
+            }
             if report.pendingDetails > 0 {
                 Button("Continue indexing \(report.pendingDetails) older records for search") {
                     workspace.indexCloud(.page, copies: report.copiesOnly)
@@ -645,6 +680,11 @@ private struct InventoryPanel: View {
                                 let verified = await Task.detached { storage.verifyProvider(row.file, ignoring: rules) }.value
                                 workspace.maintenance.refreshGoal()
                                 verification = row.file.url.lastPathComponent + (verified ? " · Online-only confirmed. Refresh totals." : " · Unconfirmed. Check Finder.")
+                                if let beforeFinder, let after = workspace.maintenance.goalDisk,
+                                   beforeFinder.volume != nil, beforeFinder.volume == after.volume {
+                                    let delta = after.available - beforeFinder.available
+                                    verification = (verification ?? "") + " Free space \(delta >= 0 ? "+" : "−")\(bytes(abs(delta))) including unrelated activity."
+                                }
                             }
                         }
                     }
@@ -653,12 +693,122 @@ private struct InventoryPanel: View {
             }
             recovery
             HStack {
-                Text("Check other providers in Finder. Never delete originals.").font(.callout)
+                Button("Measure Before Finder") {
+                    beforeFinder = Disk()
+                    verification = beforeFinder == nil ? "Space unavailable." : "Baseline recorded. Check sync and use Finder, then Verify."
+                }.help("Record free space before changing a local download in Finder. Never delete an original.")
                 Spacer()
                 Button("Previous") { workspace.indexCloud(.page, page: report.page - 1, copies: report.copiesOnly) }.disabled(report.page == 0)
                 Text("\(report.page + 1)/\(report.last + 1)")
                 Button("Next") { workspace.indexCloud(.page, page: report.page + 1, copies: report.copiesOnly) }.disabled(report.page >= report.last)
             }
+            }
         }.disabled(workspace.locked)
+    }
+}
+
+private struct CloudFolderMap: View {
+    let workspace: Workspace
+    let report: CloudInventory
+
+    private func navigate(_ path: String?, files: Bool = false, direct: Bool = false, page: Int = 0) {
+        var next = CloudInventory.Query()
+        next.mapOpen = !files
+        next.mapPage = max(0, page)
+        if let path {
+            next.account = report.accounts.first { path == $0.id || path.hasPrefix($0.id + "/") }?.id
+            next.folder = path
+            next.directOnly = direct
+        }
+        workspace.indexCloud(.page, query: next)
+    }
+
+    private var location: String? { report.query.folder ?? report.query.account }
+
+    private var trail: [String] {
+        guard let location, let root = report.query.account else { return [] }
+        var crumbs = [root]
+        var path = root
+        for part in location.dropFirst(root.count).split(separator: "/") {
+            path += "/" + part
+            crumbs.append(path)
+        }
+        return crumbs
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal) {
+                HStack {
+                    Button("All Accounts") { navigate(nil) }
+                    ForEach(trail, id: \.self) { path in
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        Button(URL(filePath: path, directoryHint: .isDirectory).lastPathComponent) { navigate(path) }
+                    }
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+            Text("Local allocation by folder · file filters do not apply. Online-only originals use no local bytes in this estimate.")
+                .font(.callout).foregroundStyle(.secondary)
+            if report.pendingDetails > 0 {
+                Button("Continue indexing \(report.pendingDetails) missing details") {
+                    workspace.indexCloud(.page, query: report.query)
+                }
+            }
+            if report.branches.isEmpty {
+                ContentUnavailableView("No indexed files here", systemImage: "folder",
+                                       description: Text("Go back to All Accounts or View Files to refresh metadata."))
+            } else {
+                let maximum = max(1,report.branches.map(\.local).max() ?? 0)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(report.branches) { branch in
+                            Button {
+                                navigate(branch.id, files: branch.direct, direct: branch.direct)
+                            } label: {
+                                branchRow(branch, maximum: maximum)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Button("Previous folders") { navigate(location, page: report.query.mapPage-1) }.disabled(report.query.mapPage == 0)
+                Button("More folders") { navigate(location, page: report.query.mapPage+1) }.disabled(!report.moreBranches)
+                Spacer()
+                Button("Review Folder Files") { navigate(location, files: true) }
+                    .disabled(location == nil)
+            }
+        }
+    }
+
+    private func branchRow(_ row: CloudInventory.Branch, maximum: Int64) -> some View {
+        let title = row.direct ? "Files in this folder" : URL(filePath: row.id, directoryHint: .isDirectory).lastPathComponent
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: row.direct ? "doc.on.doc" : "folder").font(.headline).lineLimit(1)
+                Spacer()
+                if let old = row.previous {
+                    Text("\(row.local >= old ? "+" : "−")\(bytes(abs(row.local-old))) since previous full reading")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Text(bytes(row.local)).monospacedDigit().bold()
+                Image(systemName: "chevron.right")
+            }
+            GeometryReader { proxy in
+                let scale = proxy.size.width / CGFloat(maximum)
+                HStack(spacing: 0) {
+                    Color.ocean.frame(width: scale * CGFloat(row.eligible))
+                    Color.orange.frame(width: scale * CGFloat(row.guided))
+                    Color.secondary.frame(width: scale * CGFloat(row.protected))
+                }
+            }.frame(height: 10).background(.secondary.opacity(0.08)).clipShape(Capsule()).accessibilityHidden(true)
+            HStack {
+                Text("Eligible \(bytes(row.eligible))").foregroundStyle(Color.ocean)
+                Text("Check in Finder \(bytes(row.guided))").foregroundStyle(.orange)
+                Text("Protected \(bytes(row.protected))")
+                Spacer()
+                Text("\(row.online) online only")
+            }.font(.caption)
+        }.padding(10).panel(10).contentShape(Rectangle())
     }
 }

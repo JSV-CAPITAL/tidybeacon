@@ -35,7 +35,7 @@ final class DuplicateIndexTests: XCTestCase {
         XCTAssertNil(try Scanner(home: home).duplicatePass(nil, action: .forget))
     }
 
-    func testPagingAndOversizedGroupsNeverOfferPartialKeepers() throws {
+    func testPagingAndOversizedGroupsLockSharedKeeper() throws {
         let home = try fixture(), root = home.appending(path: "Downloads", directoryHint: .isDirectory)
         let fm = FileManager.default
         try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
@@ -52,8 +52,32 @@ final class DuplicateIndexTests: XCTestCase {
         let last = try XCTUnwrap(scanner.duplicatePass(root, action: .page(1)))
         XCTAssertEqual(first.duplicateIndex?.oversized, 1)
         XCTAssertEqual(first.groups.count, 8)
-        XCTAssertEqual(last.groups.count, 1)
-        XCTAssertEqual(Set((first.groups + last.groups).flatMap(\.files).map(\.url)).count, 18)
+        XCTAssertEqual(last.groups.count, 3)
+        XCTAssertEqual(Set((first.groups + last.groups).flatMap(\.files).map(\.url)).count, 147)
+        let locked = try XCTUnwrap(first.groups.first?.splitKeeper)
+        XCTAssertEqual(first.groups[1].splitKeeper, locked)
+        XCTAssertNil(TrashPlan(report: first, selection: [locked]))
+        let picks = CopySelection.newest.select(in: first.groups, addingTo: [:])
+        XCTAssertNil(picks[locked])
+        let earlier = try DuplicateDraft(report: first, selected: Set(picks.keys))
+        let all = CopySelection.oldest.select(in: last.groups, addingTo: picks)
+        let draft = try DuplicateDraft(report: last, selected: Set(all.keys), prior: earlier)
+        XCTAssertEqual(draft.count, 137)
+        _ = try scanner.duplicatePass(root, action: .save(draft))
+        let restored = try XCTUnwrap(Scanner(home: home).duplicatePass(root, action: .restore))
+        let valid = try XCTUnwrap(restored.duplicateIndex?.restored)
+        XCTAssertEqual(restored.duplicateIndex?.page, 1)
+        XCTAssertEqual(try valid.review(restored, scanner: scanner).files.count, 137)
+        var query = DuplicateIndex.Query()
+        query.text = "128.TXT"
+        query.filter = .split
+        let filtered = try XCTUnwrap(scanner.duplicatePass(root, action: .page(0), query: query))
+        XCTAssertEqual(filtered.groups.count, 2)
+        try Data([3,2,1]).write(to: locked)
+        XCTAssertThrowsError(try valid.review(restored, scanner: scanner))
+        let after = try scanner.duplicatePass(root, action: .restore)
+        XCTAssertEqual(after?.duplicateIndex?.restored?.count, 9)
+        XCTAssertFalse(try XCTUnwrap(scanner.duplicatePass(root, action: .discard)?.duplicateIndex).hasDraft)
     }
 
     func testPartialIndexRefusesFolderMutationAndDropsChangedScope() throws {
@@ -67,6 +91,9 @@ final class DuplicateIndexTests: XCTestCase {
         XCTAssertThrowsError(try scanner.duplicatePass(root, action: .resume))
         scanner.ignored = IgnoreList(paths: [root.appending(path: "new.txt").path])
         XCTAssertNil(try scanner.duplicatePass(root, action: .resume))
-        XCTAssertEqual(try scanner.duplicatePass(root, action: .refresh)?.ignored, 1)
+        let auto = try scanner.scanDuplicates(root, action: .refresh, limit: 1) { _,_ in }
+        XCTAssertEqual(auto?.ignored, 1)
+        XCTAssertEqual(auto?.groups.first?.files.count, 3)
+        XCTAssertTrue(auto?.duplicateIndex?.complete == true)
     }
 }

@@ -19,6 +19,7 @@ public enum CopySelection: Sendable, Equatable, Codable {
 
     public func keeper(in group: Group) -> FileItem? {
         guard group.kind == .copies, group.copyProtection == nil, group.files.count > 1 else { return nil }
+        if let fixed = group.splitKeeper { return group.files.first { $0.url == fixed } }
         return group.files.min { a, b in
             let left = isPreferred(a), right = isPreferred(b)
             if left != right { return left }
@@ -43,6 +44,7 @@ public enum CopySelection: Sendable, Equatable, Codable {
 
     public static func keepOnly(_ kept: FileItem, in group: Group, selection: inout [URL: Int64]) {
         guard group.kind == .copies, group.copyProtection == nil, group.files.count > 1, group.files.contains(kept) else { return }
+        guard group.splitKeeper == nil || group.splitKeeper == kept.url else { return }
         for file in group.files {
             selection[file.url] = file.url == kept.url ? nil : file.allocated
         }

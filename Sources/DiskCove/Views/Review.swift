@@ -35,6 +35,9 @@ struct Review: View {
                 ContentUnavailableView(index.inventoryDone ? "Checking content" : "Partial folder inventory",
                     systemImage: "pause.circle", description: Text("Continue the scan to rank groups. Completed passes are saved locally."))
             } else if report.groups.isEmpty {
+                if report.duplicateIndex != nil && !picked.isEmpty {
+                    ReviewFooter(workspace: workspace, report: report, detail: "All marks are outside these results.")
+                }
                 ContentUnavailableView(report.skipped == 0 ? "No matches found" : "No matches in readable files",
                     systemImage: "doc.text.magnifyingglass",
                     description: Text(report.skipped == 0 ? "No files matched this scan’s criteria." : "Open scan details for skipped locations."))
@@ -59,7 +62,9 @@ struct Review: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 390)
                         Spacer()
                     }
-                    TextField("Filter groups", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
+                    if report.duplicateIndex == nil {
+                        TextField("Filter groups", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
+                    }
                 }
                 Text(copies
                     ? "Smart Select skips protected groups and existing choices. Ties in modification time are broken by path. This preference applies to the next Smart Scan."
@@ -88,7 +93,13 @@ struct Review: View {
     private func smartSelection(_ visible: [CoveCore.Group]) -> some View {
         let selected = picked
         return Button("Smart Select") {
-            workspace.picks[.duplicates] = preference.select(in: visible, addingTo: picked)
+            var next = picked
+            for group in visible {
+                let proposed = preference.select(in: [group], addingTo: next)
+                if report.duplicateIndex != nil && proposed.count > DuplicateDraft.limit { continue }
+                next = proposed
+            }
+            workspace.picks[.duplicates] = next
         }
         .fixedSize()
         .disabled(!visible.contains { group in group.copyProtection == nil && group.files.allSatisfy { selected[$0.url] == nil } })
@@ -180,7 +191,7 @@ struct Review: View {
                 } else if let suggestion {
                     let kept = count == 0 ? suggestion : group.files.first { selected[$0.url] == nil }
                     if let kept {
-                        let reason = kept == suggestion ? preference.reason(for: kept) : "Your selection"
+                        let reason = group.splitKeeper != nil ? "Locked first path across all sections" : kept == suggestion ? preference.reason(for: kept) : "Your selection"
                         Text("\(count == 0 ? "Suggested" : "Retained for comparison") · \(reason) · \(shortPath(kept.url))")
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(kept.url.path)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
@@ -188,18 +199,22 @@ struct Review: View {
                 }
                 ForEach(group.files) { file in
                     let chosen = selected[file.url] != nil
-                    let keep = copies && !chosen && count == group.files.count - 1
+                    let keep = group.splitKeeper == file.url || (copies && !chosen && count == group.files.count - 1)
                     HStack {
                         Toggle("Select \(file.url.lastPathComponent)", isOn: Binding(get: { chosen }, set: { on in
+                            guard !on || report.duplicateIndex == nil || picked.count < DuplicateDraft.limit else { return }
                             workspace.picks[report.scope.page, default: [:]][file.url] = on ? file.allocated : nil
                         })).toggleStyle(.checkbox).labelsHidden().disabled(keep || group.copyProtection != nil)
                         FileLine(file: file, workspace: workspace)
                         if copies {
                             if keep {
                                 Label("Kept", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
-                            } else if group.copyProtection == nil {
+                            } else if group.copyProtection == nil && group.splitKeeper == nil {
                                 Button("Keep Only") {
-                                    CopySelection.keepOnly(file, in: group, selection: &workspace.picks[.duplicates, default: [:]])
+                                    var next = picked
+                                    CopySelection.keepOnly(file, in: group, selection: &next)
+                                    if report.duplicateIndex == nil || next.count <= DuplicateDraft.limit { workspace.picks[.duplicates] = next }
+                                    else { workspace.error = "Review up to 512 marked copies per batch." }
                                 }
                                 .controlSize(.small).help("Select every other copy in this group for review.")
                                 .accessibilityLabel("Keep only \(shortPath(file.url))")
@@ -274,12 +289,17 @@ struct ReviewFooter: View {
                 Text("\(items.count.formatted()) selected · \(bytes(items.values.reduce(0, +))) on disk")
                     .font(.headline).monospacedDigit()
                     .help("Moving items to Trash doesn’t free space immediately.")
+                if report.duplicateIndex != nil {
+                    let shown = report.groups.flatMap(\.files).count { items[$0.url] != nil }
+                    Text("\(items.count-shown) outside this page · 512 marks maximum").foregroundStyle(.secondary)
+                }
                 Text(detail).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button(page == .duplicates ? "Clear All" : "Clear") { workspace.picks[page] = [:] }.disabled(items.isEmpty)
             Button("Review Selection…") {
+                if report.duplicateIndex != nil { workspace.reviewIndexed(report); return }
                 workspace.plan = TrashPlan(report: report, selection: Set(items.keys))
                 if workspace.plan == nil { workspace.error = "Review your selection and leave one file in each matching group." }
             }
@@ -320,6 +340,8 @@ struct SavedDuplicates: View {
     let workspace: Workspace
     @State private var forget = false
     @State private var restart = false
+    @State private var query = DuplicateIndex.Query()
+    @State private var saving = false
 
     var body: some View {
         let report = workspace.reports[.duplicates]
@@ -334,25 +356,46 @@ struct SavedDuplicates: View {
                     } else {
                         Button("Continue Scan") { workspace.duplicatePass(root, .resume) }
                     }
-                    Button("Refresh Files") { workspace.duplicatePass(root, .refresh) }
+                    Button("Refresh Files") { workspace.duplicatePass(root, .refresh) }.disabled(marked)
                 } else {
                     Button("Start or Resume Saved Scan…") { workspace.chooseFolder(.duplicates, checkpoint: .resume) }
                 }
                 Spacer()
                 Button("Replace Scan…") { restart = true }
+                    .disabled(marked)
                     .confirmationDialog("Replace the saved scan after choosing a folder?", isPresented: $restart) {
                         Button("Choose Folder…") { workspace.chooseFolder(.duplicates, checkpoint: .refresh) }
                     }
                 Button("Forget…") { forget = true }
+                    .disabled(marked)
                     .confirmationDialog("Clear the saved index and close this review? Your files stay in place.", isPresented: $forget) {
                         Button("Clear Index", role: .destructive) { workspace.duplicatePass(nil, .forget) }
                     }
-            }.disabled(workspace.locked || marked)
-            if marked { Text("Review or clear this page’s selections before continuing.") }
-            if let index = report?.duplicateIndex {
+            }.disabled(workspace.locked)
+            if let report, let index = report.duplicateIndex, let root = report.roots.first {
+                HStack {
+                    TextField("Search all indexed paths", text: $query.text).textFieldStyle(.roundedBorder)
+                        .onSubmit { workspace.duplicatePass(root, .page(0), query: query) }
+                    Picker("Filter", selection: $query.filter) {
+                        ForEach(DuplicateIndex.Query.Filter.allCases, id: \.self) { Text($0.rawValue) }
+                    }.labelsHidden()
+                    Button("Apply") { workspace.duplicatePass(root, .page(0), query: query) }
+                    Button("Save Draft…") { saving = true }
+                        .confirmationDialog("Save or replace paths, keeper identities, filter and page until the seven-day index expires?", isPresented: $saving, titleVisibility: .visible) {
+                            Button("Save Draft") {
+                                if let draft = workspace.indexedSelection(report) { workspace.duplicatePass(root, .save(draft)) }
+                            }
+                        }.disabled(query != index.query)
+                    if index.hasDraft {
+                        Button("Restore") { workspace.duplicatePass(root, .restore) }.disabled(marked)
+                        Button("Clear Draft") { workspace.duplicatePass(root, .discard) }
+                    }
+                }.onAppear { query = index.query }.disabled(workspace.locked)
+                if let note = workspace.duplicateNotice { Text(note) }
+                if query != index.query { Text("Apply to update results.").foregroundStyle(.orange) }
                 Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
                 if index.complete {
-                    Text("\(index.candidates) candidate groups by estimated savings · \(index.oversized) over 128 copies excluded. Search and selection apply to this page.")
+                    Text("\(index.checked) hashed · \(index.candidates) matching groups · \(index.oversized) split with a fixed keeper · Smart Select marks this page")
                 } else if index.inventoryDone {
                     Text("Up to 128 files per pass · about \((index.remaining+127)/128) more passes to hash")
                 } else {

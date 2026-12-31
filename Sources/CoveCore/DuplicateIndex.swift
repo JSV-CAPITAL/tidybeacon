@@ -2,7 +2,21 @@ import Foundation
 
 /// A checkpoint can nominate candidates. Only freshly compared files enter the normal Trash review.
 public struct DuplicateIndex: Sendable {
-    public enum Action: Sendable { case resume, refresh, page(Int), forget }
+    public enum Action: Sendable { case resume, refresh, page(Int), forget, save(DuplicateDraft), restore, discard }
+    public struct Query: Codable, Equatable, Sendable {
+        public enum Filter: String, CaseIterable, Codable, Sendable {
+            case all = "All groups", large = "100 MB or larger", split = "Over 128 copies"
+        }
+        public var text = ""
+        public var filter = Filter.all
+        public init() {}
+    }
+    public let query: Query
+    public let hasDraft: Bool
+    public let savedCount: Int
+    public let restored: DuplicateDraft?
+    public let sections: Int
+    public let checked: Int
     public let inventoryDone: Bool
     public let remaining, reused, indexed, candidates, oversized, page, pages: Int
     public let started: Date
@@ -12,12 +26,32 @@ public struct DuplicateIndex: Sendable {
         let directory: Stamp
         let rules: [String]
         let started: Date
+        var draft: DuplicateDraft?
         var cursor = ExplorerFolderReview.Checkpoint()
     }
 }
 
 extension Scanner {
-    public func duplicatePass(_ root: URL?, action: DuplicateIndex.Action, limit: Int = 2000, now: Date = .now,
+    public func scanDuplicates(_ folder: URL?, action: DuplicateIndex.Action, query: DuplicateIndex.Query = .init(),
+                               limit: Int = 2000, progress: @Sendable (String,Int) -> Void) throws -> Report? {
+        var next = action
+        while true {
+            try Task.checkCancellation()
+            let report = try autoreleasepool {
+                try duplicatePass(folder, action: next, query: query, limit: limit)
+            }
+            guard let index = report?.duplicateIndex else { return report }
+            if index.inventoryDone {
+                progress("Fingerprinted \(index.checked) · \(index.remaining) pending · \(index.reused) reused", index.indexed)
+            } else {
+                progress("Discovering files · \(index.indexed) eligible", report?.examined ?? 0)
+            }
+            if index.complete || action.isPaging { return report }
+            next = .resume
+        }
+    }
+
+    public func duplicatePass(_ root: URL?, action: DuplicateIndex.Action, query input: DuplicateIndex.Query = .init(), limit: Int = 2000, now: Date = .now,
                               progress: @Sendable (String, Int) -> Void = { _,_ in }) throws -> Report? {
         let db = try SupportFile(home: home, filename: "Duplicates.sqlite").reviewDatabase()
         try db.run("""
@@ -68,8 +102,31 @@ extension Scanner {
         var session = saved ?? DuplicateIndex.Session(root: root, directory: Stamp(directory), rules: ignored.paths, started: now)
         guard session.directory == Stamp(directory) else { throw SpaceInventory.Failure.changed }
         let budget = min(2000, max(1,limit))
-        let requested: Int
-        if case .page(let n) = action { requested = n } else {
+        var query = input
+        var restored: DuplicateDraft?
+        var requested = 0
+        if action.isPaging {
+            guard saved != nil, session.cursor.positions.isEmpty else { throw SpaceInventory.Failure.changed }
+            switch action {
+            case .page(let n): requested = n
+            case .save(let draft):
+                guard draft.started == session.started, draft.count <= DuplicateDraft.limit else { throw SpaceInventory.Failure.selection }
+                session.draft = draft
+                requested = draft.page
+            case .discard: session.draft = nil
+            case .restore:
+                guard let draft = session.draft, draft.started == session.started else { throw SpaceInventory.Failure.selection }
+                restored = try draft.rechecked(root, scanner: self)
+                query = draft.query
+                requested = draft.page
+            default: break
+            }
+            if action.changesDraft {
+                let data = try encoder.encode(session)
+                guard data.count < 1_000_000 else { throw SupportFile.Failure.tooLarge }
+                try db.rows("UPDATE checkpoint SET value=?", [.blob(data)])
+            }
+        } else {
             requested = 0
             if session.cursor.batches == 0 || !session.cursor.positions.isEmpty {
                 progress("Indexing local files", session.cursor.examined)
@@ -136,35 +193,74 @@ extension Scanner {
         report.accessDenied = cursor.denied
         report.skipped = cursor.skipped + (try count("SELECT count(*) FROM entries WHERE failed=1 AND seen=1"))
         let remaining = done ? try count("SELECT count(*) \(pending)") : 0
-        let grouped = "FROM entries WHERE seen=1 AND digest IS NOT NULL GROUP BY digest HAVING count(*)"
         let ready = done && remaining == 0
-        let groups = ready ? try count("SELECT count(*) FROM (SELECT digest \(grouped) BETWEEN 2 AND 128)") : 0
-        let oversized = ready ? try count("SELECT count(*) FROM (SELECT digest \(grouped)>128)") : 0
-        let pages = max(1, (groups + 7) / 8)
-        let page = min(pages-1, max(0, requested))
-        if groups > 0 {
-            try db.rows("SELECT digest \(grouped) BETWEEN 2 AND 128 ORDER BY sum(bytes)-max(bytes) DESC,digest LIMIT 8 OFFSET \(page*8)") { key in
-                guard let digest = key.data(0) else { throw ReviewDatabase.Problem.storage }
-                var files = [FileItem]()
-                var stale = false
-                try db.rows("SELECT path,stamp,size FROM entries WHERE seen=1 AND digest=? ORDER BY path", [.blob(digest)]) {
-                    if let file = try current($0) { files.append(file) } else { stale = true }
-                    return true
-                }
-                guard !stale, let first = files.first else { report.skip("Group changed. Refresh the index."); return true }
-                for file in files.dropFirst() {
-                    try CarePacing.checkpoint()
-                    guard (try? Duplicates.identical(first, file)) == true else {
-                        report.skip("A comparison could not be verified. Refresh the index.")
-                        return true
-                    }
-                }
-                let protection = try Duplicates.protection(in: files)
-                report.groups.append(Group(kind: .copies, title: first.url.lastPathComponent, files: files, copyProtection: protection))
-                return true
+        var having = "count(*)>1"
+        var args = [ReviewDatabase.Value]()
+        let term = query.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            having += " AND max(instr(lower(path),lower(?)))>0"
+            args.append(.text(term))
+        }
+        switch query.filter {
+        case .all: break
+        case .split: having += " AND count(*)>128"
+        case .large: having += " AND min(size)>=100000000"
+        }
+        let grouped = """
+            SELECT digest,count(*) AS copies,sum(bytes)-max(bytes) AS savings,
+                   (count(*)+125)/127 AS parts
+            FROM entries WHERE seen=1 AND digest IS NOT NULL GROUP BY digest HAVING \(having)
+            """
+        var groups = 0, oversized = 0, sections = 0
+        if ready {
+            try db.rows("SELECT count(*),sum(copies>128),sum(parts) FROM (\(grouped))",args) {
+                groups = $0.integer(0); oversized = $0.integer(1); sections = $0.integer(2)
+                return false
             }
         }
-        report.duplicateIndex = try DuplicateIndex(inventoryDone: done, remaining: remaining,
+        let pages = max(1, (sections+7)/8)
+        let page = min(pages-1, max(0, requested))
+        if groups > 0 {
+            // Rank whole groups on disk. Every slice uses the same first path as its locked keeper.
+            var skip = page * 8, left = 8
+            try db.rows("\(grouped) ORDER BY savings DESC,digest", args) { key in
+                guard let digest = key.data(0) else { throw ReviewDatabase.Problem.storage }
+                let parts = key.integer(3)
+                if skip >= parts { skip -= parts; return true }
+                let start = skip
+                skip = 0
+                for part in start..<min(parts, start+left) {
+                    left -= 1
+                    var files = [FileItem]()
+                    var stale = false
+                    func collect(_ row: ReviewDatabase.Record) throws -> Bool {
+                        if let file = try current(row) { files.append(file) } else { stale = true }
+                        return true
+                    }
+                    let sql = "SELECT path,stamp,size FROM entries WHERE seen=1 AND digest=? ORDER BY path"
+                    try db.rows(sql + " LIMIT 1", [.blob(digest)], visit: collect)
+                    try db.rows(sql + " LIMIT 127 OFFSET \(1+part*127)", [.blob(digest)], visit: collect)
+                    guard !stale, files.count > 1, let first = files.first else {
+                        report.skip("Group changed. Refresh the index.")
+                        continue
+                    }
+                    for file in files.dropFirst() {
+                        try CarePacing.checkpoint()
+                        if (try? Duplicates.identical(first, file)) != true { stale = true; break }
+                    }
+                    if stale { report.skip("A comparison could not be verified. Refresh the index."); continue }
+                    let protection = try Duplicates.protection(in: files)
+                    let suffix = parts > 1 ? " · section \(part+1) of \(parts)" : ""
+                    var group = Group(kind: .copies, title: first.url.lastPathComponent + suffix, files: files, copyProtection: protection)
+                    if parts > 1 { group.splitKeeper = first.url }
+                    report.groups.append(group)
+                }
+                return left > 0
+            }
+        }
+        report.duplicateIndex = try DuplicateIndex(query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
+            sections: sections, checked: count("SELECT count(*) FROM entries WHERE seen=1 AND digest IS NOT NULL"),
+            inventoryDone: done, remaining: remaining,
             reused: count("SELECT count(*) FROM entries WHERE seen=1 AND reused=1"), indexed: cursor.eligible,
             candidates: groups, oversized: oversized, page: page, pages: pages, started: session.started)
         try Task.checkCancellation()
@@ -175,5 +271,10 @@ extension Scanner {
 }
 
 private extension DuplicateIndex.Action {
-    var isPaging: Bool { if case .page = self { true } else { false } }
+    var isPaging: Bool {
+        switch self { case .page, .save, .restore, .discard: true; default: false }
+    }
+    var changesDraft: Bool {
+        switch self { case .save, .discard: true; default: false }
+    }
 }

@@ -55,8 +55,10 @@ public struct Group: Identifiable, Sendable {
     public let files: [FileItem]
     public let bytes: Int64
     public let copyProtection: Duplicates.Protection?
-    public var id: URL { files[0].url }
-    init(kind: Kind, title: String, files: [FileItem], copyProtection: Duplicates.Protection? = nil) {
+    public internal(set) var splitKeeper: URL?
+    public var id: URL { splitKeeper == nil ? files[0].url : files[1].url }
+    init(kind: Kind, title: String, files: [FileItem], copyProtection: Duplicates.Protection? = nil, splitKeeper: URL? = nil) {
+        self.splitKeeper = splitKeeper
         self.kind = kind
         self.title = title
         self.files = files
@@ -105,10 +107,11 @@ public struct Report: Sendable {
         result.photoDetails = photoDetails.filter { !rules.contains($0.key) }
         result.groups = groups.compactMap { group in
             let remaining = group.files.filter(kept)
+            if let keeper = group.splitKeeper, remaining.first?.url != keeper { return nil }
             let comparing = group.kind == .copies || group.kind == .similar
             guard remaining.count >= (comparing ? 2 : 1) else { return nil }
             return Group(kind: group.kind, title: comparing ? remaining[0].url.lastPathComponent : group.title,
-                         files: remaining, copyProtection: group.copyProtection)
+                         files: remaining, copyProtection: group.copyProtection, splitKeeper: group.splitKeeper)
         }
         return result
     }

@@ -58,6 +58,7 @@ final class CareFileSession: Identifiable {
     @ObservationIgnored private var indexed = 0
     @ObservationIgnored private var restoring = true
     @ObservationIgnored private var worker: Task<Void, Never>?
+    private(set) var closing = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var labels = [URL: CareLabels]()
     var ready: Bool { !stopped && applied == filter }
@@ -160,12 +161,31 @@ final class CareFileSession: Identifiable {
         return task
     }
 
+    func close() {
+        closing = true
+        stop()
+    }
+
     func stop() {
         stopped = true
         worker?.cancel()
     }
 
-    func waitForWorker() async { await worker?.value; await writing?.value }
+    func waitForWorker() async {
+        await worker?.value
+        #if DEBUG
+        workerJoined = .now
+        #endif
+        await writing?.value
+        #if DEBUG
+        draftJoined = .now
+        #endif
+    }
+
+    #if DEBUG
+    @ObservationIgnored private(set) var workerJoined: ContinuousClock.Instant?
+    @ObservationIgnored private(set) var draftJoined: ContinuousClock.Instant?
+    #endif
 
     var currentPosition: CareDraft.Position {
         .init(category: filter.category, search: filter.search, sort: filter.order.rawValue,
@@ -324,7 +344,7 @@ struct CareFileReview: View {
             HStack {
                 Text("Review cleanup files").font(.title2.bold())
                 Spacer()
-                if !review.ready && !review.matches.isEmpty && !workspace.stoppingSmartScan && issue == nil {
+                if !review.closing && !review.ready && !review.matches.isEmpty && !workspace.stoppingSmartScan && issue == nil {
                     Label("Updating results…", systemImage: "arrow.triangle.2.circlepath")
                         .foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)
                 }
@@ -334,7 +354,7 @@ struct CareFileReview: View {
             }
             if review.date == nil {
                 HStack {
-                    Text(workspace.stoppingSmartScan ? "Stopping safely… Keeping your early marks in memory." : workspace.recheckingPreview ? "Rechecking marked files…"
+                    Text(review.closing ? "Closing review… Finishing pending edits." : workspace.stoppingSmartScan ? "Stopping safely… Keeping your early marks in memory." : workspace.recheckingPreview ? "Rechecking marked files…"
                         : workspace.scanControl == .pausing ? "Pausing at the next checkpoint…"
                         : workspace.deepPaused ? "Scan paused. Resume after closing this review."
                         : "Scanning · Close keeps your marks and lets the scan continue.")
@@ -394,14 +414,17 @@ struct CareFileReview: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(review.date == nil ? "Close Review" : "Keep Selection") {
+                Button(review.closing ? "Closing…" : review.date == nil ? "Close Review" : "Keep Selection") {
+                    #if DEBUG
+                    workspace.closePressed = .now
+                    #endif
                     if review.hiddenCount > 0 { confirmHidden = true } else { keepSelection() }
                 }.buttonStyle(.borderedProminent).disabled(!ready)
             }
         }
         .frame(width: 742, height: 498).padding(20)
         .interactiveDismissDisabled()
-        .disabled(saving)
+        .disabled(saving || review.closing)
         .alert(previous == nil ? "Save this review for seven days?" : "Replace the saved Smart Care review?",
                isPresented: $confirmingSave) {
             Button("Cancel", role: .cancel) {}

@@ -1,0 +1,80 @@
+import Foundation
+
+/// Review hints only. Each selected identity is bound to the keeper that was actually reviewed.
+public struct DuplicateDraft: Codable, Sendable {
+    public static let limit = 512
+    struct Pair: Codable, Sendable {
+        let url, keeper: URL
+        let stamp, retained: Stamp
+        let bytes: Int64
+    }
+    let started: Date
+    let query: DuplicateIndex.Query
+    let page: Int
+    private var pairs: [Pair]
+    public var count: Int { pairs.count }
+    public var picks: [URL: Int64] { Dictionary(pairs.map { ($0.url,$0.bytes) }, uniquingKeysWith: { a,_ in a }) }
+
+    public init(report: Report, selected: Set<URL>, prior: Self? = nil) throws {
+        guard let index = report.duplicateIndex, index.complete, selected.count <= Self.limit else {
+            throw SpaceInventory.Failure.selection
+        }
+        started = index.started
+        page = index.page
+        query = index.query
+        let shown = Set(report.groups.flatMap(\.files).map(\.url))
+        pairs = []
+        if let prior, prior.started == index.started {
+            pairs = prior.pairs.filter { selected.contains($0.url) && !shown.contains($0.url) }
+        }
+        for group in report.groups {
+            let marked = group.files.filter { selected.contains($0.url) }
+            if marked.isEmpty { continue }
+            guard group.copyProtection == nil, let keep = group.files.first(where: { !selected.contains($0.url) }),
+                  group.splitKeeper == nil || group.splitKeeper == keep.url else { throw SpaceInventory.Failure.selection }
+            for item in marked {
+                pairs.append(Pair(url: item.url, keeper: keep.url, stamp: item.stamp, retained: keep.stamp, bytes: item.allocated))
+            }
+        }
+        guard pairs.count == selected.count, Set(pairs.map(\.url)) == selected,
+              selected.isDisjoint(with: pairs.map(\.keeper)) else { throw SpaceInventory.Failure.selection }
+    }
+
+    private func validated(_ root: URL, scanner: Scanner) throws -> [(Pair, Group)] {
+        let selected = Set(pairs.map(\.url))
+        guard count <= Self.limit, selected.count == count, selected.isDisjoint(with: pairs.map(\.keeper)),
+              scanner.permitsExplorerFolder(root) else { throw SpaceInventory.Failure.selection }
+        func item(_ url: URL, _ stamp: Stamp) -> FileItem? {
+            guard url.isFileURL, url.pathComponents.starts(with: root.pathComponents),
+                  !url.pathComponents.contains(".."), !url.path.contains("\0"),
+                  scanner.permitsExplorerFolder(url.deletingLastPathComponent()),
+                  let file = FileItem.capture(url), file.stamp == stamp, scanner.permitsExplorer(file) else { return nil }
+            return file
+        }
+        return try pairs.compactMap { pair in
+            try CarePacing.checkpoint()
+            guard let file = item(pair.url, pair.stamp), file.allocated == pair.bytes,
+                  let keep = item(pair.keeper, pair.retained), try Duplicates.identical(file, keep)
+            else { return nil }
+            return (pair, Group(kind: .copies, title: file.url.lastPathComponent, files: [keep,file]))
+        }
+    }
+
+    func rechecked(_ root: URL, scanner: Scanner) throws -> Self {
+        var draft = self
+        draft.pairs = try validated(root, scanner: scanner).map { $0.0 }
+        return draft
+    }
+
+    public func review(_ report: Report, scanner: Scanner) throws -> TrashPlan {
+        guard case .duplicates(let root) = report.scope, report.home == scanner.home,
+              report.duplicateIndex?.started == started, let stamp = report.folders.first?.stamp,
+              directoryInfo(root).map(Stamp.init) == stamp else { throw SpaceInventory.Failure.changed }
+        var all = report
+        all.groups = try validated(root, scanner: scanner).map { $0.1 }
+        try Task.checkCancellation()
+        guard all.groups.count == count, let plan = TrashPlan(report: all, selection: Set(picks.keys))
+        else { throw SpaceInventory.Failure.selection }
+        return plan
+    }
+}

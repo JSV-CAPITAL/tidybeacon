@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.62.0
+## What’s new in 0.63.0
 
-- **Smart Care** isolates result rows from unrelated changes and prepares two pages ahead.
-- **Duplicates** can save a local folder index, resume after restart and reuse unchanged fingerprints.
-- **Cloud Cleanup** searches across saved pages, ranks account growth and rechecks selected downloads for review.
+- **Smart Care** acknowledges Close while pending draft writes finish and keeps Pause independent of changing results.
+- **Duplicates** automatically continues saved scans, splits large groups around a protected copy and lets you save marks across pages.
+- **Cloud Cleanup** shows storage by folder and ranks eligible downloads against your recovery goal.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.62.0
+## Getting around in 0.63.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -257,6 +257,8 @@ TidyBeacon samples the preferred available Wi-Fi or Ethernet adapter every two s
 The network path status comes from macOS. A connected path does not guarantee internet access. Pauses, unsupported adapters, adapter switches and counter resets can leave gaps. Session totals include measured intervals only and reset when TidyBeacon quits.
 
 ## Cloud Cleanup
+
+Open **Folder Map** in a saved inventory to explore folders and compare local storage, protected items and online files. Growth needs comparable measurements. Rank eligible downloads against your remaining goal and review each proposed action. For a provider-managed file, measure before using Finder and verify afterwards. Other activity can affect the measured change in free space.
 
 **Saved Inventory** is optional and separate from selection drafts. Start or continue to index up to 2,000 new entries per pass. Large folders can require rereading names. Each committed pass survives a restart. Review 100 files per page and continue checking up to 128 eligible local files per comparison pass. Refresh Metadata walks the roots again and reuses unchanged fingerprints. Matches require a byte comparison. The last completed account totals help show changes. Treat partial results and skipped paths as gaps.
 
@@ -591,11 +593,11 @@ If a comparison is incomplete, open **Why some copies couldn’t be checked**. F
 
 ### Saved duplicate scans
 
-**Start or Resume Saved Scan** is optional. Choose the same local folder after relaunch. **Replace Scan** changes folders and **Refresh Files** walks the current folder again. Each completed pass saves a cursor, paths, identity metadata, sizes and fingerprints in a private local index. It expires after seven days on access. **Forget** clears it earlier. No selections or approvals are saved. The regular scan needs no saved index.
+**Start or Resume Saved Scan** is optional. Choose the same local folder after relaunch. **Replace Scan** changes folders and **Refresh Files** walks the current folder again. Each completed pass saves a cursor, paths, identity metadata, sizes and fingerprints in a private local index. It expires after seven days on access. **Forget** clears it earlier. You can separately save up to 512 marks and your current filters and page until the index expires. Restore rechecks marks. Refresh or replacement clears the draft. Approval is never saved. The regular scan needs no saved index.
 
-A pass checks up to 2,000 entries and fingerprints up to 128 same-size candidates. Reopening a large directory can require rereading its prefix. A changed cursor requires a refresh. Refresh can reuse fingerprints of unchanged files. Only eligible personal documents, media and supported archives under the home folder are indexed. Packages, managed storage, repositories, external volumes and online-only files stay out.
+Passes continue automatically until completion, interruption or a coverage limit. Each pass checks up to 2,000 entries and fingerprints up to 128 same-size candidates. Reopening a large directory can require rereading its prefix. A changed cursor requires a refresh. Refresh can reuse fingerprints of unchanged files. Only eligible personal documents, media and supported archives under the home folder are indexed. Packages, managed storage, repositories, external volumes and online-only files stay out.
 
-After indexing, review eight candidate groups per page in descending order of allocated bytes less the largest copy. Your choice of keeper and actual space recovered can differ from this estimate. Groups over 128 files stay out and are counted separately. Each page requires fresh comparisons. Resolve marks before switching pages. Search and Smart Select apply to the current page. Stale groups require a refresh. Review and confirm every move to Trash.
+Search and filter the entire index. Review eight groups per page. Large groups show up to 127 other files alongside the same protected keeper in each section. Smart Select applies to the displayed page. Marks persist across pages and filters. Review hidden marks before proceeding. TidyBeacon checks content, metadata and retained copies again before moving confirmed files to Trash. Refresh stale results.
 
 In **Duplicates**, choose **Keep** and then **Oldest copy**, **Newest copy** or **Prefer folder…**. The same preference is available in **Smart Scan → Scan Options → File locations**. A preferred folder includes subfolders and never expands the scan. The oldest copy there wins, falling back to the oldest overall. Each suggestion explains the choice. Changes apply on the next Smart Scan. **Smart Select** chooses extra copies in visible groups and leaves existing choices alone. A search matches whole groups, including copies whose names differ. Ties use the first path in alphabetical order. Open a group to preview a file with Quick Look. **Keep Only** retains that file and selects every other member of its group. **Clear All** also clears hidden selections. The estimate excludes the retained copy.
 
