@@ -50,6 +50,8 @@ import os
                     unlocked: ContinuousClock.Instant) throws {
             guard let time = exitTime.withLock({ $0 }), let clearing = clearingBusy.withLock({ $0 }),
                   released <= time, time <= clearing, clearing <= unlocked else {
+                print("Exit ordering failed", phase, "released", released, "exit", exitTime.withLock { $0 } as Any,
+                      "clear", clearingBusy.withLock { $0 } as Any, "unlocked", unlocked)
                 throw Failure.incorrectResult
             }
             print("Exit phase=\(phase) clickToExit=\(time-click) releaseToExit=\(time-released) exitToUnlock=\(unlocked-time) " +
@@ -376,7 +378,11 @@ import os
         var acknowledged: ContinuousClock.Instant?
         var visible: ContinuousClock.Instant?
         while w.busy == .overview {
-            guard w.locked, ContinuousClock.now - request < .seconds(30) else { throw Failure.incorrectResult }
+            guard w.locked, ContinuousClock.now - request < .seconds(30) else {
+                print("Stop did not unlock", w.phase, w.count, "locked", w.locked, "paused", w.deepPaused,
+                      "stopping", w.stoppingSmartScan, "elapsed", ContinuousClock.now-request)
+                throw Failure.incorrectResult
+            }
             if w.stoppingSmartScan {
                 if acknowledged == nil { acknowledged = .now }
                 if let cancel, visible == nil, try render(host, in: cancel) != before { visible = .now }
