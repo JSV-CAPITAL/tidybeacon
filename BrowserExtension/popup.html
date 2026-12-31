@@ -41,7 +41,7 @@
       <h1>Open tabs</h1>
       <p role="status" id="tabStatus"></p>
       <section id="permission" hidden>
-        <p>Search all windows in this profile and pause selected tabs. Chrome asks for access to tab titles and addresses. They stay in this popup.</p>
+        <p>Search regular windows, pause or resume tabs and review duplicates before closing extras. Chrome asks for access to tab titles and addresses. They stay in this popup.</p>
         <button id="allow">Allow tab access</button>
       </section>
       <fieldset id="tabTools" hidden>
@@ -51,13 +51,33 @@
           <select id="filter" aria-label="Filter tabs">
             <option value="all">All tabs</option>
             <option value="duplicates">Duplicates</option>
-            <option value="inactive">Inactive 24h+</option>
+            <option value="inactive">Inactive</option>
           </select>
         </div>
+        <div class="filters">
+          <select id="tabAction" aria-label="Action">
+            <option value="pause">Pause</option>
+            <option value="resume">Resume</option>
+            <option value="close">Close extras</option>
+          </select>
+          <select id="tabGroup" aria-label="Group tabs">
+            <option value="none">No grouping</option>
+            <option value="site">Website</option>
+            <option value="window">Window</option>
+          </select>
+          <label id="idleLabel" hidden><input id="idleHours" aria-label="Minimum inactive hours" type="number" min="1" max="8760" step="1" value="24">h</label>
+        </div>
+        <small id="tabHealth"></small>
         <p id="tabCount" role="status"></p>
         <ol id="tabList" aria-label="Matching tabs"></ol>
-        <label id="warning"><input type="checkbox" id="saved" disabled>I’ve saved my work. Paused tabs reload when opened and can lose unsaved changes.</label>
+        <label id="warning"><input type="checkbox" id="saved" disabled><span id="tabWarning">I’ve saved my work.</span></label>
         <button id="pause" aria-describedby="warning" disabled>Pause selected tabs</button>
+        <section id="closeReview" hidden>
+          <strong>Review duplicate tabs</strong>
+          <p>Identical addresses may have different unsaved work. Changes to a tab or keeper can prevent closing.</p>
+          <ol id="closeRows"></ol>
+          <div><button id="backTabs">Back</button><button id="closeConfirmed">Confirm close</button></div>
+        </section>
       </fieldset>
       <div id="controls" hidden>
         <button id="refresh">Refresh</button>

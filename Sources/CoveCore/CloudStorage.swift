@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
 
-public struct CloudFile: Identifiable, Hashable, Sendable {
-    public enum Status: Sendable { case downloaded, cloudOnly, uncertain }
+public struct CloudFile: Identifiable, Hashable, Sendable, Codable {
+    public enum Status: Sendable, Codable { case downloaded, cloudOnly, uncertain }
     public var id: URL { url }
     public let url: URL
     public let account: CloudAccount
@@ -17,7 +17,7 @@ public struct CloudFile: Identifiable, Hashable, Sendable {
         complete && !pinned && allocated > 0 && (canRelease || provider != .iCloud)
     }
     public var canRelease: Bool { provider == .iCloud && status == .downloaded }
-    fileprivate let stamp: Stamp
+    let stamp: Stamp
 }
 
 public struct CloudReceipt: Sendable {
@@ -56,7 +56,7 @@ public struct CloudStorage: Sendable {
         self.evict = evict
     }
 
-    private enum CloudError: LocalizedError {
+    enum CloudError: LocalizedError {
         case unavailable, unconfirmed, unsafeRead
         var errorDescription: String? {
             switch self {
@@ -108,7 +108,7 @@ public struct CloudStorage: Sendable {
         return .downloaded
     }
 
-    private func safeFolder(_ folder: URL, under root: URL) -> dev_t? {
+    func safeFolder(_ folder: URL, under root: URL) -> dev_t? {
         guard folder.isFileURL, (folder.host() ?? "").isEmpty, folder.query() == nil, folder.fragment() == nil,
               folder.pathComponents.starts(with: root.pathComponents), !folder.pathComponents.contains(".."),
               let base = metadata(root) else { return nil }
@@ -129,7 +129,7 @@ public struct CloudStorage: Sendable {
         }
     }
 
-    private func inspect(_ url: URL, info: stat, account: CloudAccount) -> CloudFile? {
+    func inspect(_ url: URL, info: stat, account: CloudAccount) -> CloudFile? {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_uid == getuid(),
               info.st_blocks >= 0, info.st_blocks <= Int64.max / 512,
               info.st_nlink == 1, info.st_flags & UInt32(UF_HIDDEN | UF_IMMUTABLE | SF_IMMUTABLE) == 0,
@@ -150,7 +150,7 @@ public struct CloudStorage: Sendable {
                          status: state, pinned: pinned, complete: complete, stamp: Stamp(info))
     }
 
-    private func locations(_ folder: URL?, ignoring ignored: IgnoreList, skipped: inout Int) throws -> [(URL, CloudProvider)] {
+    func locations(_ folder: URL?, ignoring ignored: IgnoreList, skipped: inout Int) throws -> [(URL, CloudProvider)] {
         if let folder {
             if folder.pathComponents.starts(with: root.pathComponents) { return [(root, .iCloud)] }
             guard let providers, folder.pathComponents.starts(with: providers.pathComponents),

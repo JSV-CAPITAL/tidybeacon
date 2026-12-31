@@ -36,84 +36,6 @@ public struct PhotoPage: Sendable {
 
 // The database and its undo journal belong only to this review. Empty filenames give
 // SQLite a private temporary file that disappears on close. Never store original bytes.
-private final class PhotoDatabase {
-    enum Problem: LocalizedError {
-        case storage
-        var errorDescription: String? {
-            "Couldn’t read or write the temporary Photos index. Check free space and rescan."
-        }
-    }
-    private let db: OpaquePointer
-
-    init() throws {
-        var pointer: OpaquePointer?
-        guard sqlite3_open("", &pointer) == SQLITE_OK, let pointer else {
-            sqlite3_close(pointer)
-            throw Problem.storage
-        }
-        db = pointer
-        try run("""
-            PRAGMA temp_store=FILE;
-            PRAGMA cache_size=-2048;
-            CREATE TABLE anchors (gid INTEGER PRIMARY KEY, n INTEGER, aspect REAL, hash INTEGER, pixels BLOB);
-            CREATE TABLE bands (band INTEGER, gid INTEGER, PRIMARY KEY (band, gid)) WITHOUT ROWID;
-            CREATE INDEX by_group ON bands(gid);
-            CREATE TABLE photos (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, key BLOB UNIQUE, gid INTEGER, info BLOB, screen INTEGER,
-                                 created REAL, bytes INTEGER, state INTEGER, digest BLOB, exact INTEGER, attempt INTEGER);
-            CREATE INDEX by_anchor ON photos(gid);
-            CREATE INDEX originals ON photos(gid, digest);
-            CREATE INDEX schedule ON photos(state, attempt);
-            CREATE INDEX copies ON photos(exact);
-            """)
-        sqlite3_progress_handler(db, 1024, { _ in Task.isCancelled ? 1 : 0 }, nil)
-    }
-
-    deinit { sqlite3_close(db) }
-
-    private func check(_ code: Int32) throws {
-        if code == SQLITE_INTERRUPT { throw CancellationError() }
-        guard code == SQLITE_OK else { throw Problem.storage }
-    }
-
-    func run(_ sql: String) throws { try check(sqlite3_exec(db, sql, nil, nil, nil)) }
-
-    enum Value { case text(String), blob(Data) }
-    struct Record {
-        let pointer: OpaquePointer
-        func integer(_ column: Int32) -> Int { Int(sqlite3_column_int64(pointer, column)) }
-        func real(_ column: Int32) -> Double { sqlite3_column_double(pointer, column) }
-        func data(_ column: Int32) -> Data? {
-            guard let bytes = sqlite3_column_blob(pointer, column) else { return nil }
-            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(pointer, column)))
-        }
-    }
-
-    func rows(_ sql: String, _ values: [Value] = [], visit: (Record) throws -> Bool = { _ in true }) throws {
-        var statement: OpaquePointer?
-        try check(sqlite3_prepare_v2(db, sql, -1, &statement, nil))
-        guard let statement else { throw Problem.storage }
-        defer { sqlite3_finalize(statement) }
-        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (offset, value) in values.enumerated() {
-            let i = Int32(offset + 1)
-            switch value {
-            case .text(let text):
-                try check(sqlite3_bind_text(statement, i, text, -1, copy))
-            case .blob(let data):
-                try data.withUnsafeBytes {
-                    try check(sqlite3_bind_blob(statement, i, $0.baseAddress, Int32($0.count), copy))
-                }
-            }
-        }
-        while true {
-            let code = sqlite3_step(statement)
-            if code == SQLITE_DONE { break }
-            guard code == SQLITE_ROW else { try check(code); throw Problem.storage }
-            if try !visit(Record(pointer: statement)) { break }
-        }
-    }
-}
-
 actor PhotoIndex {
     typealias Item = PhotoLibrary.Item
     typealias State = PhotoOriginals.State
@@ -144,9 +66,9 @@ actor PhotoIndex {
         let candidate: PhotoCandidate
         let item: Item
 
-        init(_ record: PhotoDatabase.Record) throws {
+        init(_ record: ReviewDatabase.Record) throws {
             guard let data = record.data(2), let state = State(rawValue: record.integer(4)) else {
-                throw PhotoDatabase.Problem.storage
+                throw ReviewDatabase.Problem.storage
             }
             let info = try JSONDecoder().decode(Info.self, from: data)
             item = info.item
@@ -162,14 +84,27 @@ actor PhotoIndex {
         }
     }
 
-    private let db: PhotoDatabase
+    private let db: ReviewDatabase
     private var revision: UUID?
     private var pending: UUID?
     private var busy = false
     private var attempt = 0
     private let columns = "seq, photos.gid, info, bytes, state, digest, exact"
 
-    init() throws { db = try PhotoDatabase() }
+    init() throws {
+        db = try ReviewDatabase()
+        try db.run("""
+            CREATE TABLE anchors (gid INTEGER PRIMARY KEY, n INTEGER, aspect REAL, hash INTEGER, pixels BLOB);
+            CREATE TABLE bands (band INTEGER, gid INTEGER, PRIMARY KEY (band, gid)) WITHOUT ROWID;
+            CREATE INDEX by_group ON bands(gid);
+            CREATE TABLE photos (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, key BLOB UNIQUE, gid INTEGER, info BLOB, screen INTEGER,
+                                 created REAL, bytes INTEGER, state INTEGER, digest BLOB, exact INTEGER, attempt INTEGER);
+            CREATE INDEX by_anchor ON photos(gid);
+            CREATE INDEX originals ON photos(gid, digest);
+            CREATE INDEX schedule ON photos(state, attempt);
+            CREATE INDEX copies ON photos(exact);
+            """)
+    }
 
     // A cancellation can race delivery to Workspace. Publish the transaction only
     // when the caller returns with its new revision, otherwise undo the whole pass.
@@ -239,7 +174,7 @@ actor PhotoIndex {
                 try Task.checkCancellation()
                 guard let pixels = record.data(1), let anchor = SimilarImages.Fingerprint(
                     pixels: pixels, aspect: record.real(2), hash: UInt64(bitPattern: Int64(record.integer(3))))
-                else { throw PhotoDatabase.Problem.storage }
+                else { throw ReviewDatabase.Problem.storage }
                 if anchor.close(to: image, radius: 1) {
                     match = record.integer(0)
                     return false
@@ -334,7 +269,7 @@ actor PhotoIndex {
         try db.run("UPDATE photos SET state = \(State.unavailable.rawValue), attempt = \(attempt) WHERE seq = \(row.seq)")
     }
 
-    private func rows(_ predicate: String, _ bindings: [PhotoDatabase.Value] = [], ranked: Bool = false) throws -> [Row] {
+    private func rows(_ predicate: String, _ bindings: [ReviewDatabase.Value] = [], ranked: Bool = false) throws -> [Row] {
         var result = [Row]()
         let projection = ranked ? columns + ", potential" : columns
         try db.rows("SELECT \(projection) FROM photos " + predicate, bindings) {
@@ -361,7 +296,7 @@ actor PhotoIndex {
                 oversized: row.integer(6), unavailable: row.integer(7), pending: row.integer(8))
             return false
         }
-        guard let result else { throw PhotoDatabase.Problem.storage }
+        guard let result else { throw ReviewDatabase.Problem.storage }
         return result
     }
 

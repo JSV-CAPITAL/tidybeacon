@@ -42,6 +42,17 @@ final class CareFileSession: Identifiable {
     private(set) var hiddenCount = 0
     var page = 0
     var top: URL?
+    #if DEBUG
+    @ObservationIgnored private(set) var lastPageAction: ContinuousClock.Instant?
+    #endif
+    func turnPage(_ delta: Int) {
+        guard ready, (0..<pages).contains(page + delta) else { return }
+        page += delta
+        top = visible.first?.id
+        #if DEBUG
+        lastPageAction = .now
+        #endif
+    }
     private var applied: CareReviewIndex.Filter?
     @ObservationIgnored private var index: CareReviewIndex?
     @ObservationIgnored private var indexed = 0
@@ -86,7 +97,7 @@ final class CareFileSession: Identifiable {
         let last = min(matches.count, (page + 2) * size)
         let start = date
         let next = await CareLabels.prepare(matches[first..<last], using: labels)
-        guard !Task.isCancelled, start == date, ready else { return }
+        guard !Task.isCancelled, !stopped, start == date, ready else { return }
         labels = next
     }
 
@@ -206,6 +217,19 @@ final class CareFileSession: Identifiable {
     }
 }
 
+// A scroll anchor change must not invalidate filters, totals and the entire sheet.
+private struct AnchoredRows<Rows: View>: View {
+    @Bindable var review: CareFileSession
+    let workspace: Workspace
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        ScrollView { rows() }
+            .scrollPosition(id: $review.top, anchor: .top)
+            .onChange(of: review.top) { workspace.interactingWithPreview() }
+    }
+}
+
 private extension CareReviewIndex.Order {
     var title: String {
         switch self {
@@ -301,15 +325,14 @@ struct CareFileReview: View {
                     ContentUnavailableView("No matches", systemImage: "magnifyingglass",
                                            description: Text("Try a different search or reset the filters. Your marks are preserved."))
                 } else {
-                    ScrollView {
+                    AnchoredRows(review: review, workspace: workspace) {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(review.visible) { row in
                                 resultRow(row).disabled(!ready).overlay(alignment: .bottom) { Divider() }
                             }
                         }.scrollTargetLayout()
                     }
-                    .scrollPosition(id: $review.top, anchor: .top)
-                    .onChange(of: review.top) { workspace.interactingWithPreview() }
+
                 }
                 totals
             } else {
@@ -427,8 +450,7 @@ struct CareFileReview: View {
     private func changePage(_ delta: Int) {
         guard ready else { return }
         workspace.interactingWithPreview()
-        review.page = min(max(review.page + delta, 0), review.pages - 1)
-        review.top = review.visible.first?.id
+        review.turnPage(delta)
     }
 
     private func resultRow(_ row: CareReviewIndex.Row) -> some View {
@@ -480,7 +502,7 @@ struct CareFileReview: View {
         do {
             issue = nil
             workspace.interactingWithPreview()
-            if !request.filter.search.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+            if !request.filter.search.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
             repeat {
                 try Task.checkCancellation()
                 try await review.refresh(request.filter, rules: workspace.ignored)

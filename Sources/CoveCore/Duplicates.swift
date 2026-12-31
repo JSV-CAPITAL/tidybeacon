@@ -156,6 +156,16 @@ public enum Duplicates {
         }, skipped)
     }
 
+    static func fingerprint(_ item: FileItem) throws -> Data {
+        try withFile(item) { handle, _ in
+            var hash = SHA256()
+            for offset in stride(from: 0, to: item.size, by: chunkSize) {
+                try autoreleasepool { hash.update(data: try chunk(item, handle, offset)) }
+            }
+            return Data(hash.finalize())
+        }
+    }
+
     public static func identical(_ a: FileItem, _ b: FileItem) throws -> Bool {
         do { return try sameBytes(a, b, checkMetadata: true) }
         catch is Unreadable { return false }

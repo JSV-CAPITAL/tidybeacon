@@ -114,7 +114,20 @@ final class Workspace {
         get { photoReview != nil }
         set { if !newValue { photoReview = nil } }
     }
-    var cloudReport: CloudReport? { didSet { restoredCloud = nil } }
+    var cloudInventory: CloudInventory?
+    func indexCloud(_ action: CloudInventory.Action, page: Int = 0, copies: Bool = false) {
+        guard !locked, rulesAreCurrent() else { return }
+        runScan(.cloud) { [cloud, home = maintenance.home] scanner, progress in
+            try cloud.inventory(home: home, ignoring: scanner.ignored, action: action,
+                                page: page, copiesOnly: copies, progress: progress)
+        } receive: {
+            guard self.rulesAreCurrent() else { self.cloudInventory = nil; return }
+            self.cloudInventory = $0
+            self.maintenance.refreshGoal()
+        }
+    }
+
+    var cloudReport: CloudReport? { didSet { restoredCloud = nil; cloudInventory = nil } }
     var restoredCloud: CloudDraft?
     var cloudDraft: CloudDraft?
     private(set) var savingCloudDraft = false
@@ -1189,6 +1202,8 @@ final class Workspace {
                 // FIFO delivery keeps a late count from replacing the next phase.
                 DispatchQueue.main.async { [self] in
                     guard self.token == id, !self.recheckingPreview, !self.stoppingSmartScan else { return }
+                    // The sheet has its own status. Suppress intermediate redraws underneath it.
+                    if self.careFiles != nil, self.phase == phase, self.count > 0, count > self.count { return }
                     if self.phase != phase { self.phase = phase }
                     if self.count != count { self.count = count }
                 }
@@ -1238,7 +1253,7 @@ final class Workspace {
             return
         }
         let budget = deepControl?.previewBudget() ?? (pages: 8, delayMS: 8)
-        let deadline = ContinuousClock.now + .milliseconds(2)
+        let deadline = ContinuousClock.now + .milliseconds(careFiles == nil ? 2 : 1)
         let visible = careFiles?.filter.category.map { Set([$0]) }
             ?? Set(previewGroups.filter { $0.expanded && $0.onScreen }.map(\.id))
         for _ in 0..<budget.pages {

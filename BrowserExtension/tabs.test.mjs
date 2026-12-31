@@ -123,3 +123,59 @@ test("a replacement needs Chrome's old-to-new ID event and matching URL and wind
     assert.equal(listeners.size, 0);
   }
 });
+
+import { closeDuplicates, resumeTabs } from "./tabs.mjs";
+
+test("thresholds and grouping keep idle time separate from tab age", () => {
+  const open = [tab(1, {windowId: 9}), tab(2, {lastAccessed: now - 6 * 3600000, url: "https://a.test/"}), tab(3, {windowId: 9})];
+  assert.deepEqual(tabRows(open, "inactive", "", now, 6, "site").map(r => r.tab.id), [2,1,3]);
+  assert.deepEqual(tabRows(open, "all", "", now, 24, "window").map(r => r.tab.id), [1,3,2]);
+  for (const limit of [NaN, 0, -5, 2.2, 8761]) assert.deepEqual(tabRows(open, "inactive", "", now, limit), []);
+});
+
+function closeRows(open) {
+  return tabRows(open, "duplicates", "", now, 24, "none", "close");
+}
+
+test("explicit confirmation, active keeper, exact URL and a fresh snapshot before every close", async () => {
+  let open = [tab(1), tab(2,{active:true}), tab(3), tab(4,{url:"https://example.test/plan#new"})];
+  const rows = closeRows(open);
+  assert.equal(rows[1].explanation, "Active");
+  const targets = rows.filter(r => !r.reason);
+  assert.deepEqual(targets.map(r => r.tab.id), [1,3]);
+  const removed = [];
+  const api = {query:async () => open, remove:async id => {
+    removed.push(id);
+    open = open.filter(t => t.id !== id).map(t => t.id === 3 ? {...t, pinned:true} : t);
+  }};
+  assert.equal(await closeDuplicates(api, targets), 0);
+  assert.equal(await closeDuplicates(api, rows, true), 0);
+  assert.deepEqual(removed, []);
+  assert.equal(await closeDuplicates(api, targets, true), 1);
+  assert.deepEqual(removed, [1]);
+});
+
+test("changed keeper, changed target and protected tabs are never closed", async () => {
+  const original = [tab(1,{lastAccessed:now}),tab(2)];
+  const review = closeRows(original).filter(r => !r.reason);
+  assert.equal(review.length, 1);
+  const removed = [];
+  for (const change of [{id:99},{windowId:8},{lastAccessed:now-10},{pendingUrl:"about:blank"},
+    {url:"https://other.test/"},{title:"Edited"},{discarded:true},{active:true},{pinned:true},
+    {highlighted:true},{audible:true},{incognito:true},{autoDiscardable:false},{status:"loading"}]) {
+    for (const index of [0,1]) {
+      const open = original.map((t,i) => i === index ? {...t,...change} : t);
+      assert.equal(await closeDuplicates({query:async () => open, remove:async id => removed.push(id)},review,true),0);
+    }
+  }
+  assert.deepEqual(removed, []);
+});
+
+test("resume reloads only unchanged eligible paused tabs and confirms the returned state", async () => {
+  const open = [1,2,3,4,5].map(id => tab(id,{discarded:true,status:id === 1 ? "unloaded" : "complete"}));
+  const calls = [];
+  const api = {get: async id => ({...open[id-1], pinned:id === 2, audible:id === 3,
+    active:id === 4, discarded:id !== 1 || !calls.includes(id)}), reload: async id => calls.push(id)};
+  assert.equal(await resumeTabs(api, [...open,open[0]]), 1);
+  assert.deepEqual(calls,[1,5]);
+});

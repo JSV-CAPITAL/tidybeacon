@@ -1,0 +1,241 @@
+import os
+import Darwin
+import Foundation
+
+/// Persistent, inspection-only index. Results never supply a cleanup request.
+public struct CloudInventory: Sendable {
+    public enum Action: Sendable { case resume, refresh, compare, page, forget }
+    public struct Account: Sendable, Identifiable {
+        public let id: String
+        public let local: Int64
+        public let previous: Int64?
+        public let previousDate: Date?
+    }
+    public struct Row: Sendable, Identifiable {
+        public let file: CloudFile
+        public let peer: URL?
+        public var id: URL { file.url }
+    }
+    public let accounts: [Account]
+    public let rows: [Row]
+    public let examined, skipped, folders, candidates, compared, failed, pairs, reused: Int
+    public let page, count: Int
+    public let copiesOnly: Bool
+    public let started: Date
+    public var last: Int { max(0, count - 1) / 100 }
+}
+
+extension CloudStorage {
+    // No provider reads for clearing saved state. Never persist approvals or file contents.
+    public func inventory(home: URL, ignoring rules: IgnoreList, action: CloudInventory.Action,
+                          page: Int = 0, copiesOnly: Bool = false, limit: Int = 2000, now: Date = .now,
+                          progress: @Sendable (String, Int) -> Void = { _,_ in }) throws -> CloudInventory? {
+        let db = try SupportFile(home: home, filename: "CloudInventory.sqlite").reviewDatabase()
+        try db.run("""
+            PRAGMA max_page_count=131072;
+            PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS session(start INTEGER, gaps INTEGER, rules BLOB, finished INTEGER);
+            CREATE TABLE IF NOT EXISTS dirs(path TEXT PRIMARY KEY, root TEXT, done INTEGER);
+            CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, root TEXT, data BLOB, bytes INTEGER,
+                size INTEGER, seen INTEGER, digest BLOB, checked INTEGER, peer TEXT, reused INTEGER);
+            CREATE INDEX IF NOT EXISTS sizes ON files(seen,size,path);
+            CREATE INDEX IF NOT EXISTS hashes ON files(digest,seen);
+            CREATE INDEX IF NOT EXISTS waiting ON files(seen,checked);
+            CREATE TABLE IF NOT EXISTS omitted(path TEXT PRIMARY KEY);
+            CREATE INDEX IF NOT EXISTS work ON dirs(done);
+            CREATE TABLE IF NOT EXISTS history(root TEXT, time INTEGER, bytes INTEGER);
+            CREATE INDEX IF NOT EXISTS recent ON history(root,time);
+            BEGIN IMMEDIATE;
+            """)
+        defer { try? db.run("ROLLBACK") }
+        let clock = Int(now.timeIntervalSince1970)
+        let clear = "DELETE FROM session; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM files; DELETE FROM history;"
+        if action == .forget {
+            try db.run(clear + " COMMIT")
+            return nil
+        }
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let old = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
+        guard old >= 0, setiopolicy_np(policy, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0 else {
+            throw CloudError.unsafeRead
+        }
+        defer { _ = setiopolicy_np(policy, IOPOL_SCOPE_THREAD, old) }
+        guard getiopolicy_np(policy, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF else { throw CloudError.unsafeRead }
+        var gaps = 0
+        let bases = try locations(nil, ignoring: rules, skipped: &gaps)
+        let roots = Dictionary(bases.map { ($0.0.path, CloudAccount(root: $0.0, provider: $0.1)) }, uniquingKeysWith: { a,_ in a })
+        let scope = try JSONEncoder().encode([rules.paths, roots.keys.sorted()])
+        var start = 0
+        var previousScope: Data?
+        var finished = false
+        try db.rows("SELECT * FROM session") { row in
+            start = row.integer(0)
+            previousScope = row.data(2)
+            finished = row.integer(3) != 0
+            return false
+        }
+        if start <= clock - 604800 || start > clock || previousScope != scope {
+            try db.run(clear)
+            start = 0
+        }
+        try db.run("DELETE FROM history WHERE time <= \(clock - 604800)")
+        let reset = start == 0 || action == .refresh
+        if reset {
+            // Don't carry stale records through a second interrupted refresh.
+            try db.run("DELETE FROM files WHERE seen=0; UPDATE files SET seen=0, checked=0, peer=NULL,reused=0; DELETE FROM omitted; DELETE FROM dirs; DELETE FROM session")
+            start = clock
+            finished = false
+            try db.rows("INSERT INTO session VALUES(\(clock),\(gaps),?,0)", [.blob(scope)])
+            for key in roots.keys {
+                try db.rows("INSERT INTO dirs VALUES(?,?,0)", [.text(key), .text(key)])
+            }
+        }
+        func scalar(_ sql: String, _ args: [ReviewDatabase.Value] = []) throws -> Int {
+            var value = 0
+            try db.rows(sql, args) { value = $0.integer(0); return false }
+            return value
+        }
+        let budget = min(10000, max(1, limit))
+        if !finished && (reset || action == .resume) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            var visited = 0
+            var missed = 0
+            while visited < budget {
+                try CarePacing.checkpoint()
+                var directory: (String,String)?
+                try db.rows("SELECT path,root FROM dirs WHERE done=0 LIMIT 1") {
+                    directory = ($0.text(0), $0.text(1)); return false
+                }
+                guard let (path, root) = directory else { break }
+                let dir = URL(filePath: path, directoryHint: .isDirectory)
+                let errors = OSAllocatedUnfairLock(initialState: 0)
+                let arg: [ReviewDatabase.Value] = [.text(path)]
+                visited += 1
+                guard let account = roots[root], !rules.contains(dir), !dir.pathComponents.contains(".."),
+                      let device = safeFolder(dir, under: account.root),
+                      let iterator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [],
+                            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants],
+                            errorHandler: { _, _ in errors.withLock { $0 += 1 }; return false }) else {
+                    missed += 1
+                    try db.rows("UPDATE dirs SET done=1 WHERE path=?", arg)
+                    continue
+                }
+                let local = (try? account.root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+                var ended = true
+                while let url = iterator.nextObject() as? URL {
+                    try CarePacing.checkpoint()
+                    if rules.contains(url) { continue }
+                    let key: [ReviewDatabase.Value] = [.text(url.path)]
+                    if try scalar("SELECT 1 FROM files WHERE path=? AND seen=1",key) == 1 { continue }
+                    if try scalar("SELECT 1 FROM dirs WHERE path=?",key) == 1 { continue }
+                    if try scalar("SELECT 1 FROM omitted WHERE path=?",key) == 1 { continue }
+                    visited += 1
+                    if visited.isMultiple(of: 64) { progress("Indexing cloud metadata", visited) }
+                    let info = metadata(url)
+                    if let info, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR {
+                        try db.rows("INSERT INTO dirs VALUES(?,?,0)", [.text(url.path),.text(root)])
+                    } else if let info, info.st_dev == device, let file = inspect(url, info: info, account: account) {
+                        let data = try encoder.encode(file)
+                        let size = file.suggested && local ? file.size : 0
+                        try db.rows("""
+                            INSERT INTO files VALUES(?,?,?,\(file.allocated),\(size),1,NULL,0,NULL,0)
+                            ON CONFLICT(path) DO UPDATE SET seen=1,bytes=excluded.bytes,size=excluded.size,
+                            reused=(data=excluded.data AND digest IS NOT NULL),
+                            digest=CASE WHEN data=excluded.data THEN digest END,data=excluded.data
+                            """, [.text(url.path),.text(root),.blob(data)])
+                    } else {
+                        try db.rows("INSERT INTO omitted VALUES(?)", key)
+                        missed += 1
+                    }
+                    if visited >= max(2,budget) { ended = false; break }
+                }
+                missed += errors.withLock { $0 }
+                if ended { try db.rows("UPDATE dirs SET done=1 WHERE path=?", arg) }
+            }
+            try db.run("UPDATE session SET gaps=gaps+\(missed)")
+            if try scalar("SELECT count(*) FROM dirs WHERE done=0") == 0 {
+                try db.run("DELETE FROM files WHERE seen=0; UPDATE session SET finished=1")
+                finished = true
+                if try scalar("SELECT gaps FROM session") == 0 {
+                    for root in roots.keys {
+                        try db.rows("INSERT INTO history SELECT ?,\(start),coalesce(sum(bytes),0) FROM files WHERE root=?", [.text(root),.text(root)])
+                    }
+                }
+            }
+        }
+        func decode(_ row: ReviewDatabase.Record) throws -> CloudFile {
+            guard let data = row.data(0) else { throw ReviewDatabase.Problem.storage }
+            let file = try JSONDecoder().decode(CloudFile.self, from: data)
+            guard roots[file.account.root.path] == file.account, file.url.path == row.text(1),
+                  !rules.contains(file.url), file.url.pathComponents.starts(with: file.account.root.pathComponents),
+                  !file.url.pathComponents.contains("..") else { throw ReviewDatabase.Problem.storage }
+            return file
+        }
+        func fresh(_ file: CloudFile) -> FileItem? {
+            guard file.suggested, let device = safeFolder(file.url.deletingLastPathComponent(), under: file.account.root),
+                  let info = metadata(file.url), info.st_dev == device, Stamp(info) == file.stamp,
+                  inspect(file.url, info: info, account: file.account) == file else { return nil }
+            return FileItem(file.url, info: info)
+        }
+        let candidate = "seen=1 AND size>0 AND EXISTS(SELECT 1 FROM files b WHERE b.seen=1 AND b.size=files.size AND b.path!=files.path)"
+        if action == .compare && finished {
+            for n in 0..<min(128,budget) {
+                try CarePacing.checkpoint()
+                var target: CloudFile?
+                var digest: Data?
+                try db.rows("SELECT data,path,digest FROM files WHERE checked=0 AND \(candidate) LIMIT 1") {
+                    target = try decode($0); digest = $0.data(2); return false
+                }
+                guard let target else { break }
+                progress("Checking local copies", n)
+                let path = target.url.path
+                guard let item = fresh(target), let hash = digest ?? (try? Duplicates.fingerprint(item)) else {
+                    try Task.checkCancellation()
+                    try db.rows("UPDATE files SET checked=-1,digest=NULL WHERE path=?", [.text(path)])
+                    continue
+                }
+                var peer: URL?
+                try db.rows("SELECT data,path FROM files WHERE seen=1 AND checked=1 AND digest=? AND peer IS NULL", [.blob(hash)]) {
+                    let file = try decode($0)
+                    if let other = fresh(file), try Duplicates.identical(item, other) { peer = file.url; return false }
+                    return true
+                }
+                try db.rows("UPDATE files SET checked=1,digest=? WHERE path=?", [.blob(hash),.text(path)])
+                if let peer { try db.rows("UPDATE files SET peer=? WHERE path=?", [.text(peer.path),.text(path)]) }
+            }
+        }
+        let condition = copiesOnly ? "seen=1 AND peer IS NOT NULL" : "seen=1"
+        let count = try scalar("SELECT count(*) FROM files WHERE \(condition)")
+        let number = min(max(0,page), max(0,count-1)/100)
+        var rows = [CloudInventory.Row]()
+        try db.rows("SELECT data,path,peer FROM files WHERE \(condition) ORDER BY bytes DESC,path LIMIT 100 OFFSET \(number*100)") {
+            let file = try decode($0)
+            let peer = $0.text(2)
+            rows.append(.init(file: file, peer: peer.isEmpty ? nil : URL(filePath: peer, directoryHint: .notDirectory)))
+            return true
+        }
+        var accounts = [CloudInventory.Account]()
+        for root in roots.keys.sorted() {
+            var previous: Int64?
+            var previousDate: Date?
+            try db.rows("SELECT bytes,time FROM history WHERE root=? AND time<\(start) ORDER BY time DESC LIMIT 1",[.text(root)]) {
+                previous = Int64($0.integer(0)); previousDate = Date(timeIntervalSince1970: Double($0.integer(1))); return false
+            }
+            let bytes = try scalar("SELECT sum(bytes) FROM files WHERE root=? AND seen=1",[.text(root)])
+            accounts.append(.init(id: root, local: Int64(bytes), previous: previous, previousDate: previousDate))
+        }
+        let report = try CloudInventory(accounts: accounts, rows: rows,
+            examined: scalar("SELECT count(*) FROM files WHERE seen=1"), skipped: scalar("SELECT gaps FROM session"),
+            folders: scalar("SELECT count(*) FROM dirs WHERE done=0"),
+            candidates: finished ? scalar("SELECT count(*) FROM files WHERE \(candidate)") : 0,
+            compared: scalar("SELECT count(*) FROM files WHERE seen=1 AND checked=1"),
+            failed: scalar("SELECT count(*) FROM files WHERE seen=1 AND checked=-1"),
+            pairs: scalar("SELECT count(*) FROM files WHERE seen=1 AND peer IS NOT NULL"),
+            reused: scalar("SELECT count(*) FROM files WHERE seen=1 AND reused=1"),
+            page: number, count: count, copiesOnly: copiesOnly, started: Date(timeIntervalSince1970: Double(start)))
+        try Task.checkCancellation()
+        try db.run("COMMIT")
+        return report
+    }
+}

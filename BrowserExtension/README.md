@@ -14,10 +14,11 @@ Choose **Browser Care → Allow tab access** to enable [Chrome’s optional tabs
 
 - Search titles and addresses in this profile. Choose **Show** to switch to a result.
 - **Duplicates** groups identical HTTP or HTTPS addresses across windows, including the query and fragment. Identical addresses can still have different drafts.
-- **Inactive 24h+** shows background tabs last accessed at least 24 hours ago, oldest first. This requires Chrome 121 or newer and a known access time.
-- Select individual tabs, save your work and acknowledge the warning before choosing **Pause**. Pausing leaves a tab on the tab strip and reloads it when you return. Unsaved changes can be lost. The extension cannot inspect forms. It never closes tabs or pauses them automatically.
+- Group by website or window. **Inactive** uses a minimum of 1 to 8,760 hours, initially 24. Chrome 121+ supplies access times when available.
+- Save work and check the warning before **Pause** or **Resume**. Resume reloads selected paused tabs and may use data. Counts describe observed tab states. The extension cannot measure memory saved or inspect forms.
+- **Close extras** shows a second review for exact address matches. It favors an active, then pinned, protected or recently used open copy. Ties favor the lower ID. Check each pair before confirming. Unsaved changes may be lost.
 
-Active, pinned, audible, highlighted, already paused, loading, browser, local and Chrome-protected tabs are ineligible. The list is a snapshot. Changing the filter or search or choosing **Refresh** clears selections. Each selected tab is checked again just before pausing. Chrome can still change a tab between the check and the request. Keep the popup open for the result. Check Chrome before retrying anything unconfirmed.
+Active, pinned, audible, highlighted, loading, browser, local and Chrome-protected tabs are ineligible targets. Refresh or change filters to clear selections. Before each close the extension rechecks both identities and the preferred keeper. Missing activity times block closing. Chrome can still change tabs between a check and an action. Keep the popup open and check Chrome before retrying any unconfirmed action.
 
 ## Review before clearing
 

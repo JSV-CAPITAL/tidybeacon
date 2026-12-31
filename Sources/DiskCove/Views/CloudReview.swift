@@ -4,10 +4,24 @@ import CoveCore
 struct CloudReview: View {
     let workspace: Workspace
 
+    @State private var confirmIndex = false
     var body: some View {
+        if let index = workspace.cloudInventory {
+            InventoryPanel(workspace: workspace, report: index)
+        } else { standard }
+    }
+
+    private var standard: some View {
         VStack(spacing: 8) {
             if workspace.cloudReport?.goalStart == nil {
                 HStack {
+                    Button("Saved Inventory…") { confirmIndex = true }
+                        .confirmationDialog("Index recognized cloud folders on this Mac?", isPresented: $confirmIndex, titleVisibility: .visible) {
+                            Button("Start or Continue") { workspace.indexCloud(.resume) }
+                            Button("Clear Saved Inventory", role: .destructive) { workspace.indexCloud(.forget) }
+                        } message: {
+                            Text("Stores local paths, metadata, account totals and optional comparison fingerprints. The index expires after seven days on next access. Each pass commits separately. No original contents or approvals are saved.")
+                        }
                     if let draft = workspace.cloudDraft {
                         Button("Recheck Draft (\(draft.count))") { workspace.scanCloud(draft.folder, restoring: draft) }
                             .help(draft.folder?.path ?? "All cloud folders")
@@ -477,5 +491,97 @@ private struct CloudFiles: View {
             IgnoreButton(workspace: workspace, url: file.url)
             RevealButton(url: file.url)
         }.padding(.horizontal, 16).frame(height: 60)
+    }
+}
+
+private struct InventoryPanel: View {
+    let workspace: Workspace
+    let report: CloudInventory
+    @State private var forget = false
+    @State private var verification: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Saved cloud inventory", systemImage: "icloud").font(.title2.bold())
+                Spacer()
+                Button("Close") { workspace.cloudInventory = nil }
+                Button("Forget…") { forget = true }
+                    .confirmationDialog("Clear the local index and account history? Cloud files stay in place.",
+                                        isPresented: $forget, titleVisibility: .visible) {
+                        Button("Clear Inventory", role: .destructive) { workspace.indexCloud(.forget) }
+                    }
+            }
+            Text("Started \(report.started.formatted()) · \(report.examined) indexed · \(report.skipped) skipped · \(report.folders) folders pending")
+                .monospacedDigit()
+            if report.folders > 0 || report.skipped > 0 {
+                Text("Partial coverage. Hidden items, protected folders and read errors can leave gaps.").foregroundStyle(.orange)
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(report.accounts) { account in
+                        VStack(alignment: .leading) {
+                            Text(URL(filePath: account.id, directoryHint: .isDirectory).lastPathComponent).bold()
+                            Text("\(bytes(account.local)) local")
+                            if let previous = account.previous, let date = account.previousDate {
+                                Text("\(bytes(previous)) on \(date.formatted())")
+                                if report.folders == 0 && report.skipped == 0 {
+                                    Text("\(account.local >= previous ? "+" : "−")\(bytes(abs(account.local-previous))) since last full reading")
+                                }
+                            }
+                        }.font(.callout).padding(8).panel(8)
+                    }
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if report.folders > 0 {
+                    Button("Continue Inventory") { workspace.indexCloud(.resume) }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Refresh Metadata") { workspace.indexCloud(.refresh) }
+                    if report.compared + report.failed < report.candidates {
+                        Button(report.compared + report.failed == 0 ? "Compare Local Copies" : "Continue Comparing") {
+                            workspace.indexCloud(.compare, copies: report.copiesOnly)
+                        }
+                    }
+                }
+                Spacer()
+                Button(report.copiesOnly ? "Show All" : "Copy Matches (\(report.pairs))") {
+                    workspace.indexCloud(.page, copies: !report.copiesOnly)
+                }
+            }
+            Text("\(report.compared) of \(report.candidates) same-size candidates checked · \(report.failed) unavailable · \(report.reused) fingerprints retained. Matches reflect the last comparison.")
+                .font(.callout)
+            if let verification { Text(verification).font(.callout).foregroundStyle(.secondary) }
+            List(report.rows) { row in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(shortPath(row.file.url)).lineLimit(1).truncationMode(.middle).help(row.file.url.path)
+                        if let peer = row.peer {
+                            Text("Matched \(shortPath(peer))").font(.caption).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Spacer()
+                    Text(row.file.status == .cloudOnly ? "Online only" : row.file.pinned ? "Pinned" : bytes(row.file.allocated))
+                    if row.file.provider != .iCloud && row.file.suggested {
+                        Button("Verify") {
+                            let storage = workspace.cloud, rules = workspace.ignored
+                            Task {
+                                let verified = await Task.detached { storage.verifyProvider(row.file, ignoring: rules) }.value
+                                workspace.maintenance.refreshGoal()
+                                verification = row.file.url.lastPathComponent + (verified ? " · Online-only confirmed. Refresh totals." : " · Unconfirmed. Check Finder.")
+                            }
+                        }
+                    }
+                    if row.file.suggested { RevealButton(url: row.file.url) }
+                }
+            }
+            HStack {
+                Text("Inspection only. Check sync before using Finder’s online-only action. Never delete an original.").font(.callout)
+                Spacer()
+                Button("Previous") { workspace.indexCloud(.page, page: report.page - 1, copies: report.copiesOnly) }.disabled(report.page == 0)
+                Text("\(report.page + 1)/\(report.last + 1)")
+                Button("Next") { workspace.indexCloud(.page, page: report.page + 1, copies: report.copiesOnly) }.disabled(report.page >= report.last)
+            }
+        }.disabled(workspace.locked)
     }
 }

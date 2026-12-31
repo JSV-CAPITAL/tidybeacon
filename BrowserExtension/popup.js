@@ -1,5 +1,5 @@
 import { categories, ranges, review } from "./cleanup.mjs";
-import { tabRows, showTab, pauseTabs } from "./tabs.mjs";
+import { tabRows, showTab, pauseTabs, resumeTabs, closeDuplicates } from "./tabs.mjs";
 
 const byId = id => document.getElementById(id);
 const choices = byId("choices");
@@ -80,6 +80,18 @@ const search = byId("search");
 const saved = byId("saved");
 const pause = byId("pause");
 const selected = new Set();
+const action = byId("tabAction");
+const group = byId("tabGroup");
+const hours = byId("idleHours");
+let closing = [];
+let displayed = [];
+
+function cancelClosing() {
+  closing = [];
+  byId("closeRows").replaceChildren();
+  byId("closeReview").hidden = true;
+  tabList.hidden = byId("warning").hidden = pause.hidden = false;
+}
 let tabs = [];
 
 function busy(active) {
@@ -89,6 +101,10 @@ function busy(active) {
 }
 
 function resetTabs() {
+  cancelClosing();
+  displayed = [];
+  byId("tabHealth").textContent = "";
+  byId("tabCount").textContent = "";
   tabs = [];
   selected.clear();
   tabList.replaceChildren();
@@ -99,6 +115,7 @@ function resetTabs() {
 function switchPane(care) {
   resetTabs();
   filter.value = "all";
+  action.value = "pause";
   search.value = "";
   byId("cleanup").hidden = care;
   byId("care").hidden = !care;
@@ -108,23 +125,48 @@ function switchPane(care) {
 }
 
 function selectionChanged() {
+  cancelClosing();
   saved.checked = false;
   saved.disabled = !selected.size;
   pause.disabled = true;
-  pause.textContent = selected.size
-    ? `Pause ${selected.size} tab${selected.size === 1 ? "" : "s"}` : "Pause selected tabs";
+  const verb = {pause: "Pause", resume: "Resume", close: "Review closing"}[action.value];
+  pause.textContent = verb + " " + (selected.size || "selected") + (selected.size === 1 ? " tab" : " tabs");
+  byId("tabWarning").textContent = {
+    pause: "I’ve saved my work. Paused tabs reload on return.",
+    resume: "Reload selected paused pages. This may use data.",
+    close: "I’ve saved my work and will review the copies to keep."
+  }[action.value];
 }
 
 function renderTabs() {
   tabList.replaceChildren();
   selected.clear();
   selectionChanged();
-  const rows = tabRows(tabs, filter.value, search.value);
+  byId("idleLabel").hidden = filter.value !== "inactive";
+  const threshold = filter.value === "inactive" ? hours.valueAsNumber : 24;
+  const rows = tabRows(tabs, filter.value, search.value, Date.now(), threshold, group.value, action.value);
+  displayed = rows;
+  const regular = tabs.filter(t => t.incognito === false);
+  byId("tabHealth").textContent = regular.length + " tabs · " + regular.filter(t => t.discarded).length +
+    " paused · Per-tab CPU and memory unavailable";
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > 8760) {
+    byId("tabCount").textContent = "Choose 1–8,760 whole hours.";
+    return;
+  }
   const noTiming = tabs.length && !tabs.some(tab => tab.lastAccessed > 0);
   byId("tabCount").textContent = filter.value === "inactive" && noTiming
     ? "Tab activity requires Chrome 121 or newer."
-    : !rows.length ? "No matching tabs." : `${rows.length} tab${rows.length === 1 ? "" : "s"} · ${rows.filter(row => !row.reason).length} eligible to pause`;
+    : !rows.length ? "No matching tabs." : `${rows.length} tab${rows.length === 1 ? "" : "s"} · ${rows.filter(row => !row.reason).length} eligible`;
+  let lastGroup;
   for (const row of rows) {
+    const key = group.value === "site" ? row.host || "Other" : group.value === "window" ? "Window " + row.window : "";
+    if (key && lastGroup !== key) {
+      const heading = document.createElement("li");
+      heading.textContent = key;
+      heading.className = "tabGroup";
+      tabList.append(heading);
+      lastGroup = key;
+    }
     const { tab, host, idle, copies, reason } = row;
     const item = document.createElement("li");
     const label = document.createElement("label");
@@ -142,7 +184,7 @@ function renderTabs() {
     const details = document.createElement("small");
     details.textContent = [host, `Window ${row.window} · Tab ${tab.index + 1}`].filter(Boolean).join(" · ");
     const info = document.createElement("small");
-    info.textContent = [reason, copies > 1 && `${copies} copies`, !tab.active && idle >= 1 && `${idle}h idle`]
+    info.textContent = [reason, row.explanation && ("Keeper · " + row.explanation), copies > 1 && `${copies} copies`, !tab.active && idle >= 1 && `${idle}h idle`]
       .filter(Boolean).join(" · ");
     text.append(name, details, info);
     text.title = tab.url;
@@ -191,7 +233,7 @@ async function loadTabs(message = "") {
 byId("privacy").onclick = () => switchPane(false);
 byId("browser").onclick = () => switchPane(true);
 byId("refresh").onclick = () => loadTabs();
-filter.onchange = search.oninput = renderTabs;
+filter.onchange = group.onchange = action.onchange = hours.oninput = search.oninput = renderTabs;
 saved.onchange = () => { pause.disabled = !saved.checked || !selected.size; };
 
 for (const [id, method] of [["allow", "request"], ["revoke", "remove"]]) {
@@ -209,12 +251,38 @@ for (const [id, method] of [["allow", "request"], ["revoke", "remove"]]) {
   };
 }
 
+async function performTabs(operation, requested) {
+  busy(true);
+  cancelClosing();
+  tabStatus.textContent = "Keep the popup open until the action finishes.";
+  const fn = {pause: pauseTabs, resume: resumeTabs, close: closeDuplicates}[operation];
+  const count = await fn(chrome.tabs, requested, operation === "close");
+  const verb = {pause: "Paused", resume: "Resumed", close: "Closed"}[operation];
+  await loadTabs(verb + " " + count + " of " + requested.length + "." +
+    (count === requested.length ? "" : " Others changed, were protected or couldn’t be confirmed."));
+}
+
 pause.onclick = async () => {
   if (!saved.checked || !selected.size || pause.disabled) return;
-  const selection = [...selected];
-  busy(true);
-  tabStatus.textContent = "Pausing tabs… Keep this popup open for the result.";
-  const count = await pauseTabs(chrome.tabs, selection);
-  const outcome = count === selection.length ? "" : " Others changed, were protected or couldn’t be confirmed.";
-  await loadTabs(`Paused ${count} of ${selection.length}.${outcome}`);
+  if (action.value !== "close") return performTabs(action.value, [...selected]);
+  closing = displayed.filter(row => selected.has(row.tab) && !row.reason && row.keeper);
+  if (closing.length !== selected.size) return renderTabs();
+  const list = byId("closeRows");
+  list.replaceChildren();
+  const windows = new Map(tabRows(tabs, "all", "").map(r => [r.tab.id, r.window]));
+  for (const {tab, keeper} of closing) {
+    const item = document.createElement("li");
+    const describe = t => (t.title || "Untitled") + " · Window " + windows.get(t.id) + " · Tab " + (t.index + 1);
+    item.textContent = "Close " + describe(tab) + "\nKeep " + describe(keeper) + "\n" + tab.url;
+    list.append(item);
+  }
+  tabList.hidden = byId("warning").hidden = pause.hidden = true;
+  byId("closeReview").hidden = false;
+  byId("closeConfirmed").textContent = "Close " + closing.length + " duplicates";
+  byId("backTabs").focus();
+};
+byId("backTabs").onclick = selectionChanged;
+byId("closeConfirmed").onclick = async () => {
+  if (!saved.checked || !closing.length || action.value !== "close" || byId("closeReview").hidden) return;
+  await performTabs("close", closing);
 };

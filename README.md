@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.60.0
+## What’s new in 0.61.0
 
-- **Smart Care** shows pause, resume, validation and stop states. Early pages wait during a pause.
-- **Activity** saves mixed Smart Care plans with separate reviews and measured free-space changes.
-- **Cloud Cleanup** ranks local downloads, pauses inventory and comparisons, and restores optional review drafts after fresh metadata checks.
+- **Smart Care** keeps the review position steady during live searches and reduces redraws while scanning.
+- **Cloud Cleanup** can save an inventory, continue after restart and compare account totals across scans.
+- **Browser Care** groups tabs by website or window, resumes paused pages and reviews exact duplicate addresses before closing extras.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.60.0
+## Getting around in 0.61.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -258,6 +258,10 @@ The network path status comes from macOS. A connected path does not guarantee in
 
 ## Cloud Cleanup
 
+**Saved Inventory** is optional and separate from selection drafts. Start or continue to index up to 2,000 new entries per pass. Large folders can require rereading names. Each committed pass survives a restart. Review 100 files per page and continue checking up to 128 eligible local files per comparison pass. Refresh Metadata walks the roots again and reuses unchanged fingerprints. Matches require a byte comparison. The last completed account totals help show changes. Treat partial results and skipped paths as gaps.
+
+Paths, file metadata, fingerprints and totals stay in a local database. Expired records are cleared on access after seven days. A scope change resets history. Use **Forget** to clear it earlier. Results describe observations during the scan. Refresh after file changes. Saved rows never authorize removal.
+
 Choose **Rank Local Savings** to see the largest eligible local downloads and manual Finder candidates. Known pins and incomplete files stay out. Parent folders excluded from traversal are absent from file counts. Use the provider’s Finder action after checking sync, then choose **Verify**. Only a matching file now marked online-only confirms the transition. Rescan for new totals. Finder estimates stay outside cleanup goals.
 
 Pause a metadata scan or local comparison and resume at a checkpoint while TidyBeacon stays open. Cancel discards unfinished work. **Save Draft** optionally stores the folder scope, provider, account, category and up to 4,096 selected paths with identities for seven days. Recheck Draft rereads metadata and drops stale marks. A draft never stores consent, search text or comparison results. Compare contents again separately after reopening. Forget Draft removes the local draft.
@@ -288,7 +292,7 @@ TidyBeacon recognizes standard Chrome, Chromium, Brave, Edge, Vivaldi and Firefo
 
 Choose **Browser Privacy → Browser Care → Show Extension in Finder**. Copy the BrowserExtension folder to a permanent location outside the app. In the intended profile, open `chrome://extensions`, enable Developer mode and use **Load unpacked** on your copy. The source archive also includes this folder.
 
-Choose **TidyBeacon Privacy → Browser Care → Allow tab access**. You can search titles and URLs across regular windows in this profile, review exact duplicate web addresses or find background tabs inactive for 24 hours or longer on Chrome 121+. Save drafts before pausing selected pages. They stay open and reload on return. Active, pinned, audible, loading and other protected tabs are skipped. Tab metadata stays in the popup. Revoke permission with **Remove tab access**.
+Choose **TidyBeacon Privacy → Browser Care → Allow tab access**. Group regular tabs by website or window. Chrome 121+ supports a custom inactivity threshold from 1 to 8,760 hours when access times are available. Save work before pausing, resuming or closing tabs. Review each extra and its retained tab before confirming. Matching addresses can hold different drafts. Active, pinned, audible, loading and other protected targets are skipped. Tab metadata stays in the popup. Revoke permission with **Remove tab access**.
 
 The optional [TidyBeacon Privacy extension](BrowserExtension/README.md) runs separately in a regular desktop Chrome profile. Choose a time range, review the requested categories and acknowledge permanent deletion before clearing anything. Site exclusions apply to cache and cookies. Browsing and download history affect all sites in the selected range. Downloaded files stay on disk. Installing TidyBeacon never installs the extension.
 

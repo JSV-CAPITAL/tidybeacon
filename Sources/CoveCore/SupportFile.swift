@@ -38,6 +38,25 @@ struct SupportFile: Sendable {
         return info
     }
 
+    // SQLite opens by pathname. Pin the owner-only database before and after open.
+    func reviewDatabase() throws -> ReviewDatabase {
+        guard let parent = try directory(create: true) else { throw Failure.storage }
+        defer { close(parent) }
+        let fd = openat(parent, filename, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { throw Failure.storage }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & 0o077 == 0,
+              try existing(parent).map(Stamp.init) == Stamp(info) else { throw Failure.storage }
+        let dir = home.appending(path: "Library/Application Support/DiskCove")
+        guard let actual = directoryInfo(dir), actual.st_mode & 0o022 == 0 else { throw Failure.storage }
+        let db = try ReviewDatabase(path: dir.appending(path: filename).path)
+        guard let opened = try existing(parent), opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else {
+            throw Failure.stale
+        }
+        return db
+    }
+
     func read() throws -> (stamp: Stamp?, data: Data?) {
         guard let fd = try directory(create: false) else { return (nil, nil) }
         defer { close(fd) }

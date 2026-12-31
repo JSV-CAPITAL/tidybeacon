@@ -57,7 +57,7 @@ struct BrowserReview: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label("Browser Care for Chrome", systemImage: "square.on.square")
                     .font(.title2.bold())
-                Text("Find duplicate tabs across windows, search by title or address and pause selected pages. Chrome 121 or later also shows tabs inactive for at least 24 hours.")
+                Text("Group tabs by website or window, pause or resume pages and review duplicate addresses before closing extras. Set an inactivity threshold on Chrome 121 or later.")
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Set up the optional extension").font(.headline)

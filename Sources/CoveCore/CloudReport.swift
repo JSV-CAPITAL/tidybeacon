@@ -15,7 +15,7 @@ public enum CloudProvider: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public struct CloudAccount: Hashable, Sendable {
+public struct CloudAccount: Hashable, Sendable, Codable {
     public let root: URL
     public let provider: CloudProvider
     public var name: String { provider == .iCloud ? provider.rawValue : root.lastPathComponent }

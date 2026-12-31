@@ -374,4 +374,59 @@ final class CloudStorageTests: XCTestCase {
         }
         try await task.value
     }
+
+    func testInventoryRestartIncrementalComparisonAndHistory() throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Cloud", directoryHint: .isDirectory)
+        let keep = try write(root, "Folder/keep")
+        let copy = try write(root, "Folder/copy")
+        let pin = try write(root, "pin")
+        let remote = try write(root, "online")
+        for i in 0..<103 { try write(root, "item\(i)", count: i + 1) }
+        func storage() -> CloudStorage {
+            CloudStorage(root: root, pinned: { $0 == pin }, status: { $0 == remote ? .cloudOnly : .downloaded },
+                         evict: { _ in XCTFail("Inventory cannot evict") })
+        }
+        let start = Date.now
+        func run(_ action: CloudInventory.Action, _ page: Int = 0, budget: Int = 2000, date: Date? = nil) throws -> CloudInventory {
+            try XCTUnwrap(storage().inventory(home: home, ignoring: .init(), action: action, page: page, limit: budget, now: date ?? start))
+        }
+        let first = try run(.resume, budget: 8)
+        XCTAssertGreaterThan(first.folders, 0)
+        let complete = try run(.resume)
+        XCTAssertEqual(complete.folders, 0)
+        XCTAssertEqual(complete.examined, 107)
+        XCTAssertEqual(complete.rows.count, 100)
+        XCTAssertEqual(try run(.page, 1).rows.count, 7)
+        XCTAssertEqual(complete.candidates, 2)
+        XCTAssertEqual(try run(.compare, budget: 1).compared, 1)
+        XCTAssertEqual(try run(.compare).pairs, 1)
+        let later = start.addingTimeInterval(120)
+        let refresh = try run(.refresh, date: later)
+        XCTAssertEqual(refresh.reused, 2)
+        XCTAssertEqual(refresh.accounts.first?.previous, complete.accounts.first?.local)
+        try Data(repeating: 7, count: 8192).write(to: copy, options: .atomic)
+        let stale = try run(.compare, date: later)
+        XCTAssertEqual(stale.failed, 1)
+        XCTAssertEqual(stale.pairs, 0)
+        XCTAssertEqual(try run(.refresh, date: later).reused, 1)
+        XCTAssertEqual(try run(.compare, date: later).pairs, 0)
+        let changed = try XCTUnwrap(storage().inventory(home: home, ignoring: .init(paths: [keep.path]), action: .resume))
+        XCTAssertEqual(changed.examined, 106)
+        XCTAssertNil(changed.accounts.first?.previous)
+        XCTAssertNil(try storage().inventory(home: home, ignoring: .init(), action: .forget))
+        XCTAssertTrue(fm.fileExists(atPath: copy.path))
+    }
+
+    func testSavedIndexRejectsLinkedFile() throws {
+        let home = try fixture()
+        let support = home.appending(path: "Library/Application Support/DiskCove")
+        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        let data = try write(home, "Keep.txt")
+        try fm.createSymbolicLink(at: support.appending(path: "CloudInventory.sqlite"), withDestinationURL: data)
+        let storage = CloudStorage(root: home, status: { _ in .cloudOnly }, evict: { _ in XCTFail() })
+        XCTAssertThrowsError(try storage.inventory(home: home, ignoring: .init(), action: .resume))
+        XCTAssertEqual(try Data(contentsOf: data), Data(repeating: 42, count: 8192))
+    }
 }

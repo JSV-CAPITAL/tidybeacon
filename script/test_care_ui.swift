@@ -492,11 +492,14 @@ import os
             guard w.careFiles === review else { throw Failure.incorrectResult }
         }
         #endif
+        try await wait("filter ready") { review.filter.search == "old-1" && review.ready && review.matches.count == logs.count }
+        let filtered = ContinuousClock.now
         try await wait("typed results") {
             try review.filter.search == "old-1" && review.ready && review.matches.count == logs.count &&
                 reviewList(host) != nil && render(host, in: firstRow) != initial
         }
         print("Full typing=\(ContinuousClock.now-typing) finalKey=\(ContinuousClock.now-lastKey) matches=\(logs.count)")
+        print("Search filterReady=\(filtered-lastKey) paintObserved=\(ContinuousClock.now-filtered)")
         guard review.matches.map(\.id) == logs else { throw Failure.incorrectResult }
         let row = try button("Mark Page", in: host, region: controls)
         try click(host, in: row)
@@ -509,7 +512,12 @@ import os
             let start = ContinuousClock.now
             try click(sheet, at: host.convert(NSPoint(x: viewport.maxX - 14, y: row.midY), to: nil))
             try await wait("page \(page)") { try review.page == page && render(host, in: firstRow) != before }
-            print("Full page=\(page) feedback=\(ContinuousClock.now-start)")
+            let rendered = ContinuousClock.now
+            print("Full page=\(page) feedback=\(rendered-start)")
+            #if PHASE_GATE
+            guard let action = review.lastPageAction, action >= start, action <= rendered else { throw Failure.incorrectResult }
+            print("Page action=\(action-start) renderAfterAction=\(rendered-action)")
+            #endif
             guard review.visible.map(\.id) == Array(logs.dropFirst(page * review.size).prefix(review.size)),
                   Set(review.selection.picks.keys) == expected else { throw Failure.incorrectResult }
         }
@@ -1095,7 +1103,11 @@ import os
         try await cancelDuringResume(w)
         #if PHASE_GATE
         if CommandLine.arguments.contains("--gated") {
-            for _ in 0..<4 { try await cancelDuringResume(w) }
+            for _ in 0..<9 { try await cancelDuringResume(w) }
+            for _ in 0..<2 {
+                _ = try await cancellation(w, host: host, paused: false)
+                _ = try await cancellation(w, host: host, paused: true)
+            }
         }
         #endif
         #endif
