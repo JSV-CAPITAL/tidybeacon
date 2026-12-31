@@ -146,7 +146,7 @@ import os
         try click(window, at: document.convert(target ?? NSPoint(x: document.bounds.midX, y: 22), to: nil))
     }
 
-    static func click(_ window: NSWindow, at point: NSPoint) throws {
+    static func click(_ window: NSWindow, at point: NSPoint, queued: Bool = false) throws {
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -156,7 +156,10 @@ import os
         }
         let down = try event(.leftMouseDown)
         NSApp.postEvent(try event(.leftMouseUp), atStart: true)
-        window.sendEvent(down)
+        // Queue both edges together for scan controls. Direct window delivery
+        // of just the down event bypasses normal application dispatch.
+        if queued { NSApp.postEvent(down, atStart: true) }
+        else { window.sendEvent(down) }
     }
 
     // Search only the visible page header or fixed footer, before starting the
@@ -203,9 +206,9 @@ import os
         throw Failure.missingControl
     }
 
-    static func click(_ host: NSView, in area: NSRect) throws {
+    static func click(_ host: NSView, in area: NSRect, queued: Bool = false) throws {
         guard let window = host.window else { throw Failure.missingControl }
-        try click(window, at: host.convert(NSPoint(x: area.midX, y: area.midY), to: nil))
+        try click(window, at: host.convert(NSPoint(x: area.midX, y: area.midY), to: nil), queued: queued)
     }
 
     #if PAGE_CONTROLS
@@ -302,7 +305,7 @@ import os
         }
         let pauseStart = ContinuousClock.now
         if paused {
-            if let pause { try click(host, in: pause) }
+            if let pause { try click(host, in: pause, queued: true) }
             else { w.toggleDeepPause() }
             #if PHASE_GATE
             if gated { release.signal() }
@@ -364,7 +367,7 @@ import os
         #endif
         let request = ContinuousClock.now
         if let cancel {
-            try click(host, in: cancel)
+            try click(host, in: cancel, queued: true)
             print("Stop dispatch", ContinuousClock.now-request, "requested", w.stoppingSmartScan, "busy", w.busy == .overview)
         }
         else { w.cancel() }
