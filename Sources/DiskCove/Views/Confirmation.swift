@@ -131,7 +131,7 @@ struct ToolConfirmation: View {
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if request.splitRequired {
-                Text("Review maintenance and updates separately when selecting more than 100 cleanup items.").foregroundStyle(.orange)
+                Text("Save a seven-day plan in Activity. Review and confirm each step separately. No actions run now.").foregroundStyle(.orange)
             } else { BulkNotice(count: request.bulkCount) }
             switch request.action {
             case .retryFiles(let plan, _):
@@ -146,7 +146,7 @@ struct ToolConfirmation: View {
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("Check every task below. Save work and quit affected apps. Stop between items to leave remaining tasks untouched.")
+                Text(plan.mixed ? "Only review reminders will be saved. No approvals are stored." : "Check every task below. Save work and quit affected apps. Stop between items to leave remaining tasks untouched.")
                     .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -192,16 +192,25 @@ struct ToolConfirmation: View {
                 let personal = plan.cleanup?.sections.contains {
                     [.copies, .personalCopies, .largeFiles, .mail, .installers, .advanced].contains($0.id)
                 } == true
-                if personal {
-                    Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)
+                if plan.mixed {
+                    HStack {
+                        Button("Cancel") { dismiss() }
+                        Spacer()
+                        Button("Save Plan in Activity") { workspace.saveTasks(request) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    if personal {
+                        Toggle("I reviewed my files and any copies I’m keeping.", isOn: $filesReviewed)
+                    }
+                    if plan.updates != nil {
+                        quitOption
+                        Toggle("Allow the listed sources to replace these apps. TidyBeacon can’t undo an update.", isOn: $appsReviewed)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    actions("Run Selected", destructive: plan.cleanup != nil || !plan.helpers.isEmpty,
+                            disabled: (personal && !filesReviewed) || (plan.updates != nil && !appsReviewed))
                 }
-                if plan.updates != nil {
-                    quitOption
-                    Toggle("Allow the listed sources to replace these apps. TidyBeacon can’t undo an update.", isOn: $appsReviewed)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                actions("Run Selected", destructive: plan.cleanup != nil || !plan.helpers.isEmpty,
-                        disabled: (personal && !filesReviewed) || (plan.updates != nil && !appsReviewed))
             case .restore(let files):
                 let folders = files.filter(\.isFolder).count
                 let documents = files.count - folders

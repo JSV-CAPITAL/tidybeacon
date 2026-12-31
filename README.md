@@ -4,11 +4,11 @@ A free, MIT-licensed macOS utility for finding old files, managing apps, cleanin
 
 ![TidyBeacon lighthouse](Resources/TidyBeacon.png)
 
-## What’s new in 0.59.0
+## What’s new in 0.60.0
 
-- **Smart Care** limits repeated progress updates when the interface is busy. The benchmark now checks pauses at known scan phases and draft recovery across a process restart.
-- **Activity** lets you search and sort remaining selections, filter by source and review the next group of up to 100.
-- **Protection** shows malware watch and app integrity coverage separately in Smart Care and the menu bar. Missed events take priority among eligible watches.
+- **Smart Care** shows pause, resume, validation and stop states. Early pages wait during a pause.
+- **Activity** saves mixed Smart Care plans with separate reviews and measured free-space changes.
+- **Cloud Cleanup** ranks local downloads, pauses inventory and comparisons, and restores optional review drafts after fresh metadata checks.
 
 ## Get started
 
@@ -33,7 +33,7 @@ TidyBeacon is the new name for DiskCove. Version 0.20.0 retains the bundle ID `o
 
 TidyBeacon allows one active session per macOS user. A second launch brings the running copy forward, including when its window is closed. A higher build requests a normal quit and waits for the old session to close. After 30 seconds you can keep waiting or cancel the new launch. If the old session declines to quit, finish your work there and open the new copy again. Leave the reusable locks in Application Support in place. macOS releases them when the app exits.
 
-## Getting around in 0.59.0
+## Getting around in 0.60.0
 
 Choose **Smart Care** for a checkup or open **Cleanup**, **Protection**, **Performance**, **Applications**, **Storage** or **Developer**. The arrow beside each group shows all its tools. **Activity**, **Ignore List** and **Open Trash** stay at the bottom.
 
@@ -257,6 +257,10 @@ TidyBeacon samples the preferred available Wi-Fi or Ethernet adapter every two s
 The network path status comes from macOS. A connected path does not guarantee internet access. Pauses, unsupported adapters, adapter switches and counter resets can leave gaps. Session totals include measured intervals only and reset when TidyBeacon quits.
 
 ## Cloud Cleanup
+
+Choose **Rank Local Savings** to see the largest eligible local downloads and manual Finder candidates. Known pins and incomplete files stay out. Parent folders excluded from traversal are absent from file counts. Use the provider’s Finder action after checking sync, then choose **Verify**. Only a matching file now marked online-only confirms the transition. Rescan for new totals. Finder estimates stay outside cleanup goals.
+
+Pause a metadata scan or local comparison and resume at a checkpoint while TidyBeacon stays open. Cancel discards unfinished work. **Save Draft** optionally stores the folder scope, provider, account, category and up to 4,096 selected paths with identities for seven days. Recheck Draft rereads metadata and drops stale marks. A draft never stores consent, search text or comparison results. Compare contents again separately after reopening. Forget Draft removes the local draft.
 
 **Scan Cloud Storage** looks for iCloud Drive and recognized Google Drive, Dropbox and OneDrive folders in `~/Library/CloudStorage`. **Choose Folder** narrows the scan to one subtree. The **Account** picker separates each recognized sync root, including multiple accounts with the same provider. Empty or fully ignored contents contribute zero measured bytes. Custom locations outside these roots are excluded. macOS may request access. The initial scan reads metadata. TidyBeacon never asks for your cloud account credentials.
 
@@ -571,7 +575,9 @@ Choose **Review Tasks** after a manual Smart Scan. Only your rechecked choices f
 
 Under **Maintenance**, choose eligible user startup helpers to disable or refresh ClamAV signatures if configured. A refresh goes online. Disabling a helper changes its future launch setting and can interrupt backups or syncing. Reverse it in Background Items. Under **Updates**, select eligible Homebrew and publisher upgrades together. Save work and quit affected apps first. Other channels stay in App Updates.
 
-**Run Selected** shows all tasks before confirmation. Cleanup-only batches can offer **Pause Cleanup** and **Review Remaining**. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
+**Review Selected** previews your choices. For a mix of cleanup, startup changes, signature refresh and updates, choose **Save Plan in Activity**. TidyBeacon stores one private plan for seven days. Saving it runs nothing. Review batches of up to 100 files through the cleanup queue. Each helper, refresh and update needs its own review and confirmation. Online rechecks use the enabled update sources. An unavailable or changed offer needs a separate review. A step interrupted after confirmation stays uncertain and cannot be repeated from the plan. Check Activity and the original tool. Forget Plan discards reminders, preserving receipts. Measure Again compares available space with the original reading.
+
+For a single category, **Run Selected** shows the tasks before confirmation. Cleanup-only batches can offer **Pause Cleanup** and **Review Remaining**. Advanced Cleanup, personal files and app replacements require additional acknowledgement. TidyBeacon rechecks eligibility as it works. **Stop After Current Item** skips remaining tasks and leaves completed work in place. Review completed, failed and skipped tasks in the results and Activity. Moving files to Trash does not immediately free their storage. The change in available space can also reflect other activity on the Mac. Permanent deletion, quarantine and Docker pruning each require their own separate review.
 
 If a comparison is incomplete, open **Why some copies couldn’t be checked**. Folder gaps appear separately from changed, missing, inaccessible or unreadable files and groups with unavailable metadata. Example paths stay in the current review. **Retry Comparisons** reads the folders again and checks affected file sizes and every known group, including retained copies. Changed inventories, incomplete folder scans or different exclusions require a full comparison. **Rescan** also starts fresh. Review any carried selections again. A change to a selected file or its retained copy clears that selection. Moving anything still requires confirmation and fresh checks.
 

@@ -5,6 +5,7 @@ struct ToolRequest: Identifiable, Sendable {
     let id = UUID()
     let action: Action
     var retry: Retry? = nil
+    var step: UUID? = nil
 
     struct Retry: Sendable {
         let group: CleanupRetry
@@ -114,7 +115,7 @@ extension ToolRequest {
 
     var splitRequired: Bool {
         guard case .smart(let plan) = action else { return false }
-        return bulkCount > BulkCleanup.batchLimit && bulkCount < plan.count
+        return plan.mixed
     }
 
     func checkpoint() throws -> BulkCleanup? {

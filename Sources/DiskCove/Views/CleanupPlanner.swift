@@ -48,6 +48,9 @@ struct PlannerPanel: View {
                 HStack {
                     Button("Check Cloud Downloads") { workspace.scanGoalDownloads() }.disabled(workspace.locked)
                     if let estimate = workspace.maintenance.goalDownloads {
+                        if estimate.guided > 0 {
+                            Text("\(bytes(estimate.guided)) for manual Finder review. Excluded from estimated recovery.")
+                        }
                         Text("\(bytes(estimate.bytes)) eligible iCloud downloads at \(estimate.date.formatted()) · \(estimate.skipped) skipped. Recheck to review.")
                     } else {
                         Text("Local iCloud downloads unchecked. Review separately while keeping originals.")

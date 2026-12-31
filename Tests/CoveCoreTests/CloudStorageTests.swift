@@ -301,6 +301,64 @@ final class CloudStorageTests: XCTestCase {
         XCTAssertNotNil(storage.release([stale]).first?.failure)
     }
 
+    func testDraftReranksAndDropsReplacedFilesWithoutEviction() throws {
+        let home = try fixture()
+        try fm.createDirectory(at: home.appending(path: "Library/Application Support"), withIntermediateDirectories: true)
+        let root = home.appending(path: "Drive", directoryHint: .isDirectory)
+        let providers = home.appending(path: "Providers", directoryHint: .isDirectory)
+        let a = try write(root, "A.txt")
+        let b = try write(root, "B.txt")
+        let pin = try write(root, "Pin.txt")
+        let remote = try write(root, "Remote.txt")
+        let other = try write(providers, "Dropbox/Manual.txt", count: 32768)
+        let storage = CloudStorage(root: root, providers: providers, pinned: { $0 == pin },
+            status: { $0 == remote ? .cloudOnly : .downloaded }, evict: { _ in XCTFail("No eviction") })
+        let report = try storage.scan()
+        XCTAssertEqual(report.total.online, 1)
+        XCTAssertEqual(report.total.pinned, 1)
+        let ranked = report.files.filter { report.matches($0, filter: .ranked) }
+        XCTAssertEqual(ranked.first?.url, other)
+        XCTAssertEqual(Set(ranked.map(\.url)), [a, b, other])
+        let manual = try XCTUnwrap(ranked.first)
+        XCTAssertEqual(report.total.guided, manual.allocated)
+        XCTAssertFalse(storage.verifyProvider(manual, ignoring: .init()))
+        let draft = try CloudDraft(report: report, selected: [a, b], filter: .ranked, provider: nil, account: nil)
+        try draft.save(home: home)
+        let loaded = try XCTUnwrap(CloudDraft.load(home: home))
+        XCTAssertEqual(loaded.restore(report), [a, b])
+        try write(root, "B.txt")
+        XCTAssertEqual(loaded.restore(try storage.scan()), [a])
+        XCTAssertThrowsError(try CloudDraft(report: report, selected: [pin], filter: .all, provider: nil, account: nil))
+        XCTAssertNil(try CloudDraft.load(home: home, now: .now.addingTimeInterval(604801)))
+        XCTAssertNil(try CloudDraft.load(home: home))
+    }
+
+    func testCloudPauseAndResumePreservesInventoryAndComparison() async throws {
+        let home = try fixture()
+        let root = home.appending(path: "Drive", directoryHint: .isDirectory)
+        for index in 0..<130 { try write(root, "File-\(index).txt") }
+        let storage = CloudStorage(root: root, status: { _ in .downloaded }, evict: { _ in XCTFail("Read only") })
+        for compare in [false, true] {
+            let signal = DispatchSemaphore(value: 0)
+            let pacing = CarePacing { waiting, _ in if waiting { signal.signal() } }
+            let job = Task.detached {
+                try CarePacing.$current.withValue(pacing) {
+                    if compare {
+                        return try storage.compareCopies(in: nil, including: nil, scanner: .init(home: home)) { stage, value in
+                            if stage == "Comparing local file contents" && value == 0 { pacing.setPaused(true) }
+                        }
+                    }
+                    return try storage.scan { _, value in if value == 128 { pacing.setPaused(true) } }
+                }
+            }
+            XCTAssertEqual(signal.wait(timeout: .now() + 10), .success)
+            pacing.setPaused(false)
+            let result = try await job.value
+            XCTAssertEqual(result.files.count, 130)
+            if compare { XCTAssertEqual(result.comparison?.groups.first?.cloud.count, 130) }
+        }
+    }
+
     func testCancellationStopsScanAndRelease() async throws {
         let root = try fixture()
         try write(root, "File.txt")

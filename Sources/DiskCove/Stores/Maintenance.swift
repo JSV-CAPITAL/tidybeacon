@@ -30,7 +30,7 @@ final class Maintenance {
         }
     }
     // Keep only the dated estimate when returning from cloud review. Actions require a fresh scan.
-    var goalDownloads: (date: Date, bytes: Int64, skipped: Int)?
+    var goalDownloads: (date: Date, bytes: Int64, skipped: Int, guided: Int64)?
     var cleanupGoal: CleanupGoal? {
         didSet {
             goalDownloads = nil

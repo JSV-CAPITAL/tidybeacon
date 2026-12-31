@@ -4,6 +4,7 @@ import CoveCore
 struct Activity: View {
     let workspace: Workspace
     let reserve: StorageReserve
+    @State private var showingTasks = false
     @State private var search = ""
     @State private var clearing = false
     @State private var confirmingDismissal = false
@@ -23,6 +24,14 @@ struct Activity: View {
             let deleted = Set(history.records.compactMap(\.deletedID))
             VStack(alignment: .leading, spacing: 14) {
                 CleanupGoalStatus(workspace: workspace, reserve: reserve)
+                if let tasks = history.itinerary {
+                    Button("Smart Care plan · Review progress and remaining tasks…") {
+                        showingTasks = true
+                    }.disabled(workspace.locked)
+                    .sheet(isPresented: $showingTasks) {
+                        TaskDashboard(workspace: workspace, history: history, tasks: tasks)
+                    }
+                }
                 TrashInterruptionReview(workspace: workspace)
                 if let pending = history.interrupted {
                     interruption(pending)
@@ -339,5 +348,63 @@ private struct RecoveryAction: View {
             if receipt.isIgnored(by: workspace.ignored) { available = false }
             else { available = await receipt.isAvailable() }
         }
+    }
+}
+
+private struct TaskDashboard: View {
+    let workspace: Workspace
+    let history: ActivityHistory
+    let tasks: CareItinerary
+    @Environment(\.dismiss) private var dismiss
+    @State private var forgetting = false
+    @State private var disk = Disk()
+
+    var body: some View {
+        let batch = history.remaining.first { $0.id == tasks.batch }
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Smart Care plan").font(.title.bold())
+            Text("Saved \(tasks.date.formatted()) · Expires after seven days. Each step needs a fresh review. Check uncertain tasks manually.")
+            HStack {
+                if let delta = tasks.change(disk?.reading) {
+                    Text("Free space since planning · \(delta < 0 ? "−" : "+")\(bytes(abs(delta)))")
+                } else { Text("Space change unavailable") }
+                Button("Measure Again") { disk = Disk() }
+            }
+            Text("Other disk activity affects this reading. Items in Trash still occupy space.").foregroundStyle(.secondary)
+            if tasks.files > 0 {
+                Text("Cleanup · \(tasks.files) planned · \(tasks.moved) moved · \(tasks.blocked) blocked · \(tasks.uncertain) uncertain")
+                if let group = batch?.groups.first?.pages.first {
+                    Button("Review Next Batch… (\(batch?.remaining ?? 0) remaining)") {
+                        dismiss()
+                        workspace.reviewSkippedItems(group, remaining: true)
+                    }
+                } else if tasks.files > tasks.moved + tasks.blocked + tasks.uncertain {
+                    Text("Other selections were forgotten or are unavailable. Check Activity.").foregroundStyle(.orange)
+                }
+            }
+            List(tasks.steps) { step in
+                HStack {
+                    Text(step.title)
+                    Spacer()
+                    Text(step.state.rawValue).foregroundStyle(.secondary)
+                    if step.state == .pending {
+                        Button(step.kind == .upgrade ? "Check Online & Review…" : "Recheck & Review…") {
+                            dismiss()
+                            workspace.reviewStep(step)
+                        }
+                    }
+                }.padding(.vertical, 4)
+            }
+            Text("Online checks use enabled App Updates sources. Changed or missing offers require a new review in App Updates.").font(.callout)
+            HStack {
+                Button("Forget Plan…") { forgetting = true }
+                    .confirmationDialog("Forget remaining plan reminders? Files and activity receipts stay in place.",
+                                        isPresented: $forgetting, titleVisibility: .visible) {
+                        Button("Forget Plan", role: .destructive) { dismiss(); workspace.forgetTasks() }
+                    }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 620, height: 480)
     }
 }

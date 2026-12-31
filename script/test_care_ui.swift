@@ -312,6 +312,11 @@ import os
                 print("Pause not acknowledged", w.phase, w.count, w.scanning, ContinuousClock.now - pauseStart)
                 throw Failure.scanBlocked
             }
+            #if PHASE_GATE
+            guard let acknowledgement = w.controlEvents.last(where: { $0.0 == .pausing }),
+                  acknowledgement.1 >= pauseStart else { throw Failure.scanBlocked }
+            print("Pause action latency", acknowledgement.1 - pauseStart)
+            #endif
             print("Pause acknowledged", ContinuousClock.now - pauseStart)
             while w.busy == .overview && !w.deepWaiting && ContinuousClock.now - pauseStart < .seconds(10) {
                 try await Task.sleep(for: .milliseconds(2))
@@ -321,6 +326,9 @@ import os
                 throw Failure.scanBlocked
             }
         }
+        #if PHASE_GATE
+        if paused && w.scanControl != .paused { throw Failure.scanBlocked }
+        #endif
         let pauseTime = ContinuousClock.now - pauseStart
         var cancel: NSRect?
         if clicks {
@@ -406,6 +414,14 @@ import os
               w.previewPicks.isEmpty, !w.locked, !w.recheckingPreview, w.error == nil else { throw Failure.incorrectResult }
         #if STOP_REVIEW
         guard w.stoppedPreviewCount == count else { throw Failure.incorrectResult }
+        #endif
+        #if PHASE_GATE
+        let states = w.controlEvents.suffix(5).map { $0.0 }
+        guard states == [.pausing, .paused, .resuming, .stopping, .idle] else {
+            print("Unexpected control transitions", states)
+            throw Failure.scanBlocked
+        }
+        print("Control transitions confirmed", states)
         #endif
         print("Cancelled during resume validation with previous results preserved")
     }
@@ -1077,6 +1093,11 @@ import os
         let reads = try await worker?.value ?? 0
         #if PAGE_CONTROLS
         try await cancelDuringResume(w)
+        #if PHASE_GATE
+        if CommandLine.arguments.contains("--gated") {
+            for _ in 0..<4 { try await cancelDuringResume(w) }
+        }
+        #endif
         #endif
         #if PHASE_GATE
         if CommandLine.arguments.contains("--gated") {

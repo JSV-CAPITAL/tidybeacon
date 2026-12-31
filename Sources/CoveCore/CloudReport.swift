@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CloudProvider: String, CaseIterable, Sendable {
+public enum CloudProvider: String, Codable, CaseIterable, Sendable {
     case iCloud = "iCloud Drive"
     case google = "Google Drive"
     case dropbox = "Dropbox"
@@ -38,9 +38,15 @@ public struct CloudTotals: Sendable {
     public private(set) var logical: Int64 = 0
     public private(set) var eligible: Int64 = 0
     public private(set) var online = 0
+    public private(set) var pinned = 0
+    public private(set) var incomplete = 0
+    public private(set) var guided: Int64 = 0
     public private(set) var protected = 0
 
     mutating func add(_ file: CloudFile) {
+        if file.pinned { pinned += 1 }
+        else if !file.complete && file.status != .cloudOnly { incomplete += 1 }
+        if file.suggested && !file.canRelease { guided += file.allocated }
         local += file.allocated
         logical += file.size
         if file.canRelease { eligible += file.allocated }
@@ -61,7 +67,8 @@ public struct CloudReport: Sendable {
     public internal(set) var goalStart: Date?
     public let date = Date()
 
-    public enum Filter: String, CaseIterable, Sendable {
+    public enum Filter: String, Codable, CaseIterable, Sendable {
+        case ranked = "Ranked local savings"
         case all = "All files"
         case suggestions = "Online-only suggestions"
         case eligible = "Removable iCloud downloads"
@@ -72,9 +79,10 @@ public struct CloudReport: Sendable {
 
     public func matches(_ file: CloudFile, filter: Filter) -> Bool {
         switch filter {
+        case .ranked: file.suggested
         case .all: true
         case .suggestions:
-            file.complete && (file.canRelease || file.provider != .iCloud) &&
+            file.suggested &&
                 (matches(file, filter: .large) || matches(file, filter: .old))
         case .eligible: file.canRelease
         case .large: file.allocated >= FileQuery.Filter.large.minimumBytes

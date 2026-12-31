@@ -136,7 +136,7 @@ struct SmartSummary: View {
                 Button("Search & Sort…") { workspace.openCareFiles() }
                     .disabled(cleanup.sections.isEmpty || workspace.locked)
                 Button("Clear") { workspace.clearTaskSelection() }.disabled(count == 0 || workspace.locked)
-                Button("Run Selected…") { workspace.reviewTasks() }
+                Button("Review Selected…") { workspace.reviewTasks() }
                     .buttonStyle(BeaconButton()).disabled(count == 0 || workspace.locked)
             }
         }

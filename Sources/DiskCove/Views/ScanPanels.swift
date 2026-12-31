@@ -469,6 +469,12 @@ struct ProgressPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var scanGuidance: String {
+        if workspace.cloudPausable {
+            if workspace.stoppingSmartScan { return "Closing cloud checks safely…" }
+            if workspace.deepWaiting { return "Paused. Keep the app open to resume this inventory or comparison." }
+            if workspace.deepPaused { return "Pausing at the next safe checkpoint…" }
+            return "Local inventory and comparisons only. Online-only contents stay offline."
+        }
         if workspace.stoppingSmartScan { return "Finishing active checks safely. Early marks stay in memory until you quit." }
         if workspace.deepPaused {
             if workspace.recheckingPreview { return "Rechecking marked files before resuming…" }
@@ -560,9 +566,19 @@ struct ProgressPanel: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 HStack {
+                    if workspace.cloudPausable {
+                        Button(workspace.deepWaiting ? "Resume" : workspace.deepPaused ? "Pausing…" : "Pause") {
+                            workspace.toggleCloudPause()
+                        }.disabled(workspace.deepPaused && !workspace.deepWaiting)
+                    }
                     if !workspace.deepChecks.isEmpty {
-                        Button(workspace.deepPaused ? "Resume Deep Scan" : "Pause Deep Scan") { workspace.toggleDeepPause() }
-                            .disabled(workspace.recheckingPreview)
+                        let state = workspace.scanControl
+                        Button(state == .scanning ? "Pause Deep Scan" : state.rawValue) {
+                            guard state == workspace.scanControl else { return }
+                            workspace.toggleDeepPause()
+                        }
+                        .disabled(state != .paused && state != .scanning)
+                        .accessibilityAddTraits(.updatesFrequently)
                     }
                     if workspace.continuingDeepScan {
                         Button("Stop & Review Quick Results") { workspace.reviewQuickResults() }

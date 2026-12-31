@@ -18,7 +18,7 @@ public struct StartupItem: Identifiable, Equatable, Sendable {
     public fileprivate(set) var blocked: String?
     // A read-only item can be entirely normal, e.g. an administrator-managed daemon.
     public fileprivate(set) var needsReview = false
-    fileprivate let stamp: Stamp
+    let stamp: Stamp
     fileprivate let override: Bool?
     let executable: Stamp?
     fileprivate let arguments: Data

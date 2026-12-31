@@ -11,6 +11,10 @@ public struct CarePlan: Sendable {
         (cleanup?.count ?? 0) + helpers.count + (refresh ? 1 : 0) + (updates?.items.count ?? 0)
     }
 
+    public var mixed: Bool {
+        [cleanup != nil, !helpers.isEmpty, refresh, updates != nil].filter { $0 }.count > 1
+    }
+
     public init?(cleanup: SmartCleanup.Plan?, helpers: [StartupItem], refresh: Bool, upgrades: [AppUpgrade], goal: Int64? = nil) {
         self.goal = cleanup != nil && (goal ?? 0) > 0 ? goal : nil
         self.cleanup = cleanup
@@ -103,5 +107,64 @@ public struct CareOutcome: Sendable {
 
     public func change(sinceRun current: StorageTrend.Point?) -> Int64? {
         CleanupOutcome.change(before: baseline, after: current)
+    }
+}
+
+
+/// No executable requests, raw arguments or consent survive a restart.
+public struct CareItinerary: Codable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case pending = "Remaining", completed = "Completed", blocked = "Blocked", uncertain = "Uncertain"
+    }
+    public struct Step: Identifiable, Codable, Sendable {
+        public let id: UUID
+        public let title: String
+        public let kind: ActivityRecord.Kind
+        let path: URL?
+        let stamp: Stamp?
+        let program: Stamp?
+        let offer: [String]
+        public internal(set) var state = State.pending
+
+        public func matches(_ item: StartupItem) -> Bool {
+            kind == .startupOff && path == item.url && item.source == .userAgent &&
+            stamp == item.stamp && program == item.executable && item.enabled == true &&
+            item.blocked == nil && !item.needsReview && item.program != nil
+        }
+
+        public func matches(_ update: AppUpgrade) -> Bool {
+            kind == .upgrade && update.appURL == path && offer == [update.id, update.installed, update.latest]
+        }
+    }
+
+    public let date: Date
+    public let batch: UUID?
+    public let files: Int
+    public internal(set) var steps: [Step]
+    public internal(set) var moved = 0
+    public internal(set) var blocked = 0
+    public internal(set) var uncertain = 0
+    private let before: StorageTrend.Point?
+    public func change(_ reading: StorageTrend.Point?) -> Int64? {
+        CleanupOutcome.change(before: before, after: reading)
+    }
+
+    init(_ plan: CarePlan, batch: UUID?, before: StorageTrend.Point?) {
+        self.before = before
+        self.batch = batch
+        date = .now
+        files = plan.cleanup?.count ?? 0
+        steps = plan.helpers.map {
+            Step(id: UUID(), title: "Disable at login · " + $0.label, kind: .startupOff, path: $0.url,
+                 stamp: $0.stamp, program: $0.executable, offer: [])
+        }
+        if plan.refresh {
+            steps.append(Step(id: UUID(), title: "Refresh ClamAV signatures", kind: .definitions,
+                              path: nil, stamp: nil, program: nil, offer: []))
+        }
+        for app in plan.updates?.items ?? [] {
+            steps.append(Step(id: UUID(), title: "Update " + app.name + " → " + app.latest, kind: .upgrade,
+                              path: app.appURL, stamp: nil, program: nil, offer: [app.id, app.installed, app.latest]))
+        }
     }
 }

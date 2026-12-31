@@ -114,7 +114,43 @@ final class Workspace {
         get { photoReview != nil }
         set { if !newValue { photoReview = nil } }
     }
-    var cloudReport: CloudReport?
+    var cloudReport: CloudReport? { didSet { restoredCloud = nil } }
+    var restoredCloud: CloudDraft?
+    var cloudDraft: CloudDraft?
+    private(set) var savingCloudDraft = false
+    var cloudMessage: String?
+    var cloudPausable: Bool { busy == .cloud && deepControl != nil }
+
+    func toggleCloudPause() {
+        guard cloudPausable, !stoppingSmartScan, !deepPaused || deepWaiting else { return }
+        deepPaused.toggle()
+        deepWaiting = false
+        deepControl?.setPaused(deepPaused)
+    }
+
+    func loadCloudDraft() async {
+        let home = maintenance.home
+        do { cloudDraft = try await Task.detached { try CloudDraft.load(home: home) }.value }
+        catch { cloudMessage = "Couldn’t read the local cloud review draft." }
+    }
+
+    func saveCloudDraft(_ draft: CloudDraft?) {
+        guard !locked else { return }
+        let home = maintenance.home
+        guard !savingCloudDraft else { return }
+        savingCloudDraft = true
+        Task {
+            defer { savingCloudDraft = false }
+            do {
+                try await Task.detached {
+                    if let draft { try draft.save(home: home) }
+                    else { try CloudDraft.forget(home: home) }
+                }.value
+                cloudDraft = draft
+                cloudMessage = draft == nil ? "Draft forgotten." : "Private draft saved for seven days."
+            } catch { cloudMessage = "Draft could not be changed." }
+        }
+    }
     var integrityReport: IntegrityReport?
     var malware = MalwareScanner()
     let quarantine = Quarantine()
@@ -252,8 +288,29 @@ final class Workspace {
     private(set) var previewChecks = [CareCheck]()
     private(set) var deepChecks = Set<CareTool>()
     private var deepControl: CarePacing?
+    private var resumeDelivery: (() -> Void)?
     private(set) var deepPaused = false
     private(set) var deepWaiting = false
+    enum ScanControl: String {
+        case idle, scanning, pausing = "Pausing…", paused = "Resume Deep Scan"
+        case resuming = "Resuming…", checking = "Validating…", stopping = "Stopping…"
+    }
+    var scanControl: ScanControl {
+        if stoppingSmartScan { return .stopping }
+        guard busy == .overview else { return .idle }
+        if recheckingPreview { return deepPaused ? .resuming : .checking }
+        if deepPaused { return deepWaiting ? .paused : .pausing }
+        return .scanning
+    }
+    #if DEBUG
+    @ObservationIgnored private(set) var controlEvents = [(ScanControl, ContinuousClock.Instant)]()
+    #endif
+    private func noteControl() {
+        #if DEBUG
+        if controlEvents.count >= 32 { controlEvents.removeFirst() }
+        controlEvents.append((scanControl, .now))
+        #endif
+    }
     private(set) var deepLimited = false
     private var droppedOnResume = 0
     var resumeNotice: String? {
@@ -339,7 +396,7 @@ final class Workspace {
     private var token: UUID?
     var scanning: Bool { busy != nil }
     var reviewing: Bool { careFiles != nil || plan != nil || changedExplorerFiles != nil || toolRequest != nil || reviewingPhotos || showingGuide || pendingReview != nil }
-    var locked: Bool { moving || scanning || reviewing || beaconUpdates.showing || beaconUpdates.installing }
+    var locked: Bool { savingCloudDraft || moving || scanning || reviewing || beaconUpdates.showing || beaconUpdates.installing }
 
     func updateIgnoreList(_ urls: [URL], remove: Bool = false) {
         guard !locked, rulesAreCurrent() else { return }
@@ -539,18 +596,21 @@ final class Workspace {
     }
 
     func toggleDeepPause() {
-        guard let control = deepControl, !stoppingSmartScan, !recheckingPreview else { return }
+        guard busy == .overview, let control = deepControl, !stoppingSmartScan, !recheckingPreview else { return }
         if !deepPaused {
             deepPaused = true
+            noteControl()
             control.setPaused(true)
             return
         }
+        guard deepWaiting else { return }
         guard rulesAreCurrent(), deepChecks == scanOptions(background: false).enabledChecks else {
             error = "Scan settings changed. Start a new Smart Scan."
             cancel()
             return
         }
         recheckingPreview = true
+        noteControl()
         let choices = previewPicks
         let job = Task.detached(priority: .userInitiated) { [previewSections, ignored, browsers, home = maintenance.home] in
             try CareReport.recheckPreview(choices, sections: previewSections, home: home, ignored: ignored,
@@ -567,14 +627,18 @@ final class Workspace {
             recheckingPreview = false
             deepPaused = false
             deepWaiting = false
+            noteControl()
             control.setPaused(false)
+            let delivery = resumeDelivery
+            resumeDelivery = nil
+            delivery?()
         }
     }
 
     private func freezePreview() async throws -> ([URL: Int64], [SmartCleanup.Section]) {
         // Pause can arrive between the final worker checkpoint and this main-actor hop.
         while deepPaused {
-            deepWaiting = true
+            if !deepWaiting { deepWaiting = true; noteControl() }
             try await Task.sleep(for: .milliseconds(40))
         }
         try Task.checkCancellation()
@@ -900,10 +964,19 @@ final class Workspace {
         }
     }
 
-    func scanCloud(_ folder: URL? = nil) {
+    func scanCloud(_ folder: URL? = nil, restoring draft: CloudDraft? = nil) {
+        guard rulesAreCurrent() else { return }
+        cloudMessage = nil
         runScan(.cloud) { [cloud] scanner, progress in
             try cloud.scan(folder, ignoring: scanner.ignored, progress: progress)
-        } receive: { self.cloudReport = $0 }
+        } receive: { report in
+            guard self.rulesAreCurrent() else { return }
+            self.cloudReport = report
+            if let draft {
+                self.restoredCloud = draft
+                self.cloudMessage = "Restored \(draft.restore(report).count) of \(draft.count) marks. Compare local contents again if needed."
+            }
+        }
     }
 
     func scanGoalDownloads() {
@@ -923,7 +996,7 @@ final class Workspace {
                 self.error = "The goal, volume or exclusions changed. Check space and scan downloads again."
                 return
             }
-            self.maintenance.goalDownloads = ($0.date, $0.total.eligible, $0.skipped)
+            self.maintenance.goalDownloads = ($0.date, $0.total.eligible, $0.skipped, $0.total.guided)
             self.cloudReport = $0
         }
     }
@@ -1040,7 +1113,7 @@ final class Workspace {
         } receive: { if self.rulesAreCurrent() { self.integrityReport = $0 } }
     }
 
-    func checkUpdates(resuming: Bool = false) {
+    func checkUpdates(resuming: Bool = false, step: CareItinerary.Step? = nil) {
         guard rulesAreCurrent() else { return }
         let source = includeBrew ? brew : nil
         runScan(.updates) { [applications, catalog, includeStore, includePublishers, excluded = maintenance.ignoredUpdates] scanner, progress in
@@ -1051,7 +1124,15 @@ final class Workspace {
             guard self.rulesAreCurrent() else { return }
             self.updates = $0
             self.maintenance.checkedVersions($0)
-            if resuming && self.page == .updates {
+            if let step {
+                guard let item = self.visibleUpdates?.rows.compactMap(\.installable).first(where: step.matches),
+                      item.enabled(brew: self.includeBrew, publishers: self.includePublishers),
+                      let queue = UpdateQueue([item]) else {
+                    self.error = "The exact saved update isn’t eligible. Check enabled sources, compatibility and versions."
+                    return
+                }
+                self.toolRequest = ToolRequest(action: .upgrade(queue), step: step.id)
+            } else if resuming && self.page == .updates {
                 self.reviewRemaining($0)
             } else if self.pendingUpdates.manualCount > 0 {
                 self.pendingUpdates.confirmManual(self.maintenance.visible($0).rows)
@@ -1072,12 +1153,16 @@ final class Workspace {
         count = 0
         let id = UUID()
         token = id
-        if !deepChecks.isEmpty {
+        if !deepChecks.isEmpty || destination == .cloud {
             deepControl = CarePacing { [weak self] waiting, limited in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.token == id, !self.stoppingSmartScan else { return }
-                    self.deepWaiting = self.deepPaused && waiting
-                    self.deepLimited = limited
+                    // A late load reading cannot revoke a worker's pause acknowledgement.
+                    if waiting && self.deepPaused && !self.deepWaiting {
+                        self.deepWaiting = true
+                        self.noteControl()
+                    }
+                    if self.deepLimited != limited { self.deepLimited = limited }
                 }
             }
         }
@@ -1145,6 +1230,13 @@ final class Workspace {
     // Bound main-thread time even when a scanner produces pages faster than the view can paint.
     private func deliver(_ buffer: OSAllocatedUnfairLock<CarePreviews>, for id: UUID) {
         guard token == id, !stoppingSmartScan else { return }
+        if deepPaused || resuming != nil {
+            // Keep queued pages intact while paused. Stop invalidates this delivery token.
+            resumeDelivery = { [weak self] in
+                self?.deliver(buffer, for: id)
+            }
+            return
+        }
         let budget = deepControl?.previewBudget() ?? (pages: 8, delayMS: 8)
         let deadline = ContinuousClock.now + .milliseconds(2)
         let visible = careFiles?.filter.category.map { Set([$0]) }
@@ -1186,6 +1278,7 @@ final class Workspace {
         previewChecks = []
         deepChecks = []
         deepControl = nil
+        resumeDelivery = nil
         deepPaused = false
         deepLimited = false
         deepWaiting = false
@@ -1199,6 +1292,7 @@ final class Workspace {
         previewSpace = nil
         scanTask = nil
         busy = nil
+        noteControl()
         startedAt = nil
     }
 
@@ -1212,8 +1306,10 @@ final class Workspace {
 
     func cancel() {
         guard let busy = self.busy, !stoppingSmartScan else { return }
+        if busy == .cloud { stoppingSmartScan = true }
         if busy == .overview {
             stoppingSmartScan = true
+            noteControl()
             stoppingReview = careFiles
             stoppingReview?.flush(in: self)
             stoppingReview?.stop()
@@ -1250,7 +1346,7 @@ final class Workspace {
             self.retrying = nil
         }
         // A cancelled file comparison may still be unwinding. Keep review actions locked until it ends.
-        if busy == .overview { return }
+        if busy == .overview || busy == .cloud { return }
         finishScan()
         scanNotice = ScanNotice(page: busy, cancelled: true)
     }
@@ -1430,6 +1526,64 @@ final class Workspace {
         }
     }
 
+    func saveTasks(_ request: ToolRequest) {
+        guard request.id == toolRequest?.id, !moving, !scanning, case .smart(let plan) = request.action,
+              plan.mixed, rulesAreCurrent(), !request.conflicts(with: ignored) else { return }
+        toolRequest = nil
+        beginOperation("Saving Smart Care plan")
+        Task {
+            await loadHistory()
+            defer { moving = false; startedAt = nil }
+            guard let history, history.itinerary == nil else {
+                error = "Finish or forget the current plan in Activity before saving another."
+                return
+            }
+            do {
+                self.history = try await history.planning(plan, before: diskBefore?.reading)
+                clearTaskSelection()
+                page = .activity
+            } catch { self.error = "Couldn’t save all tasks. Check existing queues and available space. Nothing ran." }
+        }
+    }
+
+    func forgetTasks() {
+        guard !locked, let history else { return }
+        beginOperation("Forgetting Smart Care reminders")
+        Task {
+            defer { moving = false; startedAt = nil }
+            do { self.history = try await history.reservingStep(nil) }
+            catch { self.error = "Unable to forget this plan safely." }
+        }
+    }
+
+    func reviewStep(_ step: CareItinerary.Step) {
+        guard !locked, rulesAreCurrent(), history?.itinerary?.steps.contains(where: {
+            $0.id == step.id && $0.state == .pending
+        }) == true else { return }
+        switch step.kind {
+        case .startupOff:
+            runScan(.activity) { [startup] _, _ in
+                try startup.scan().items.first(where: step.matches)
+            } receive: { item in
+                guard let item, !self.ignored.overlaps(item.url) else {
+                    self.error = "The helper changed or is no longer eligible. Check Background Items."
+                    return
+                }
+                self.toolRequest = ToolRequest(action: .startup(item, enabled: false), step: step.id)
+            }
+        case .definitions:
+            guard canRefreshSignatures, malware.installed, malware.canUpdate,
+                  let plan = CarePlan(cleanup: nil, helpers: [], refresh: true, upgrades: []) else {
+                error = "Check ClamAV and FreshClam availability in Protection."
+                return
+            }
+            toolRequest = ToolRequest(action: .smart(plan), step: step.id)
+        case .upgrade:
+            checkUpdates(step: step)
+        default: break
+        }
+    }
+
     func confirm(_ request: ToolRequest, quitTargets: [String: UpdateQuitTarget] = [:], approveBlocker: Bool = false) {
         guard toolRequest?.id == request.id, !moving, !scanning else { return }
         toolRequest = nil
@@ -1437,6 +1591,21 @@ final class Workspace {
         guard approveBlocker == (request.retry?.blocker != nil) else {
             error = "Review the blocking app and confirm again. Nothing was changed."
             return
+        }
+        if let id = request.step {
+            guard let step = history?.itinerary?.steps.first(where: { $0.id == id && $0.state == .pending }) else {
+                error = "This step is no longer available."
+                return
+            }
+            let eligible: Bool
+            switch request.action {
+            case .startup(let item, let enabled):
+                eligible = !enabled && step.matches(item) && !ignored.overlaps(item.url)
+            case .smart(let plan): eligible = step.kind == .definitions && plan.refresh && plan.count == 1
+            case .upgrade(let queue): eligible = queue.items.count == 1 && queue.items.allSatisfy(step.matches)
+            default: eligible = false
+            }
+            guard eligible else { error = "The task changed. Check the original tool."; return }
         }
         if let retry = request.retry, !available(retry.group, remaining: retry.remaining) || retry.smartFolders.map({ $0 != maintenance.folders }) == true {
             error = "The saved selection changed. Review Activity again."
@@ -1450,8 +1619,16 @@ final class Workspace {
         switch request.action {
         case .retryFiles(let plan, _): total = plan.files.count
         case .smart(let plan):
+            if request.step != nil {
+                guard plan.count == 1, plan.refresh, canRefreshSignatures, malware.installed, malware.canUpdate else {
+                    error = "Signature refresh is no longer available."
+                    return
+                }
+                total = 1
+                break
+            }
             if request.splitRequired {
-                error = "For more than 100 cleanup items, review maintenance and updates separately."
+                error = "Save mixed tasks in Activity and confirm each step separately."
                 return
             }
             guard care != nil, plan.updates?.items.allSatisfy(eligibleUpgrades.contains) != false,
@@ -1509,13 +1686,26 @@ final class Workspace {
         if case .uninstall(let app, _) = request.action { removals.forgetInstallations([app]) }
         let stop = operationStop
         Task {
+            if let id = request.step {
+                do {
+                    guard let history else { throw CocoaError(.fileReadUnknown) }
+                    self.history = try await history.reservingStep(id)
+                } catch {
+                    operationStop = nil
+                    updatingApps = false
+                    moving = false
+                    startedAt = nil
+                    self.error = "The plan changed or couldn’t be saved. No task ran."
+                    return
+                }
+            }
             let journal: CleanupJournal?
             if let total {
                 guard let log = await prepareJournal(total, request: request) else { return }
                 journal = log
             } else { journal = nil }
             if let queue = request.updateQueue {
-                pendingUpdates.begin(queue)
+                if request.step == nil { pendingUpdates.begin(queue) }
                 updateRun = UpdateRun(queue: queue)
             }
             let quit: UpdateQueue.Quit = { [applications] item in
@@ -1653,7 +1843,7 @@ final class Workspace {
             }
             var outstanding = [String]()
             var goal: Int64?
-            if case .smart(let plan) = request.action, let care {
+            if request.step == nil, case .smart(let plan) = request.action, let care {
                 outstanding = followUp(for: care, plan: plan)
                 goal = plan.goal
             }
@@ -1745,7 +1935,7 @@ final class Workspace {
             if let trashPlan { return CleanupRetry.trash(trashPlan, results: results) }
             return request?.skippedItems(in: results) ?? []
         }.value
-        history = await history?.adding(results, completing: journal, retries: retries)
+        history = await history?.adding(results, completing: journal, retries: retries, step: request?.step)
         if journal?.failed == true { error = "The cleanup log stopped saving. Check completed items in Activity before continuing." }
         let before = diskBefore?.reading
         let current = Disk()

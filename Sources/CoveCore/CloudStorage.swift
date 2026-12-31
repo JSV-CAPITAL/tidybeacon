@@ -11,7 +11,11 @@ public struct CloudFile: Identifiable, Hashable, Sendable {
     public let allocated: Int64
     public let modified: Date
     public let status: Status
-    let complete: Bool
+    public let pinned: Bool
+    public let complete: Bool
+    public var suggested: Bool {
+        complete && !pinned && allocated > 0 && (canRelease || provider != .iCloud)
+    }
     public var canRelease: Bool { provider == .iCloud && status == .downloaded }
     fileprivate let stamp: Stamp
 }
@@ -135,14 +139,15 @@ public struct CloudStorage: Sendable {
         if info.st_flags & UInt32(SF_DATALESS) != 0 { state = .cloudOnly }
         else if account.provider == .iCloud { state = (try? status(url)) ?? .uncertain }
         let complete = state != .cloudOnly && FileItem(url, info: info).map(Downloads.isComplete) == true
-        if state == .downloaded, !complete || info.st_blocks == 0 || pinned(url) {
+        let pinned = state != .cloudOnly && pinned(url)
+        if state == .downloaded, !complete || info.st_blocks == 0 || pinned {
             state = .uncertain
         }
         guard let current = metadata(url), Stamp(current) == Stamp(info) else { return nil }
         return CloudFile(url: url, account: account, size: info.st_size,
                          allocated: state == .cloudOnly ? 0 : info.st_blocks * 512,
                          modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)),
-                         status: state, complete: complete, stamp: Stamp(info))
+                         status: state, pinned: pinned, complete: complete, stamp: Stamp(info))
     }
 
     private func locations(_ folder: URL?, ignoring ignored: IgnoreList, skipped: inout Int) throws -> [(URL, CloudProvider)] {
@@ -190,7 +195,7 @@ public struct CloudStorage: Sendable {
         for url in selected { excluded.insert(url) }
         for section in cleanup?.sections ?? [] {
             for item in section.items {
-                try Task.checkCancellation()
+                try CarePacing.checkpoint()
                 excluded.insert(item.url)
                 if let keeper = item.keeper { excluded.insert(keeper.url) }
             }
@@ -202,7 +207,15 @@ public struct CloudStorage: Sendable {
 
     private func scan(_ folder: URL?, ignoring ignored: IgnoreList, goalDevice: dev_t?,
                       progress: @Sendable (String, Int) -> Void) throws -> CloudReport {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let previous = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
+        guard previous >= 0, setiopolicy_np(policy, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw CloudError.unsafeRead }
+        defer { _ = setiopolicy_np(policy, IOPOL_SCOPE_THREAD, previous) }
+        guard getiopolicy_np(policy, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF else {
+            throw CloudError.unsafeRead
+        }
         var files = [CloudFile]()
         var totals = [CloudProvider: CloudTotals]()
         var accounts = [CloudAccount: CloudTotals]()
@@ -212,7 +225,7 @@ public struct CloudStorage: Sendable {
         var skipped = 0
         var examined = 0
         for (base, provider) in try locations(folder, ignoring: ignored, skipped: &skipped) {
-            try Task.checkCancellation()
+            try CarePacing.checkpoint()
             let start = folder ?? base
             if ignored.contains(start) { skipped += 1; continue }
             guard let device = safeFolder(start, under: base), goalDevice == nil || goalDevice == device else {
@@ -225,7 +238,7 @@ public struct CloudStorage: Sendable {
             progress(phase, examined)
             var stack = [start]
             while let dir = stack.popLast() {
-                try Task.checkCancellation()
+                try CarePacing.checkpoint()
                 guard safeFolder(dir, under: base) == device, let entries = try? FileManager.default.contentsOfDirectory(
                     at: dir, includingPropertiesForKeys: [], options: .skipsHiddenFiles) else {
                     if dir == folder { throw CloudError.unavailable }
@@ -235,7 +248,7 @@ public struct CloudStorage: Sendable {
                 if totals[provider] == nil { totals[provider] = CloudTotals() }
                 if accounts[account] == nil { accounts[account] = CloudTotals() }
                 for url in entries {
-                    try Task.checkCancellation()
+                    try CarePacing.checkpoint()
                     if ignored.contains(url) { continue }
                     examined += 1
                     if examined.isMultiple(of: 128) { progress(phase, examined) }
@@ -261,7 +274,7 @@ public struct CloudStorage: Sendable {
                 }
             }
         }
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         files.sort { $0.allocated == $1.allocated ? $0.size > $1.size : $0.allocated > $1.allocated }
         return CloudReport(folder: folder, files: files, skipped: skipped, providers: totals,
                            accounts: accounts, total: total, possibleCopies: copies)
@@ -269,7 +282,7 @@ public struct CloudStorage: Sendable {
 
     public func compareCopies(in folder: URL?, including local: URL?, scanner: Scanner,
                               progress: @Sendable (String, Int) -> Void = { _, _ in }) throws -> CloudReport {
-        try Task.checkCancellation()
+        try CarePacing.checkpoint()
         // An item can become a placeholder between lstat and open. Keep this scope synchronous.
         let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
         let previous = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
@@ -293,8 +306,8 @@ public struct CloudStorage: Sendable {
         var candidates = [FileItem]()
         var cloud = [URL: CloudFile]()
         for file in report.files where file.status != .cloudOnly {
-            try Task.checkCancellation()
-            guard accounts.contains(file.account), file.complete, file.allocated > 0,
+            try CarePacing.checkpoint()
+            guard accounts.contains(file.account), !file.pinned, file.complete, file.allocated > 0,
                   file.provider != .iCloud || file.canRelease,
                   let info = metadata(file.url), Stamp(info) == file.stamp,
                   let item = FileItem(file.url, info: info), Downloads.isComplete(item)
@@ -307,7 +320,7 @@ public struct CloudStorage: Sendable {
             let files = try scanner.scan(.files(local), progress: progress)
             skipped += files.skipped
             for item in files.files where sizes.contains(item.size) {
-                try Task.checkCancellation()
+                try CarePacing.checkpoint()
                 guard scanner.permitsExplorerFolder(item.url.deletingLastPathComponent()),
                       !FileManager.default.isUbiquitousItem(at: item.url)
                 else { skipped += 1; continue }
@@ -323,6 +336,18 @@ public struct CloudStorage: Sendable {
         }
         report.comparison = CloudComparison(groups: groups, localFolder: local, skipped: skipped + result.skipped)
         return report
+    }
+
+    /// Only the original inode becoming dataless confirms a local state change.
+    public func verifyProvider(_ file: CloudFile, ignoring rules: IgnoreList) -> Bool {
+        guard file.provider != .iCloud, file.suggested, !rules.contains(file.url),
+              let providers, file.account.root.deletingLastPathComponent().standardizedFileURL == providers.standardizedFileURL,
+              let device = safeFolder(file.url.deletingLastPathComponent(), under: file.account.root),
+              let current = metadata(file.url), current.st_dev == device, current.st_dev == file.stamp.device,
+              current.st_ino == file.stamp.inode, current.st_birthtimespec.tv_sec == file.stamp.birth,
+              current.st_birthtimespec.tv_nsec == file.stamp.birthNanos, current.st_size == file.size,
+              let latest = inspect(file.url, info: current, account: file.account) else { return false }
+        return latest.status == .cloudOnly
     }
 
     public func release(_ files: [CloudFile]) -> [CloudReceipt] {
@@ -343,5 +368,61 @@ public struct CloudStorage: Sendable {
                 return CloudReceipt(file: file, failure: error.localizedDescription)
             }
         }
+    }
+}
+
+
+/// Store review hints only. Restoring always rereads inventory without opening contents.
+public struct CloudDraft: Codable, Sendable {
+    public let date: Date
+    public let folder: URL?
+    public let filter: CloudReport.Filter
+    public let provider: CloudProvider?
+    public let account: URL?
+    private let marks: [URL: Stamp]
+    public var count: Int { marks.count }
+
+    public init(report: CloudReport, selected: Set<URL>, filter: CloudReport.Filter,
+                provider: CloudProvider?, account: URL?) throws {
+        guard report.goalStart == nil, selected.count <= BulkCleanup.capacity else { throw SupportFile.Failure.tooLarge }
+        date = .now
+        folder = report.folder
+        self.filter = filter
+        self.provider = provider
+        self.account = account
+        var identities = [URL: Stamp]()
+        for file in report.files where file.canRelease && selected.contains(file.url) { identities[file.url] = file.stamp }
+        guard identities.count == selected.count else { throw SupportFile.Failure.stale }
+        marks = identities
+    }
+
+    public func restore(_ report: CloudReport) -> Set<URL> {
+        guard folder == report.folder, report.goalStart == nil, (0..<604800).contains(Date.now.timeIntervalSince(date)) else { return [] }
+        return Set(report.files.compactMap { $0.canRelease && marks[$0.url] == $0.stamp ? $0.url : nil })
+    }
+
+    private static func file(_ home: URL) -> SupportFile { SupportFile(home: home, filename: "CloudReview.json") }
+
+    public func save(home: URL) throws {
+        let file = Self.file(home)
+        _ = try file.write(JSONEncoder().encode(self), replacing: file.read().stamp)
+    }
+
+    public static func forget(home: URL) throws {
+        let file = file(home)
+        if let stamp = try file.read().stamp { try file.forget(stamp) }
+    }
+
+    public static func load(home: URL, now: Date = .now) throws -> Self? {
+        let file = file(home)
+        let (stamp, data) = try file.read()
+        guard let stamp else { return nil }
+        guard let data else { throw SupportFile.Failure.storage }
+        let draft = try JSONDecoder().decode(Self.self, from: data)
+        guard draft.count <= BulkCleanup.capacity, (0..<604800).contains(now.timeIntervalSince(draft.date)) else {
+            try file.forget(stamp)
+            return nil
+        }
+        return draft
     }
 }

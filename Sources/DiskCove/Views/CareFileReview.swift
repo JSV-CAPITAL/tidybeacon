@@ -266,6 +266,7 @@ struct CareFileReview: View {
             if review.date == nil {
                 HStack {
                     Text(workspace.stoppingSmartScan ? "Stopping safely… Keeping your early marks in memory." : workspace.recheckingPreview ? "Rechecking marked files…"
+                        : workspace.scanControl == .pausing ? "Pausing at the next checkpoint…"
                         : workspace.deepPaused ? "Scan paused. Resume after closing this review."
                         : "Scanning · Close keeps your marks and lets the scan continue.")
                         .font(.callout).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)

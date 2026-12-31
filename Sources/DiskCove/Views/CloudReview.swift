@@ -5,6 +5,30 @@ struct CloudReview: View {
     let workspace: Workspace
 
     var body: some View {
+        VStack(spacing: 8) {
+            if workspace.cloudReport?.goalStart == nil {
+                HStack {
+                    if let draft = workspace.cloudDraft {
+                        Button("Recheck Draft (\(draft.count))") { workspace.scanCloud(draft.folder, restoring: draft) }
+                            .help(draft.folder?.path ?? "All cloud folders")
+                        Button("Forget Draft") { workspace.saveCloudDraft(nil) }
+                    }
+                    if let message = workspace.cloudMessage {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if workspace.maintenance.cleanupGoal != nil {
+                        Button("Check Goal Downloads") { workspace.scanGoalDownloads() }
+                    } else {
+                        Button("Plan Cleanup…") { workspace.settingGoal = true }
+                    }
+                }.disabled(workspace.locked)
+            }
+            review
+        }.task { await workspace.loadCloudDraft() }
+    }
+
+    @ViewBuilder private var review: some View {
         if let report = workspace.cloudReport, report.goalStart == nil || report.goalStart == workspace.maintenance.cleanupGoal?.start.date {
             VStack(alignment: .leading, spacing: 12) {
                 if report.goalStart != nil {
@@ -17,6 +41,7 @@ struct CloudReview: View {
                         description: Text("Check that a supported drive appears in Finder and macOS allows access. Hidden items, packages, protected and online-only folders are excluded."))
                 } else {
                     CloudFiles(workspace: workspace, report: report).id(report.date)
+                        .onAppear { workspace.restoredCloud = nil }
                 }
                 if report.skipped > 0 {
                     Text("\(report.skipped.formatted()) protected, unsupported or inaccessible entries skipped.")
@@ -67,6 +92,7 @@ struct CloudReview: View {
                 Label("\(report.files.count.formatted()) files measured", systemImage: "icloud").font(.headline)
             }
             Spacer()
+            if workspace.cloudDraft != nil && workspace.savingCloudDraft { ProgressView().controlSize(.small) }
             if report.folder != nil {
                 Button("Scan All") { workspace.scanCloud() }.disabled(workspace.locked)
             }
@@ -103,11 +129,23 @@ private struct CloudFiles: View {
     let workspace: Workspace
     let report: CloudReport
     @State private var query = ""
+    @State private var providerStatus: String?
+    init(workspace: Workspace, report: CloudReport) {
+        self.workspace = workspace
+        self.report = report
+        if let draft = workspace.restoredCloud {
+            _selected = State(initialValue: draft.restore(report))
+            _provider = State(initialValue: draft.provider)
+            _account = State(initialValue: report.accounts.keys.first { $0.root == draft.account })
+            _filter = State(initialValue: draft.filter)
+        }
+    }
     @State private var selected = Set<URL>()
     @State private var provider: CloudProvider?
     @State private var account: CloudAccount?
     @State private var filter = CloudReport.Filter.all
     @State private var showDetails = false
+    @State private var saving = false
     @State private var showOptions = false
     @State private var showMatches = true
 
@@ -126,6 +164,7 @@ private struct CloudFiles: View {
     }
 
     var body: some View {
+        if let providerStatus { Text(providerStatus).font(.callout).foregroundStyle(.secondary) }
         if report.goalStart != nil {
             goalFiles
         } else {
@@ -166,9 +205,24 @@ private struct CloudFiles: View {
                     Text("Verified copies (\(comparison.groups.count))").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
             } else {
-                Text("Find identical files, even with different names.").foregroundStyle(.secondary)
+                Button("Rank Local Savings") {
+                query = ""
+                filter = .ranked
+                provider = nil
+                account = nil
+            }
+            Text("\(bytes(report.total.eligible)) eligible · \(bytes(report.total.guided)) Finder review").font(.callout)
             }
             Spacer()
+            Button("Save Draft…") { saving = true }.disabled(workspace.locked)
+                .confirmationDialog("Save scope, filters and selected paths locally for seven days? This replaces the previous cloud draft.", isPresented: $saving, titleVisibility: .visible) {
+                    Button("Save Draft") {
+                        do {
+                            workspace.saveCloudDraft(try CloudDraft(report: report, selected: selected, filter: filter,
+                                                                   provider: provider, account: account?.root))
+                        } catch { workspace.error = "Save at most 4,096 eligible selections." }
+                    }
+                }
             Button("Compare Copies…") { showOptions = true }
                 .disabled(workspace.locked)
                 .confirmationDialog("Compare files stored on this Mac?", isPresented: $showOptions, titleVisibility: .visible) {
@@ -248,6 +302,10 @@ private struct CloudFiles: View {
                     Text("Local counts allocated blocks. Total adds the full file sizes visible in this scan. Actual disk savings can vary.\n\nOnly fully uploaded, current iCloud files marked removable can be selected. Shared files, detected pins, sync errors and uncertain states stay protected. Check Keep Downloaded in Finder before removing anything you need offline.")
                         .fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 330)
                 }
+        }
+        if filter == .ranked {
+            Text("Largest allocations first · \(totals.pinned) known pins · \(totals.incomplete) incomplete. Finder candidates require sync checks and don’t count toward your goal.")
+                .font(.callout)
         }
         if filter == .suggestions {
             Text("At least 100 MB on disk or unchanged for 90 days. Check sync and keep anything you need offline.")
@@ -396,13 +454,26 @@ private struct CloudFiles: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
                 Text(file.modified.formatted(date: .abbreviated, time: .omitted)).help("Last modified")
-                Text(file.canRelease ? "Local download" : remote ? "Cloud only" : "Check in Finder")
+                Text(file.canRelease ? "Local download" : remote ? "Cloud only" : file.pinned ? "Pinned" : !file.complete ? "Incomplete" : "Check in Finder")
                     .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .trailing, spacing: 4) {
                 Text("\(bytes(file.allocated)) local")
                 Text("\(bytes(file.size)) total").font(.caption).foregroundStyle(.secondary)
             }.monospacedDigit().frame(minWidth: 92, alignment: .trailing)
+            if file.provider != .iCloud && file.suggested {
+                Button("Verify") {
+                    let storage = workspace.cloud
+                    let rules = workspace.ignored
+                    Task {
+                        let verified = await Task.detached { storage.verifyProvider(file, ignoring: rules) }.value
+                        workspace.maintenance.refreshGoal()
+                        providerStatus = file.url.lastPathComponent + (verified
+                            ? " · Same file now online-only. Rescan for new totals."
+                            : " · Online-only state unconfirmed. Check sync and the file in Finder.")
+                    }
+                }.help("After using the provider’s online-only action in Finder, check this file again.")
+            }
             IgnoreButton(workspace: workspace, url: file.url)
             RevealButton(url: file.url)
         }.padding(.horizontal, 16).frame(height: 60)

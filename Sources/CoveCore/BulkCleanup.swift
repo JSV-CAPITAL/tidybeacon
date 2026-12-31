@@ -36,7 +36,7 @@ public struct BulkCleanup: Codable, Identifiable, Sendable {
     }
 
     func valid(at now: Date) -> Bool {
-        guard (0..<604_800).contains(now.timeIntervalSince(date)), (2...Self.explorerCapacity).contains(planned),
+        guard (0..<604_800).contains(now.timeIntervalSince(date)), (1...Self.explorerCapacity).contains(planned),
               planned <= Self.capacity || groups.allSatisfy(\.isExplorerQueue),
               (0...planned).contains(completed), (0...planned).contains(blocked), (0...planned).contains(uncertain),
               !groups.isEmpty, (0...planned).contains(dismissed),

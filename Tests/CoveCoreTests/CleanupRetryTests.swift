@@ -92,6 +92,40 @@ final class CleanupRetryTests: XCTestCase {
         XCTAssertNil(try fileReview(group, home: home))
     }
 
+    func testMixedSingleFileNeedsReviewAndCannotReplay() async throws {
+        let home = try fixture()
+        let folder = home.appending(path: "Documents", directoryHint: .isDirectory)
+        let file = folder.appending(path: "archive.txt")
+        let fm = FileManager.default
+        for dir in [folder, home.appending(path: "Library/Application Support")] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Data("personal".utf8).write(to: file)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: file.path)
+        let smart = try CoveCore.Scanner(home: home).smartScan(fileFolders: [folder])
+        let cleanup = try SmartCleanup(smart: smart, browsers: [], mail: [])
+        let plan = try XCTUnwrap(CarePlan(cleanup: cleanup.plan(selecting: [file]), helpers: [], refresh: true, upgrades: []))
+        let history = await ActivityHistory.load(home: home)
+        _ = try await history.planning(plan, before: nil)
+        let saved = await ActivityHistory.load(home: home)
+        let group = try XCTUnwrap(saved.remaining.first?.groups.first)
+        XCTAssertEqual(saved.itinerary?.batch, saved.remaining.first?.id)
+        XCTAssertNotNil(try fileReview(group, home: home, folders: [folder]))
+        XCTAssertNil(try fileReview(group, home: home))
+        let marker = try saved.startBatch(source: "Activity", planned: 1, resuming: group)
+        let entry = ActivityRecord(.trash, title: "Simulated block", detail: file.path, failure: "Busy")
+        marker.record(entry)
+        _ = await saved.adding([entry], completing: marker)
+        let after = await ActivityHistory.load(home: home)
+        XCTAssertEqual(after.itinerary?.blocked, 1)
+        XCTAssertEqual(after.itinerary?.steps.first?.state, .pending)
+        XCTAssertFalse(after.containsRemaining(group))
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        let cleared = try await after.reservingStep(nil)
+        XCTAssertNil(cleared.itinerary)
+        XCTAssertEqual(cleared.records.count, 1)
+    }
+
     func testSmartPersonalFilesRespectCurrentScopeProtectionAndTransferStatus() throws {
         let home = try fixture()
         let folder = home.appending(path: "Documents", directoryHint: .isDirectory)

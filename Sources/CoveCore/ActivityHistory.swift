@@ -72,6 +72,7 @@ public struct ActivityHistory: Sendable {
         let interrupted: InterruptedCleanup?
         let retryQueue: RetryQueue?
         var remaining: Remaining? = nil
+        var itinerary: Data? = nil
         var deletions: [TrashInterruption]? = nil
     }
 
@@ -100,6 +101,53 @@ public struct ActivityHistory: Sendable {
     private var stamp: Stamp?
     private var readable = true
     public private(set) var records: [ActivityRecord] = []
+    private var savedTasks: CareItinerary?
+    public var itinerary: CareItinerary? {
+        guard let savedTasks, (0..<604800).contains(Date.now.timeIntervalSince(savedTasks.date)) else { return nil }
+        return savedTasks
+    }
+
+    public func planning(_ plan: CarePlan, before: StorageTrend.Point?) async throws -> Self {
+        guard plan.mixed, itinerary == nil, readable, pending == nil, try journal.read().stamp == nil
+        else { throw SupportFile.Failure.stale }
+        var next = self
+        next.paused = remaining
+        var id: UUID?
+        if let cleanup = plan.cleanup {
+            guard cleanup.count <= BulkCleanup.capacity - remaining.reduce(0, { $0 + $1.remaining }) else {
+                throw SupportFile.Failure.tooLarge
+            }
+            let batch = try BulkCleanup(groups: CleanupRetry.smart(cleanup, results: nil), planned: cleanup.count)
+            let paths = Set(batch.groups.flatMap { $0.items.map { $0.url.path } })
+            guard remaining.allSatisfy({ $0.groups.allSatisfy { $0.items.allSatisfy { !paths.contains($0.url.path) } } })
+            else { throw SupportFile.Failure.stale }
+            next.paused.insert(batch, at: 0)
+            id = batch.id
+        }
+        next.savedTasks = CareItinerary(plan, batch: id, before: before)
+        guard try JSONEncoder().encode(next.paused).count <= SupportFile.limit / 2, next.save(requireRoom: true)
+        else { throw SupportFile.Failure.storage }
+        return next
+    }
+
+    // An interrupted attempt stays inspection-only even when there is no result record.
+    public func reservingStep(_ id: UUID?) async throws -> Self {
+        guard var tasks = itinerary, readable, pending == nil, try journal.read().stamp == nil
+        else { throw SupportFile.Failure.stale }
+        var next = self
+        if let id {
+            guard let index = tasks.steps.firstIndex(where: { $0.id == id && $0.state == .pending })
+            else { throw SupportFile.Failure.stale }
+            tasks.steps[index].state = .uncertain
+            next.savedTasks = tasks
+        } else {
+            next.savedTasks = nil
+            next.paused.removeAll { $0.id == tasks.batch }
+        }
+        guard next.save(requireRoom: true) else { throw SupportFile.Failure.storage }
+        return next
+    }
+
     private var paused = [BulkCleanup]()
     public var remaining: [BulkCleanup] {
         guard readable, pending == nil else { return [] }
@@ -138,6 +186,11 @@ public struct ActivityHistory: Sendable {
             let prior = archive.remaining?.batches ?? []
             var ids = Set<UUID>()
             history.paused = prior.filter { $0.valid(at: now) && ids.insert($0.id).inserted }
+            if let data = archive.itinerary, let tasks = try? JSONDecoder().decode(CareItinerary.self, from: data),
+               (0..<604800).contains(now.timeIntervalSince(tasks.date)),
+               Set(tasks.steps.map(\.id)).count == tasks.steps.count {
+                history.savedTasks = tasks
+            }
             history.lastBatch = archive.lastBatch
             var deletionIDs = Set<UUID>()
             for var review in archive.deletions ?? [] where now.timeIntervalSince(review.date) < lifetime {
@@ -149,7 +202,7 @@ public struct ActivityHistory: Sendable {
             if let notice = archive.interrupted, now.timeIntervalSince(notice.date) < lifetime {
                 history.interrupted = notice
             }
-            if (archive.deletions?.count ?? 0) != history.trashInterruptions.count || prior.count != history.paused.count || rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
+            if (archive.itinerary != nil && history.savedTasks == nil) || (archive.deletions?.count ?? 0) != history.trashInterruptions.count || prior.count != history.paused.count || rows.count != archive.records.count || saved.reduce(0, { $0 + $1.count }) != history.retries.reduce(0, { $0 + $1.count }) {
                 history.save()
             }
             history.recover(now: now, ignoring: ignored)
@@ -220,6 +273,15 @@ public struct ActivityHistory: Sendable {
             let ids = Set(retries.flatMap(\.items).filter { $0.url.path == review.path }.map(\.id))
             retries = retries.compactMap { $0.dismissing(ids) }
         }
+        if let batch = paused.first(where: { $0.id == savedTasks?.batch }) {
+            let paths = Set(batch.groups.flatMap { $0.items.map { $0.url.path } })
+            for entry in entries where entry.kind == .trash && paths.contains(entry.detail ?? "") {
+                if entry.failed { savedTasks?.blocked += 1 } else { savedTasks?.moved += 1 }
+            }
+            if let review, paths.contains(review.path), !entries.contains(where: { $0.detail == review.path }) {
+                savedTasks?.uncertain += 1
+            }
+        }
         paused = paused.compactMap { $0.valid(at: now) ? $0.advancing(entries, pending: review) : nil }
     }
 
@@ -274,8 +336,12 @@ public struct ActivityHistory: Sendable {
     }
 
     public func adding(_ entries: [ActivityRecord], now: Date = .now, completing batch: CleanupJournal? = nil,
-                       retries: [CleanupRetry] = []) async -> Self {
+                       retries: [CleanupRetry] = [], step: UUID? = nil) async -> Self {
         var next = self
+        if let step, let index = savedTasks?.steps.firstIndex(where: { $0.id == step && $0.state == .uncertain }),
+           entries.count == 1, entries[0].kind == savedTasks?.steps[index].kind {
+            next.savedTasks?.steps[index].state = entries[0].failed || entries[0].skipped ? .blocked : .completed
+        }
         next.retries = retries + self.retries
         next.advance(batch?.header.bulk, entries: entries, now: now)
         next.insert(entries, now: now)
@@ -339,7 +405,7 @@ public struct ActivityHistory: Sendable {
 
     @discardableResult private mutating func save(requireRoom: Bool = false) -> Bool {
         do {
-            if records.isEmpty && interrupted == nil && paused.isEmpty && trashInterruptions.isEmpty {
+            if itinerary == nil && records.isEmpty && interrupted == nil && paused.isEmpty && trashInterruptions.isEmpty {
                 if let stamp { try file.forget(stamp) }
                 stamp = nil
             } else {
@@ -347,6 +413,7 @@ public struct ActivityHistory: Sendable {
                     try JSONEncoder().encode(Archive(version: 1, records: Array(records.prefix(Self.limit)),
                                                      lastBatch: lastBatch, interrupted: interrupted, retryQueue: queue,
                                                      remaining: paused.isEmpty || !includePaused ? nil : Remaining(paused),
+                                                     itinerary: includePaused ? try itinerary.map { try JSONEncoder().encode($0) } : nil,
                                                      deletions: trashInterruptions.isEmpty ? nil : trashInterruptions))
                 }
                 let data = try encoded(retries.isEmpty ? nil : RetryQueue(retries))
