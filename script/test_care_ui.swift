@@ -775,7 +775,14 @@ import os
               early.ready, early.hiddenCount == 0, w.careFiles === early, w.scanning, !w.recheckingPreview
         else { throw Failure.scanBlocked }
         let closeStart = ContinuousClock.now
-        try click(secondHost, in: close)
+        let delivery = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+            if event.windowNumber == window.windowNumber {
+                print("Close event", event.type.rawValue, event.locationInWindow, "elapsed", ContinuousClock.now-closeStart)
+            }
+            return event
+        }
+        defer { if let delivery { NSEvent.removeMonitor(delivery) } }
+        try click(secondHost, in: close, queued: true)
         do {
             try await wait("close without stopping") { w.careFiles == nil }
         } catch {
