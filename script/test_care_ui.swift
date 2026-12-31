@@ -913,12 +913,13 @@ import os
     #if PHASE_GATE
     struct Panels: View {
         var cleanup: AdvancedStorage.Report? = nil
+        var storage: AdvancedStorage? = nil
         let workspace: Workspace
         var body: some View {
             VStack {
                 if workspace.locked { ProgressView() }
                 else if workspace.page == .advanced, let cleanup {
-                    AdvancedReview(workspace: workspace, report: cleanup, rescan: {})
+                    AdvancedReview(workspace: workspace, report: cleanup, recheckStorage: storage, rescan: {})
                 } else if workspace.page == .similar, let report = workspace.reports[.similar] {
                     SavedDuplicates(workspace: workspace)
                     SimilarReview(workspace: workspace, report: report)
@@ -979,6 +980,7 @@ import os
                 if host.isFlipped { region.origin.y += 122 }
                 region.size.height -= 122
             }
+            if name == "Keep this" { region.size.width /= 3 }
             let target = try button(name, in: host, region: region)
             print("Panel click", name, target)
             try click(host, in: target, queued: true)
@@ -996,7 +998,7 @@ import os
         w.picks[.duplicates] = [:]
         let images = home.appending(path: "Pictures", directoryHint: .isDirectory)
         try fm.createDirectory(at: images, withIntermediateDirectories: true)
-        for n in [120, 240] {
+        for n in [120, 180, 240] {
             guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: n, pixelsHigh: n,
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw Failure.invalidFixture }
@@ -1004,7 +1006,7 @@ import os
             for y in 0..<n {
                 for x in 0..<n {
                     let i = y * bitmap.bytesPerRow + 4 * x
-                    for c in 0..<3 { pixels[i+c] = x < n/2 ? 0 : 255 }
+                    for c in 0..<3 { pixels[i+c] = x < n/3 ? 0 : 255 }
                     pixels[i+3] = 255
                 }
             }
@@ -1014,24 +1016,68 @@ import os
         w.page = .similar
         w.duplicatePass(images, .resume)
         try await settle("visual matches") { w.reports[.similar]?.photoGroups.count == 1 }
-        try press("Select Extras")
-        try await settle("image marked") { w.picks[.similar]?.count == 1 }
+        guard let pictures = w.reports[.similar]?.photoGroups.first, pictures.count == 3 else { throw Failure.incorrectResult }
+        let comparison = NSHostingView(rootView: PhotoComparison(workspace: w, group: pictures, left: 0, right: 1).background(Color(nsColor: .windowBackgroundColor)))
+        let sheet = NSWindow(contentRect: NSRect(origin: .zero, size: comparison.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = comparison
+        sheet.orderBack(nil)
+        defer { sheet.close() }
+        try await settle("previews loaded") { true }
+        let frame = comparison.bounds
+        let left = NSRect(x: 80, y: 145, width: 250, height: 140)
+        let right = left.offsetBy(dx: 420, dy: 0)
+        let beforeLeft = try render(comparison, in: left), beforeRight = try render(comparison, in: right)
+        try click(comparison, in: button(#"Zoom\s*In"#, in: comparison, region: frame), queued: true)
+        try await settle("zoom both") {
+            guard let a = try? render(comparison, in: left), let b = try? render(comparison, in: right) else { return false }
+            return a != beforeLeft && b != beforeRight
+        }
+        let half = frame.divided(atDistance: frame.width/2, from: .maxXEdge).slice
+        let next = try button("Next", in: comparison, region: half)
+        print("Next target", next)
+        try click(comparison, in: next, queued: true)
+        try await settle("navigate right") { true }
+        _ = try button("Image240", in: comparison, region: half)
+        try click(comparison, in: button("Reset", in: comparison, region: frame), queued: true)
+        try await settle("reset left") { (try? render(comparison, in: left)) == beforeLeft }
+        _ = try button("Image120", in: comparison, region: frame.divided(atDistance: frame.width/2, from: .minXEdge).slice)
+        sheet.orderOut(nil)
+        try press("Keep this")
+        try await settle("custom keeper") { w.picks[.similar]?.count == 2 }
+        guard let chosen = pictures.first?.file, w.picks[.similar]?[chosen.url] == nil else { throw Failure.incorrectResult }
         try press("Review Selection")
-        try await settle("image keeper") { w.plan?.comparesImages == true && w.plan?.keepers.count == 1 }
+        try await settle("override reviewed") { w.plan?.keepers.count == 2 && w.plan?.keepers.values.allSatisfy { $0.url == chosen.url } == true }
+        w.plan = nil
+        try press("Clear Group")
+        try await settle("clear override") { w.picks[.similar]?.isEmpty == true }
+        try press("Select Extras")
+        try await settle("image marked") { w.picks[.similar]?.count == 2 }
+        try press("Review Selection")
+        try await settle("image keeper") { w.plan?.comparesImages == true && w.plan?.keepers.count == 2 }
         w.plan = nil
         w.picks[.similar] = [:]
         try SignedCacheFixture.create(home, folder: "Slack", id: "com.tinyspeck.slackmacgap")
-        let report = try AdvancedStorage(home: home, now: { Date()+40*86400 }).scan(includeManaged: false) { _ in false }
-        guard report.applications.first?.verified == true else { throw Failure.invalidFixture }
+        try SignedCacheFixture.create(home, folder: "Insomnia", id: "com.insomnia.app")
+        let scanner = AdvancedStorage(home: home, now: { Date()+40*86400 })
+        let report = try scanner.scan(includeManaged: false) { _ in false }
+        print("Fixture cache issues", report.cacheIssues.map(\.reason))
+        guard report.applications.count == 2, report.applications.first?.verified == true else { throw Failure.invalidFixture }
         w.page = .advanced
-        host.rootView = Panels(cleanup: report, workspace: w).environment(w).background(Color(nsColor: .windowBackgroundColor))
+        host.rootView = Panels(cleanup: report, storage: scanner, workspace: w).environment(w).background(Color(nsColor: .windowBackgroundColor))
         try await settle("verified app") { true }
-        try press("Mark app")
-        try await settle("app click") { true }
+        try press("Insomnia . Graphics cache")
+        try await settle("app checkbox") { true }
+        _ = try button("Unmark app", in: host, region: host.bounds)
+        try press("Recheck Slack")
+        try await settle("other checkbox still checked") {
+            (try? button("Slack rechecked", in: host, region: host.bounds)) != nil
+        }
+        _ = try button("Unmark app", in: host, region: host.bounds)
         try press("Review Selection")
         try await settle("app confirmation") { w.toolRequest != nil }
         guard case .advanced(let items) = w.toolRequest?.action, items.count == 1,
-              items[0].url.lastPathComponent == "GPUCache", fm.fileExists(atPath: items[0].url.path)
+              items[0].url.deletingLastPathComponent().lastPathComponent == "Insomnia", items[0].url.lastPathComponent == "GPUCache", fm.fileExists(atPath: items[0].url.path)
         else { throw Failure.incorrectResult }
         w.toolRequest = nil
         w.indexCloud(.resume)

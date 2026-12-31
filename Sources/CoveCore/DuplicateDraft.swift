@@ -69,6 +69,25 @@ public struct DuplicateDraft: Codable, Sendable {
         return draft
     }
 
+    // Preserve only strong, still grouped pairs. A newly split group must use its fixed anchor.
+    func compatible(_ root: URL, scanner: Scanner, db: ReviewDatabase, deep: Bool) throws -> Self {
+        var draft = try rechecked(root, scanner: scanner, similar: true)
+        draft.pairs = try draft.pairs.filter { pair in
+            try CarePacing.checkpoint()
+            var ok = false
+            try db.rows("""
+                SELECT a.digest,EXISTS(SELECT 1 FROM entries WHERE seen=1 AND digest=a.digest LIMIT 1 OFFSET 128)
+                FROM entries a JOIN entries b ON a.digest=b.digest
+                WHERE a.path=? AND b.path=? AND a.seen=1 AND b.seen=1
+                """, [.text(pair.url.path), .text(pair.keeper.path)]) { row in
+                ok = (!deep && row.integer(1) == 0) || row.data(0) == Data(pair.keeper.path.utf8)
+                return false
+            }
+            return ok
+        }
+        return draft
+    }
+
     public func review(_ report: Report, scanner: Scanner) throws -> TrashPlan {
         guard let root = report.roots.first, report.scope == (visual == true ? .similar(root) : .duplicates(root)),
               report.home == scanner.home,

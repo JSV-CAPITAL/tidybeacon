@@ -152,6 +152,8 @@ final class SimilarImagesTests: XCTestCase {
         XCTAssertEqual(page.groups.count, 1)
         let draft = try DuplicateDraft(report: page, selected: [jpeg.url])
         _ = try scan(.save(draft), query)
+        let compatible = try scan(.refresh)
+        XCTAssertEqual(compatible.duplicateIndex?.savedCount, 1)
         let reopened = try scan(.restore)
         XCTAssertEqual(reopened.duplicateIndex?.restored?.count, 1)
         XCTAssertTrue(try draft.review(reopened, scanner: scanner).comparesImages)

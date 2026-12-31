@@ -59,8 +59,21 @@ public enum PhotoPreference: String, CaseIterable, Sendable {
                 return date.timeIntervalSinceReferenceDate * (self == .newest ? 1 : -1)
             }
         }
-        guard let best = group.max(by: { score($0) < score($1) }), score(best).isFinite else { return nil }
+        guard let best = group.max(by: { a,b in
+            let left = score(a), right = score(b)
+            // File size can reflect compression or metadata. Use it only to break an otherwise equal score.
+            if left == right, self == .balanced, let x = a.file, let y = b.file { return x.size < y.size }
+            return left < right
+        }), score(best).isFinite else { return nil }
         return best
+    }
+
+    public func reason(_ keep: PhotoCandidate) -> String {
+        let q = keep.quality
+        let detail = q.detail.formatted(.number.precision(.fractionLength(1)))
+        let size = keep.file.map { " · \($0.size.formatted()) bytes" } ?? ""
+        let date = keep.date.map { " · \($0.formatted())" } ?? ""
+        return "\(rawValue) · \(q.width) × \(q.height) · edge detail \(detail)\(size)\(date)"
     }
 
     public func extras(in groups: [[PhotoCandidate]], keeping selected: Set<PhotoCandidate.ID>) -> [PhotoCandidate] {

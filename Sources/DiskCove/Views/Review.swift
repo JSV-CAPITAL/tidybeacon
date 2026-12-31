@@ -361,7 +361,7 @@ struct SavedDuplicates: View {
                     }
                     if visual && index.complete && index.deepComparisons == nil {
                         Button("Deep Compare…") { deepen = true }.disabled(marked)
-                            .confirmationDialog("Rebuild visual groups and clear the saved marks? This may take time. Resume with the same folder.", isPresented: $deepen, titleVisibility: .visible) {
+                            .confirmationDialog("Rebuild groups and recheck saved marks? Changed pairs will be dropped. This may take time. Resume with the same folder.", isPresented: $deepen, titleVisibility: .visible) {
                                 Button("Compare rotations and crops") { workspace.duplicatePass(root, .deepen) }
                             }
                     }
@@ -405,7 +405,7 @@ struct SavedDuplicates: View {
                 Text("Started \(index.started.formatted()) · \(index.indexed) indexed · \(index.reused) fingerprints reused · \(index.remaining) waiting to hash")
                 if visual {
                     if let count = index.deepComparisons {
-                        Text("Deep review · \(count) comparisons · first image retained · uncertain pairs are inspection only")
+                        Text("Deep review · \(count) comparisons · \(index.reusedComparisons) cached reads · first image retained · uncertain pairs are inspection only")
                     }
                     Text("\(index.checked) fingerprinted · \(index.candidates) groups · \(index.limited) crowded searches truncated · \(report.skipped) skipped. Visual matches can be different images. Review each before Trash.")
                 } else if index.complete {

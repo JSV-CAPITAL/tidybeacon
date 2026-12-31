@@ -35,6 +35,9 @@ extension SimilarImages {
         }
         var match: Data?
         var limited = false
+        // The same representative may share all nine bands. Decode and compare it only once.
+        var checked = Set<Data>()
+        let decoder = JSONDecoder()
         for key in keys {
             try CarePacing.checkpoint()
             var examined = 0
@@ -44,7 +47,8 @@ extension SimilarImages {
                 """) { row in
                 examined += 1
                 if examined > 512 { limited = true; return false }
-                let other = try JSONDecoder().decode(Sample.self, from: row.data(1) ?? Data())
+                guard let id = row.data(0), checked.insert(id).inserted else { return true }
+                let other = try decoder.decode(Sample.self, from: row.data(1) ?? Data())
                 if let candidate = other.fingerprint, candidate.close(to: image, radius: 1) {
                     match = row.data(0)
                     return false
@@ -103,11 +107,14 @@ extension SimilarImages {
     struct DeepCursor: Codable {
         var after = ""
         var comparisons = 0
+        var reused: Int?
     }
 
     // A transaction advances at most 256 comparisons or 32 files. A failed
     // transaction leaves the previous anchor cursor and decisions together.
     static func deepen(_ db: ReviewDatabase, cursor: inout DeepCursor, budget: Int) throws {
+        guard (0...Int.max).contains(cursor.comparisons), (0...cursor.comparisons).contains(cursor.reused ?? 0)
+        else { throw ReviewDatabase.Problem.storage }
         var remaining = min(256, budget)
         let decode = JSONDecoder()
         func fingerprint(_ row: ReviewDatabase.Record) throws -> Fingerprint {
@@ -116,6 +123,8 @@ extension SimilarImages {
             }
             return value
         }
+        // A transaction visits at most 256 anchors. Adjacent files often visit the same prefix.
+        var decoded = [String: Fingerprint]()
         var batch = [(String, Fingerprint, Int)]()
         try db.rows("""
             SELECT entries.path,visual.sample,visual.screen FROM entries LEFT JOIN visual USING(path)
@@ -138,7 +147,9 @@ extension SimilarImages {
                 guard cursor.comparisons < Int.max else { throw ReviewDatabase.Problem.storage }
                 cursor.comparisons += 1
                 cursor.after = row.text(0)
-                let candidate = try fingerprint(row)
+                if decoded[cursor.after] != nil { cursor.reused = (cursor.reused ?? 0) + 1 }
+                let candidate = try decoded[cursor.after] ?? fingerprint(row)
+                decoded[cursor.after] = candidate
                 if image.close(to: candidate, radius: 1) || transformed(image, candidate) {
                     group = cursor.after
                     return false

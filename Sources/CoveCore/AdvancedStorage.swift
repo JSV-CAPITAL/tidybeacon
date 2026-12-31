@@ -56,6 +56,7 @@ public struct AdvancedStorage: Sendable {
     }
 
     public struct Report: Sendable {
+        public internal(set) var observations = [CacheHistory]()
         public internal(set) var cacheIssues = [CacheIssue]()
         public var applications: [AppGroup] {
             Dictionary(grouping: entries.filter { $0.kind == .app && $0.selection != nil },
@@ -124,12 +125,14 @@ public struct AdvancedStorage: Sendable {
         return (item, app)
     }
 
-    public func recheck(_ folder: String, in previous: Report, ignoring ignored: IgnoreList,
+    public func recheck(_ folder: String, in previous: Report, ignoring ignored: IgnoreList, records: [ActivityRecord] = [],
                         isRunning: @Sendable (String) -> Bool) throws -> Report {
         guard let rule = CleanupRules.managerApps.first(where: { $0.folder == folder }) else {
             throw CocoaError(.fileReadNoPermission)
         }
         var report = previous
+        report.observations.removeAll { $0.app == folder }
+        report.observations += try cacheHistory(records, ignoring: ignored, isRunning: isRunning, folder: folder)
         let urls = Set(rule.caches(in: home).map(\.url))
         report.entries.removeAll { $0.kind == .app && $0.url.map(urls.contains) == true }
         report.cacheIssues.removeAll { $0.app == folder }
@@ -280,9 +283,10 @@ public struct AdvancedStorage: Sendable {
         return nil
     }
 
-    public func scan(ignoring ignored: IgnoreList = .init(), includeManaged: Bool = true, includeDownloads: Bool = true,
+    public func scan(ignoring ignored: IgnoreList = .init(), includeManaged: Bool = true, includeDownloads: Bool = true, records: [ActivityRecord] = [],
                      isRunning: @Sendable (String) -> Bool = { _ in true }) throws -> Report {
         var report = Report()
+        report.observations = try cacheHistory(records, ignoring: ignored, isRunning: isRunning)
         let cutoff = now().addingTimeInterval(-30 * 86_400)
         let cache = home.appending(path: ".cargo/registry/cache", directoryHint: .isDirectory)
         var roots = CleanupRules.byRoot.keys.sorted().filter { includeDownloads || $0 != "Downloads" }

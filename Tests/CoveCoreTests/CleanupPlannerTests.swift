@@ -37,6 +37,14 @@ final class CleanupPlannerTests: XCTestCase {
         XCTAssertTrue(urls.isDisjoint(with: cleanup.recommending(upTo: nil, keeping: [:]).keys))
         let goal = cleanup.review(remaining: Int64.max, selecting: [:])
         XCTAssertEqual(goal.rebuildOptions.first?.category, .advanced)
+        let first = try XCTUnwrap(goal.rebuildOptions.first?.item)
+        XCTAssertTrue(first.title.hasPrefix("Notion"))
+        let observation = AdvancedStorage.CacheHistory(id: first.url, label: first.title, app: "Notion",
+                                                       date: .now, moved: 200, restored: false, reappeared: 120)
+        let ranked = try SmartCleanup(smart: scan, browsers: [], mail: [], advanced: report.entries, observations: [observation])
+        let rankedGoal = ranked.review(remaining: Int64.max, selecting: [:])
+        XCTAssertTrue(try XCTUnwrap(rankedGoal.rebuildOptions.first).item.title.hasPrefix("Slack"))
+        XCTAssertTrue(try XCTUnwrap(ranked.sections.flatMap(\.items).first { $0.url == first.url }?.cacheAdvice).contains("reappeared"))
         XCTAssertEqual(cleanup.plan(selecting: urls)?.bytes, report.applications.reduce(0) { $0 + $1.bytes })
     }
 

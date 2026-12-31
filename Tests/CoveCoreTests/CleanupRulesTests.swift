@@ -19,6 +19,29 @@ final class CleanupRulesTests: XCTestCase {
         return nil
     }
 
+    func testEditorCachesRequireOwnerAndGeneratedLayout() throws {
+        for (folder, id) in [("VSCodium", "com.vscodium"), ("VSCodium - Insiders", "com.vscodium.VSCodiumInsiders"),
+                             ("Code - OSS", "com.visualstudio.code.oss")] {
+            let home = try fixture()
+            let store = AdvancedStorage(home: home, now: { .now + 31 * 86400 })
+            let path = "Library/Application Support/\(folder)/GPUCache/"
+            try write(home, "Library/Application Support/\(folder)2/GPUCache/index")
+            try write(home, "Library/Application Support/\(folder)2/GPUCache/data_0")
+            try SignedCacheFixture.create(home, folder: folder, id: id)
+            let report = try store.scan(includeManaged: false) { _ in false }
+            XCTAssertEqual(report.applications.map(\.id), [folder])
+            let item = try XCTUnwrap(report.entries.first?.selection)
+            XCTAssertTrue(try store.scan(ignoring: IgnoreList(paths: [item.url.path])) { _ in false }.entries.isEmpty)
+            XCTAssertTrue(try AdvancedStorage(home: home).scan { _ in false }.entries.isEmpty)
+            XCTAssertNotNil(store.clean([item], ignoring: .init(), isRunning: { $0 == id + ".helper.GPU" },
+                                        moveFile: reject, moveFolder: reject).first?.failure)
+            for name in ["session.sqlite", "tokens.json", "document.txt"] { try write(home, path + name) }
+            XCTAssertTrue(try store.scan { _ in false }.entries.isEmpty)
+            XCTAssertNotNil(store.clean([item], ignoring: .init(), isRunning: { _ in false },
+                                        moveFile: reject, moveFolder: reject).first?.failure)
+        }
+    }
+
     func testDesktopRulesRequireExactGeneratedLayoutAndBlockRunningRenderer() throws {
         let home = try fixture()
         let store = AdvancedStorage(home: home, now: { .now + 31 * 86_400 })

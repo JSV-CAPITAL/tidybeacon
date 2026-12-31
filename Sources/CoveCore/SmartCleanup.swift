@@ -26,6 +26,7 @@ public struct SmartCleanup: Sendable {
         public let keeper: FileItem?
         let tool: ToolItem?
         let advancedKind: AdvancedStorage.Kind?
+        var recurring = false
 
         static func files(_ items: [FileItem], keeping: [URL: FileItem] = [:]) -> [Entry] {
             items.map { Entry(url: $0.url, bytes: $0.allocated, title: $0.url.lastPathComponent,
@@ -55,7 +56,7 @@ public struct SmartCleanup: Sendable {
     private let smart: SmartReport
 
     init(smart: SmartReport, browsers: [ToolItem], mail: [ToolItem], advanced: [AdvancedStorage.Entry] = [],
-         xcodeBusy: Bool = false) throws {
+         observations: [AdvancedStorage.CacheHistory] = [], xcodeBusy: Bool = false) throws {
         self.smart = smart
         var seen = Set<String>()
         var sections = [Section]()
@@ -107,7 +108,13 @@ public struct SmartCleanup: Sendable {
             }
             try append(category, Entry.files(group.files, keeping: group.keepers))
         }
-        try append(.advanced, advanced.compactMap { entry in entry.selection.flatMap { Entry.tool($0, entry.kind) } })
+        let repeated = Set(observations.filter { ($0.reappeared ?? 0) > 0 }.map(\.app))
+        let tools = advanced.compactMap { entry -> Entry? in
+            guard let tool = entry.selection, var item = Entry.tool(tool, entry.kind) else { return nil }
+            item.recurring = entry.kind == .app && repeated.contains { tool.label.hasPrefix($0 + " · ") }
+            return item
+        }
+        try append(.advanced, tools.sorted(by: Entry.preferCache))
         try append(.browser, browsers.compactMap { Entry.tool($0) })
         try append(.installers, Entry.files(smart.cleanup.groups.filter { $0.kind == .installers }.flatMap(\.files)))
         if !xcodeBusy { try append(.xcode, smart.xcode.compactMap { Entry.tool($0) }) }

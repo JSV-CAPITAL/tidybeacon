@@ -69,7 +69,10 @@ struct PhotoGallery: View {
         let visible = screenshotsOnly ? groups.filter { $0.first?.quality.screenshot == true } : groups
         let picks = library ? Set(workspace.libraryPicks.map(PhotoCandidate.ID.asset))
             : Set((workspace.picks[.similar] ?? [:]).keys.map(PhotoCandidate.ID.file))
-        let suggested = preference.extras(in: visible, keeping: picks)
+        let suggested = library ? preference.extras(in: visible, keeping: picks) : visible.flatMap { group -> [PhotoCandidate] in
+            guard !group.contains(where: { picks.contains($0.id) }), let keep = keeper(group) else { return [] }
+            return group.filter { $0.id != keep.id && $0.protection == nil }
+        }
         let extras = eligible(suggested)
         let hidden = picks.count - visible.reduce(0) { $0 + $1.filter { picks.contains($0.id) }.count }
         HStack {
@@ -122,7 +125,7 @@ struct PhotoGallery: View {
 
     private var guidance: String {
         switch preference {
-        case .balanced: "Suggestions weigh pixel count and edge detail. Click to compare before choosing. Select Extras skips groups you’ve started."
+        case .balanced: "Suggestions weigh pixel count and edge detail. Larger files break ties but may just have more metadata. Click to compare before choosing. Select Extras skips groups you’ve started."
         case .resolution: "Suggestions favor the most pixels. Enlarged images can look blurry. Check the previews for differences and edits."
         case .sharpest: "Suggestions favor stronger edges in comparable previews. Noise and text can look sharp. Check faces and fine detail."
         case .oldest, .newest: library ? "Suggestions use the creation date from Photos. Check that you keep the edits you want."
@@ -130,9 +133,29 @@ struct PhotoGallery: View {
         }
     }
 
+    private func lockedKeeper(_ group: [PhotoCandidate]) -> PhotoCandidate? {
+        guard !library, let first = group.first, let url = first.file?.url,
+              workspace.reports[.similar]?.groups.contains(where: { $0.splitKeeper == url }) == true else { return nil }
+        return first
+    }
+
+    private func keeper(_ group: [PhotoCandidate]) -> PhotoCandidate? {
+        lockedKeeper(group) ?? preference.keeper(in: group.filter { $0.protection == nil })
+    }
+
+    private func keepButton(_ keep: PhotoCandidate, _ group: [PhotoCandidate], _ label: String? = nil) -> some View {
+        let atLimit = workspace.reports[.similar]?.duplicateIndex != nil &&
+            (workspace.picks[.similar]?.count ?? 0) + group.count - 1 > DuplicateDraft.limit
+        return Button(label.map { "\($0) · \(keep.name)" } ?? "Keep this, mark others") {
+            let others = eligible(group.filter { $0.id != keep.id && $0.protection == nil })
+            guard !workspace.locked, !group.contains(where: { workspace.picked($0) }), !exceedsLimit(others) else { return }
+            for item in others { workspace.select(item, true) }
+        }.disabled(workspace.locked || atLimit)
+    }
+
     private func gallery(_ group: [PhotoCandidate], number: Int) -> some View {
         let picked = group.filter { workspace.picked($0) }
-        let suggestion = preference.keeper(in: group)
+        let suggestion = library ? preference.keeper(in: group) : keeper(group)
         let proposed = group.filter { $0.id != suggestion?.id && $0.protection == nil }
         let originals = library ? workspace.libraryScan?.page.originals : nil
         let others = eligible(proposed)
@@ -151,6 +174,16 @@ struct PhotoGallery: View {
                             .monospacedDigit().foregroundStyle(.secondary)
                     } else if library && !others.isEmpty { Text("Size unavailable").foregroundStyle(.secondary) }
                 }
+                if !library, lockedKeeper(group) == nil, picked.isEmpty {
+                    Menu("Keep one, mark others") {
+                        ForEach([PhotoPreference.oldest, .newest], id: \.self) { choice in
+                            if let file = choice.keeper(in: group) { keepButton(file, group, choice.rawValue) }
+                        }
+                        let ordered = group.sorted { ($0.file?.size ?? 0) < ($1.file?.size ?? 0) }
+                        if let small = ordered.first { keepButton(small, group, "Smallest") }
+                        if let big = ordered.last { keepButton(big, group, "Largest") }
+                    }.fixedSize()
+                }
                 if !picked.isEmpty {
                     Button("Clear Group") { for item in picked { workspace.select(item, false) } }
                 } else if suggestion != nil && !others.isEmpty {
@@ -158,6 +191,16 @@ struct PhotoGallery: View {
                         .disabled(exceedsLimit(others))
                 }
             }.font(.callout)
+            if !library, let suggestion {
+                let retained = group.filter { !workspace.picked($0) }
+                if retained.count == 1, let choice = retained.first {
+                    Text("Keeping \(choice.name) · \(choice.quality.width) × \(choice.quality.height)").font(.callout)
+                } else if lockedKeeper(group) != nil {
+                    Text("Keeping \(suggestion.name) · fixed comparison reference for this group").font(.callout)
+                } else if picked.isEmpty {
+                    Text("Suggested · \(suggestion.name) · \(preference.reason(suggestion))").font(.callout)
+                }
+            }
             if let originals {
                 let spanning = group.first?.batchNumber != group.last?.batchNumber
                 let potential = group.first.flatMap { workspace.libraryScan?.page.potential[$0.id] } ?? 0
@@ -176,6 +219,9 @@ struct PhotoGallery: View {
                         } label: {
                             PhotoPreview(file: file, large: false)
                         }.buttonStyle(.plain).accessibilityLabel("Compare \(file.name)")
+                        if !library, picked.isEmpty, lockedKeeper(group) == nil {
+                            keepButton(file, group).lineLimit(1).font(.caption)
+                        }
                         if let confidence = file.confidence {
                             Text(confidence.rawValue + " vs first").font(.caption).foregroundStyle(.secondary)
                         }
@@ -250,7 +296,7 @@ private struct PhotoChoice: View {
     }
 }
 
-private struct PhotoComparison: View {
+struct PhotoComparison: View {
     let workspace: Workspace
     let group: [PhotoCandidate]
     @State private var zoom = 1.0
@@ -272,6 +318,7 @@ private struct PhotoComparison: View {
                 Slider(value: $zoom, in: 1...4, step: 0.25).frame(width: 130)
                     .accessibilityLabel("Zoom both images")
                     .onChange(of: zoom) { offset = .zero }
+                Button("Zoom In") { zoom = min(4, zoom + 0.5) }.disabled(zoom >= 4)
                 Button("Reset") { zoom = 1; offset = .zero }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -307,12 +354,13 @@ private struct PhotoComparison: View {
                         .disabled(previous == nil).keyboardShortcut(.leftArrow, modifiers: isLeft ? .option : [])
                         .accessibilityLabel("Previous image on the \(side)")
                     Text("\(current + 1) of \(group.count)").monospacedDigit().fixedSize()
-                    Button { if let next { index.wrappedValue = next } } label: { Image(systemName: "chevron.right") }
+                    Button { if let next { index.wrappedValue = next } } label: { Text("Next") }
                         .disabled(next == nil).keyboardShortcut(.rightArrow, modifiers: isLeft ? .option : [])
                         .accessibilityLabel("Next image on the \(side)")
                 }
             }
             PhotoPreview(file: file, large: true, zoom: zoom, offset: bounded(drag)).id(file.id)
+                .contentShape(Rectangle())
                 .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
                     .onEnded { offset = bounded($0.translation) })
             if let asset = file.asset, let originals = workspace.libraryScan?.page.originals {

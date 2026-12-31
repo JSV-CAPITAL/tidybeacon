@@ -17,3 +17,5 @@ Update the kind’s guidance, confidence and [item details](Sources/CoveCore/Ite
 Adding a desktop app to the shared `desktopApps` list also enables a local check of its exact older preference plist during manual Advanced Cleanup. The check is limited to 1 MiB files. Unreadable formats and missing registrations are hints only. These findings stay under Protected and out of Smart Cleanup. Never record preference contents.
 
 Add temporary fixture cases to [CleanupRulesTests](Tests/CoveCoreTests/CleanupRulesTests.swift) for a real layout, a lookalike outside the root, a recent or ignored file and a changed or active item at move time. Use synthetic data. Increment `CleanupRules.revision` when changing the catalog.
+
+Revision 6 adds named caches for VSCodium and VSCodium - Insiders from [VSCodium packaging](https://github.com/VSCodium/vscodium/blob/master/prepare_vscode.sh) and Code - OSS from [Code OSS packaging](https://github.com/microsoft/vscode/blob/main/product.json). The catalog uses nameShort and darwinBundleIdentifier. Every generated layout must pass the local checks independently.

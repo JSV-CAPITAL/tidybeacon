@@ -49,6 +49,7 @@ final class CareFileSession: Identifiable {
     func turnPage(_ delta: Int) {
         guard ready, (0..<pages).contains(page + delta) else { return }
         page += delta
+        displayPage()
         top = visible.first?.id
         #if DEBUG
         lastPageAction = .now
@@ -65,7 +66,13 @@ final class CareFileSession: Identifiable {
     var ready: Bool { !stopped && applied == filter }
     var size: Int { SmartCleanup.Section.pageSize }
     var pages: Int { max(1, (matches.count + size - 1) / size) }
-    var visible: ArraySlice<CareReviewIndex.Row> { matches.dropFirst(page * size).prefix(size) }
+    private(set) var visible = ArraySlice<CareReviewIndex.Row>()
+
+    // Keep the list independent of total-count changes on other pages.
+    private func displayPage() {
+        let next = matches.dropFirst(page * size).prefix(size)
+        if !visible.elementsEqual(next, by: { $0 === $1 }) { visible = next }
+    }
 
     init(sections: [SmartCleanup.Section], options: CareOptions, picks: [URL: Int64], date: Date?,
          position: CareDraft.Position = .init()) {
@@ -223,7 +230,8 @@ final class CareFileSession: Identifiable {
         guard !stopped, request == filter else { return }
         let next = index ?? CareReviewIndex(ignoring: rules)
         index = next
-        let anchor = restoring ? position.anchor : ready ? currentPosition.anchor : nil
+        let sameScope = applied?.category == request.category && applied?.search == request.search
+        let anchor = restoring ? position.anchor : sameScope ? currentPosition.anchor : nil
         let result = try await next.review(request, picks: selection.picks, anchor: anchor, including: sections)
         try Task.checkCancellation()
         guard !stopped, start == date, request == filter else { return }
@@ -233,13 +241,14 @@ final class CareFileSession: Identifiable {
         }
         // Don't jump back to an outdated anchor if the user scrolled during sorting.
         if ready && anchor != currentPosition.anchor { return }
-        let changedFilter = !restoring && !ready
+        let changedFilter = !restoring && !sameScope
         let previousPage = restoring ? position.page : ready ? page : 0
         indexed = end
         matches = result.rows
         if hiddenCount != result.hidden { hiddenCount = result.hidden }
         let destination = min(pages - 1, result.offset.map { $0 / size } ?? previousPage)
         if destination != page { page = destination }
+        displayPage()
         let target = changedFilter ? visible.first?.id : result.offset == nil ? nil : anchor
         if target != top { top = target }
         restoring = false
@@ -454,7 +463,7 @@ struct CareFileReview: View {
             }
         }
         .task(id: request) { [request] in await review.run { await update(request) } }
-        .task(id: Window(request: request, page: review.page, count: review.matches.count, ready: ready)) {
+        .task(id: Window(request: request, page: review.page, count: min(review.matches.count, (review.page + 3) * review.size), ready: ready)) {
             if ready { await review.preparePages() }
         }
     }

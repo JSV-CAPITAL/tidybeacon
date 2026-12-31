@@ -83,7 +83,8 @@ public extension SmartCleanup {
                 // Xcode logs can contain unique diagnostics.
                 return item.url.lastPathComponent != "Logs" && XcodeStorage(home: section.home).isOutputPath(item.url)
             }
-            guard let item = items.min(by: better) else { return nil }
+            let best = section.id == .advanced ? items.min(by: Entry.preferCache) : items.min(by: better)
+            guard let item = best else { return nil }
             return RebuildOption(category: section.id, item: item)
         }.sorted { better($0.item, $1.item) }
     }

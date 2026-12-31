@@ -138,7 +138,7 @@ public struct CareReport: Sendable {
     public let leftovers: [ToolItem]
     public let checks: [CareCheck]
     public let date: Date
-    let advanced: AdvancedStorage.Report?
+    public let advanced: AdvancedStorage.Report?
     let ignored: IgnoreList
     let usedBrew: Bool
 
@@ -232,7 +232,7 @@ public extension Scanner {
             if options.includeAdvanced {
                 try begin(.advanced)
                 advanced = try? (advancedStorage ?? AdvancedStorage(home: home)).scan(ignoring: ignored, includeManaged: false,
-                    includeDownloads: smart.downloads != nil, isRunning: isRunning)
+                    includeDownloads: smart.downloads != nil, records: history?.records ?? [], isRunning: isRunning)
             }
             record(.advanced(advanced, enabled: options.includeAdvanced))
         }
@@ -336,7 +336,7 @@ public extension Scanner {
                                   : .developer(smart))
             }
             cleanup = try SmartCleanup(smart: smart, browsers: browserReport?.items ?? [], mail: mailReport?.items ?? [],
-                                       advanced: advanced?.entries ?? [], xcodeBusy: xcodeBusy)
+                                       advanced: advanced?.entries ?? [], observations: advanced?.observations ?? [], xcodeBusy: xcodeBusy)
         }
         try CarePacing.checkpoint()
         if tools.contains(.integrity) {

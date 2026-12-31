@@ -3,7 +3,7 @@ import Foundation
 
 /// Compiled with the app. A rule can narrow an existing validator, never authorize a move by itself.
 public enum CleanupRules {
-    public static let revision = 5
+    public static let revision = 6
 
     struct DesktopApp: Sendable {
         let folder: String
@@ -40,7 +40,10 @@ public enum CleanupRules {
         .init("Signal", "org.whispersystems.signal-desktop"),
         .init("Element", "im.riot.app"),
         .init("Zulip", "org.zulip.zulip-electron"),
-        .init("Insomnia", "com.insomnia.app")
+        .init("Insomnia", "com.insomnia.app"),
+        .init("VSCodium", "com.vscodium"),
+        .init("VSCodium - Insiders", "com.vscodium.VSCodiumInsiders"),
+        .init("Code - OSS", "com.visualstudio.code.oss")
     ]
 
     static let desktopPaths = [("GPUCache", "Graphics cache"), ("Cache/Cache_Data", "Web cache"),

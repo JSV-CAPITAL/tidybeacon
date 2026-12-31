@@ -115,6 +115,7 @@ public actor CareReviewIndex {
                 try Task.checkCancellation()
                 if picks[row.id] != nil { hidden -= 1 }
                 if row.id == anchor { offset = index }
+                if hidden == 0 && (anchor == nil || offset != nil) { break }
             }
         }
         return (rows, hidden, offset)

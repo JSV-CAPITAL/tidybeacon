@@ -25,6 +25,12 @@ struct PlannerPanel: View {
                 ScanHistoryButton(maintenance: workspace.maintenance)
                 Button(workspace.maintenance.cleanupGoal == nil ? "Set Goal…" : "Continue Goal…") { workspace.settingGoal = true }.disabled(workspace.locked)
             }
+            if let section = care.cleanup.sections.first(where: { $0.id == .advanced }),
+               let item = section.items.first(where: { $0.cacheAdvice != nil && selected[$0.url] == nil }) {
+                Text("Cache to review · \(item.title) · \(bytes(item.bytes)) · \(item.cacheAdvice ?? "")")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CacheReceipts(rows: care.advanced?.observations ?? [])
             if let goal, goal > 0 {
                 HStack {
                     Text("\(bytes(goal)) still needed").fontWeight(.medium)
@@ -90,7 +96,7 @@ struct PlannerPanel: View {
                         Text(shortPath(item.url)).lineLimit(1).truncationMode(.middle).help(item.url.path)
                         Text(option.category == .browser
                              ? "Keep the browser closed. Sites may load more slowly next time."
-                             : option.category == .advanced ? "Quit the app first. It may rebuild caches or download content again."
+                             : option.category == .advanced ? (item.cacheAdvice ?? "Quit the app first.")
                              : "Finish builds and quit Xcode. Your next build or indexing may take longer.")
                     }.foregroundStyle(.secondary)
                     Spacer()

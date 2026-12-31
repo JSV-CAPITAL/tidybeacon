@@ -15,6 +15,7 @@ public struct DuplicateIndex: Sendable {
     public let deepComparisons: Int?
     public let limited: Int
     public let query: Query
+    public let reusedComparisons: Int
     public let hasDraft: Bool
     public let savedCount: Int
     public let restored: DuplicateDraft?
@@ -29,6 +30,7 @@ public struct DuplicateIndex: Sendable {
         let directory: Stamp
         let rules: [String]
         let started: Date
+        var checkingDraft: Bool?
         var draft: DuplicateDraft?
         var deep: SimilarImages.DeepCursor?
         var cursor = ExplorerFolderReview.Checkpoint()
@@ -110,12 +112,17 @@ extension Scanner {
             try db.run(clear)
             saved = nil
         }
+        let carry = similar && restart && saved?.draft?.started == saved?.started ? saved?.draft : nil
         if restart {
             if similar { try db.run("DELETE FROM anchors; DELETE FROM deepanchors") }
             try db.run("DELETE FROM entries WHERE seen=0; UPDATE entries SET seen=0,failed=0,reused=0")
             saved = nil
         }
         var session = saved ?? DuplicateIndex.Session(root: root, directory: Stamp(directory), rules: ignored.paths, started: now)
+        if let carry {
+            session = DuplicateIndex.Session(root: root, directory: Stamp(directory), rules: ignored.paths,
+                                             started: carry.started, checkingDraft: true, draft: carry)
+        }
         guard session.directory == Stamp(directory) else { throw SpaceInventory.Failure.changed }
         let budget = min(2000, max(1,limit))
         var query = input
@@ -190,7 +197,7 @@ extension Scanner {
             guard similar, done, saved != nil, session.deep == nil, try count("SELECT count(*) \(pending)") == 0 else {
                 throw SpaceInventory.Failure.changed
             }
-            session.draft = nil
+            session.checkingDraft = session.draft != nil
             session.deep = .init()
             try db.run("DELETE FROM deepanchors; UPDATE entries SET digest=NULL")
         }
@@ -231,6 +238,12 @@ extension Scanner {
         report.skipped = cursor.skipped + (try count("SELECT count(*) FROM entries WHERE failed=1 AND seen=1"))
         let remaining = done ? try count("SELECT count(*) \(pending)") : 0
         let ready = done && remaining == 0
+        if ready, session.checkingDraft == true, let draft = session.draft {
+            let checked = try draft.compatible(root, scanner: self, db: db, deep: session.deep != nil)
+            session.draft = checked.count > 0 ? checked : nil
+            session.checkingDraft = nil
+            try db.rows("UPDATE checkpoint SET value=?", [.blob(try encoder.encode(session))])
+        }
         var having = "count(*)>1"
         var args = [ReviewDatabase.Value]()
         let term = query.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -320,7 +333,7 @@ extension Scanner {
             }
         }
         report.duplicateIndex = try DuplicateIndex(similar: similar, deepComparisons: session.deep?.comparisons,
-            limited: similar && done && session.deep == nil ? count("SELECT count(*) FROM visual WHERE limited=1") : 0, query: query, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
+            limited: similar && done && session.deep == nil ? count("SELECT count(*) FROM visual WHERE limited=1") : 0, query: query, reusedComparisons: session.deep?.reused ?? 0, hasDraft: session.draft != nil, savedCount: session.draft?.count ?? 0, restored: restored,
             sections: sections, checked: count("SELECT count(*) FROM entries WHERE seen=1 AND digest IS NOT NULL"),
             inventoryDone: done, remaining: remaining,
             reused: count("SELECT count(*) FROM entries WHERE seen=1 AND reused=1"), indexed: similar ? count("SELECT count(*) FROM entries WHERE seen=1") : cursor.eligible,

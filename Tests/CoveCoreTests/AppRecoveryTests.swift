@@ -122,7 +122,19 @@ final class AppRecoveryTests: XCTestCase {
         let receipt = store.clean([item], ignoring: .init(), isRunning: { _ in false },
                                   moveFile: { _ in XCTFail(); return nil }, moveFolder: s.move)
         XCTAssertNil(receipt.first?.failure)
-        try XCTUnwrap(receipt.first?.recovery).checkAndRestore(move: true, isRunning: { _ in false })
+        let saved = try XCTUnwrap(receipt.first?.recovery)
+        let live = AdvancedStorage(home: s.home)
+        _ = try graphicsCache(root)
+        let records = [ActivityRecord(.trash, title: "Test", receipt: saved)]
+        let observations = try live.cacheHistory(records, ignoring: .init(), isRunning: { _ in false })
+        XCTAssertGreaterThan(try XCTUnwrap(observations.first?.reappeared), 0)
+        XCTAssertTrue(try live.scan(includeManaged: false, records: records) { _ in false }.applications.isEmpty)
+        try fm.removeItem(at: cache)
+        try saved.checkAndRestore(move: true, isRunning: { _ in false })
+        let restored = records + [ActivityRecord(.restore, title: "Test", receipt: saved)]
+        let history = try live.cacheHistory(restored, ignoring: .init(), isRunning: { _ in false })
+        XCTAssertTrue(try XCTUnwrap(history.first).restored)
+        XCTAssertNil(history.first?.reappeared)
         XCTAssertEqual(try Data(contentsOf: document), Data("keep".utf8))
         let current = try XCTUnwrap(scan().first?.entries.first?.selection)
         try Data("changed".utf8).write(to: s.review.url.appending(path: "Contents/Info.plist"))
@@ -133,7 +145,9 @@ final class AppRecoveryTests: XCTestCase {
 
     func testManagerOnlyNamesRequireRecoveryAndStayOutOfOtherTools() throws {
         let cases = [("Signal", "org.whispersystems.signal-desktop"), ("Element", "im.riot.app"),
-                     ("Zulip", "org.zulip.zulip-electron"), ("Insomnia", "com.insomnia.app")]
+                     ("Zulip", "org.zulip.zulip-electron"), ("Insomnia", "com.insomnia.app"),
+                     ("VSCodium", "com.vscodium"), ("VSCodium - Insiders", "com.vscodium.VSCodiumInsiders"),
+                     ("Code - OSS", "com.visualstudio.code.oss")]
         for (name, id) in cases {
             let s = try sample(id: id)
             let root = s.apps.supportFolder(name)

@@ -22,8 +22,8 @@ struct AdvancedCleanup: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Inspection(title: "Checking package caches, device data and installers…",
-                       load: { [advanced = workspace.advanced, ignored = workspace.ignored] in
-                try advanced.scan(ignoring: ignored, isRunning: appIsRunning)
+                       load: { [advanced = workspace.advanced, ignored = workspace.ignored, records = workspace.history?.records ?? []] in
+                try advanced.scan(ignoring: ignored, records: records, isRunning: appIsRunning)
             }) { report in
                 AdvancedReview(workspace: workspace, report: report) { revision += 1 }
             }.id(revision)
@@ -42,7 +42,7 @@ private struct RuleGuide: View {
                     Text("High confidence means a known cache layout or a specific package naming pattern. Moderate matches include unfinished downloads. Limited matches need investigation and stay protected.")
                     Text("Desktop app folders").font(.headline)
                     Text(CleanupRules.desktopFolders.joined(separator: ", ")).foregroundStyle(.secondary)
-                    Text("Also covered for caches only: Signal, Element, Zulip and Insomnia. Every app requires a unique signed installation and recoverable Trash destination.")
+                    Text("Also covered for caches only: Signal, Element, Zulip, Insomnia, VSCodium, VSCodium Insiders and Code OSS. Every app requires a unique signed installation and recoverable Trash destination.")
                     Text("Generated caches require a matching index, a closed app and 30 days of inactivity. Older preference files are checked locally for format errors and missing app registrations. No preference values are saved.")
                     Text("Confidence describes the rule match. Review the consequences with the lightbulb beside an item.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -54,6 +54,7 @@ private struct RuleGuide: View {
 struct AdvancedReview: View {
     let workspace: Workspace
     let report: AdvancedStorage.Report
+    var recheckStorage: AdvancedStorage? = nil
     let rescan: () -> Void
     @State private var refreshed: AdvancedStorage.Report?
     @State private var checking: String?
@@ -66,13 +67,14 @@ struct AdvancedReview: View {
             checking = app
             message = nil
             let previous = refreshed ?? report
+            let records = workspace.history?.records ?? []
             let ignored = workspace.ignored
-            let scanner = workspace.advanced
+            let scanner = recheckStorage ?? workspace.advanced
             Task {
                 defer { checking = nil }
                 do {
                     let result = try await Task.detached(priority: .utility) {
-                        try scanner.recheck(app, in: previous, ignoring: ignored, isRunning: appIsRunning)
+                        try scanner.recheck(app, in: previous, ignoring: ignored, records: records, isRunning: appIsRunning)
                     }.value
                     guard ignored == workspace.ignored, !workspace.locked else { return }
                     if let old = previous.applications.first(where: { $0.id == app }) { selection.subtract(old.urls) }
@@ -115,6 +117,7 @@ struct AdvancedReview: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let message { Text(message).font(.callout) }
+            CacheReceipts(rows: report.observations)
             if groups.isEmpty && (!managed || report.cacheIssues.isEmpty) {
                 ContentUnavailableView(managed ? "No managed data found" : "Nothing eligible for cleanup",
                     systemImage: managed ? "lock" : "checkmark.circle",
@@ -204,14 +207,16 @@ struct AdvancedReview: View {
     private func row(_ entry: AdvancedStorage.Entry) -> some View {
         HStack(spacing: 12) {
             if let item = entry.selection {
-                Toggle("Select \(entry.name)", isOn: Binding(get: { selection.contains(item.url) }, set: { selected in
+                Toggle(isOn: Binding(get: { selection.contains(item.url) }, set: { selected in
                     if selected { selection.insert(item.url) } else { selection.remove(item.url) }
-                })).toggleStyle(.checkbox).labelsHidden()
+                })) {
+                    Text(entry.name).font(.headline).lineLimit(1)
+                }.toggleStyle(.checkbox)
             } else {
                 Image(systemName: "lock").foregroundStyle(.secondary).accessibilityLabel("Protected")
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.name).font(.headline)
+                if entry.selection == nil { Text(entry.name).font(.headline) }
                 if let url = entry.url {
                     Text(shortPath(url)).font(.callout).foregroundStyle(.secondary).help(url.path)
                 }
@@ -227,5 +232,26 @@ struct AdvancedReview: View {
                 RevealButton(url: url)
             }
         }.padding(.vertical, 10)
+    }
+}
+
+struct CacheReceipts: View {
+    let rows: [AdvancedStorage.CacheHistory]
+
+    var body: some View {
+        if !rows.isEmpty {
+            DisclosureGroup("Recent cache history · \(rows.count) locations") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Last move per location in Activity. A different folder at the same path may indicate rebuilding. Trash allocations are not free space.")
+                        ForEach(rows) { row in
+                            let days = max(1, Int(ceil(Date().timeIntervalSince(row.date) / 86400)))
+                            let status = row.restored ? "Restored" : row.reappeared.map { "Reappeared within \(days)d · \(bytes($0)) at scan" } ?? "Current size unverified"
+                            Text("\(row.label) · \(row.date.formatted()) · \(bytes(row.moved)) to Trash · \(status)")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 130)
+            }.font(.callout)
+        }
     }
 }
